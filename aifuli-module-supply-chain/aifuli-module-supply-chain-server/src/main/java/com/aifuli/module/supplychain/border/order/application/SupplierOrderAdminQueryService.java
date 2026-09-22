@@ -95,9 +95,11 @@ public class SupplierOrderAdminQueryService {
         PageResult<BOrderDO> page = bOrderMapper.selectPage(pageParam, wrapper);
         Map<Long, SupplyChainOrderDO> orders = loadOrders(page.getList());
         Map<Long, SupplierDO> suppliers = loadSuppliers(page.getList());
-        return new PageResult<>(page.getList().stream()
+        PageResult<SupplierOrderView> result = new PageResult<>(page.getList().stream()
                 .map(attempt -> toView(attempt, orders, suppliers))
                 .toList(), page.getTotal());
+        log.info("分页查询供应商订单完成 total={} returned={}", result.getTotal(), result.getList().size());
+        return result;
     }
 
     /**
@@ -121,7 +123,10 @@ public class SupplierOrderAdminQueryService {
         if (supplier != null && supplier.getId() != null) {
             suppliers.put(supplier.getId(), supplier);
         }
-        return toView(attempt, orders, suppliers);
+        SupplierOrderView view = toView(attempt, orders, suppliers);
+        log.info("查询供应商订单详情完成 bOrderNo={} orderNo={} supplierCode={} fulfillmentStatus={}",
+                bOrderNo, view.orderNo(), view.supplierCode(), view.fulfillmentStatus());
+        return view;
     }
 
     private Long resolveSingleOrderId(String orderNo, String buyerCode) {

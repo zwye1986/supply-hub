@@ -75,6 +75,7 @@ public class RoutingRuleAdminQueryService {
                 query.updaters(), query.updateFrom(), query.updateTo(), query.pageNo(), query.pageSize());
         EffectiveScope scope = loadEffectiveScope();
         if (scope == null) {
+            log.info("分页查询路由规则完成 无启用策略 total=0 returned=0");
             return emptyPage();
         }
         List<StandardProductRoutingRuleDO> rules = new ArrayList<>(
@@ -99,6 +100,8 @@ public class RoutingRuleAdminQueryService {
         int from = Math.max(0, (pageNo - 1) * pageSize);
         int to = Math.min(views.size(), from + pageSize);
         List<RoutingRuleView> page = from >= views.size() ? List.of() : views.subList(from, to);
+        log.info("分页查询路由规则完成 policyCode={} policyVersionNo={} total={} returned={}",
+                scope.policy().getPolicyCode(), scope.version().getVersionNo(), views.size(), page.size());
         return new PageResult<>(List.copyOf(page), (long) views.size());
     }
 
@@ -140,7 +143,10 @@ public class RoutingRuleAdminQueryService {
                 suppliers.put(supplier.getId(), supplier);
             }
         }
-        return toView(rule, candidates, buyers, skus, suppliers);
+        RoutingRuleView view = toView(rule, candidates, buyers, skus, suppliers);
+        log.info("查询路由规则详情完成 ruleCode={} routeMode={} supplierCount={}",
+                ruleCode, view.routeMode(), view.supplierCodes() == null ? 0 : view.supplierCodes().size());
+        return view;
     }
 
     private EffectiveScope loadEffectiveScope() {

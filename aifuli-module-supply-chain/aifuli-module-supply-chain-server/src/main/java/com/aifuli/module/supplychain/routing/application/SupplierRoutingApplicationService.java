@@ -36,6 +36,7 @@ import com.aifuli.module.supplychain.tradecore.supply.domain.InventorySourceStat
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,6 +49,7 @@ import java.util.Objects;
 import java.util.stream.Stream;
 
 /** 读取已发布配置并构造不可变候选快照，最终选择只委托纯路由内核。 */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class SupplierRoutingApplicationService {
@@ -73,6 +75,9 @@ public class SupplierRoutingApplicationService {
         if (input.quantity() != 1) {
             throw new IllegalArgumentException("M1 standard-product routing only accepts quantity one");
         }
+        log.info("标准商品路由计算 buyerId={} platformSkuId={} fulfillmentType={} quantity={} businessTime={}",
+                input.buyerId(), input.platformSkuId(), input.fulfillmentType(),
+                input.quantity(), input.businessTime());
         requireActiveSubject(input);
         SupplierRoutingPolicyDO policy = requireOnly(
                 policyMapper.selectActiveByType(ROUTING_TYPE), "active standard-product routing policy");
@@ -90,6 +95,12 @@ public class SupplierRoutingApplicationService {
                 .map(item -> resolveCandidate(item, input))
                 .toList();
         RoutingDecision decision = new SupplierRoutingEngine().decide(input, candidates);
+        RoutingCandidate selected = decision.selectedCandidate();
+        log.info("标准商品路由计算完成 buyerId={} platformSkuId={} ruleCode={} policyVersionNo={} "
+                        + "candidateCount={} selected={} reasonCode={} supplierCode={}",
+                input.buyerId(), input.platformSkuId(), rule.getRuleCode(), version.getVersionNo(),
+                candidates.size(), decision.selected(), decision.reasonCode(),
+                selected == null ? null : selected.supplierCode());
         return new RoutingSnapshot(policy.getId(), version.getId(), version.getVersionNo(),
                 version.getConfigDigest(), rule.getId(), rule.getRuleCode(), decision);
     }

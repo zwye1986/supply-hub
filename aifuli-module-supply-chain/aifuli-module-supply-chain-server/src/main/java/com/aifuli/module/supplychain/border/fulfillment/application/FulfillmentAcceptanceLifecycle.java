@@ -264,10 +264,19 @@ public class FulfillmentAcceptanceLifecycle {
         }
         SupplierRoutingApplicationService.RoutingSnapshot routing = route(command, listing.sku(), now);
         if (!routing.decision().selected()) {
+            log.info("[履约][lifecycle] 标准商品路由未选中供应商 buyerOrderNo={} ruleCode={} reasonCode={} "
+                            + "candidateCount={}",
+                    command.buyerOrderNo(), routing.ruleCode(), routing.decision().reasonCode(),
+                    routing.decision().orderedCandidates().size());
             throw rejection(receiptId, listing.version().getId(), AcceptanceReceiptStatus.REJECTED_RETRYABLE,
                     AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER);
         }
         RoutingCandidate selected = routing.decision().selectedCandidate();
+        log.info("[履约][lifecycle] 标准商品路由选中供应商 buyerOrderNo={} ruleCode={} policyVersionNo={} "
+                        + "supplierCode={} reasonCode={} candidateCount={}",
+                command.buyerOrderNo(), routing.ruleCode(), routing.policyVersionNo(),
+                selected.supplierCode(), routing.decision().reasonCode(),
+                routing.decision().orderedCandidates().size());
         long buyerAmount = Math.multiplyExact(frozenQuote.distributionUnitPriceCents(), command.quantity());
         OrderSummaryFact summaryFact = new OrderSummaryFact(SupplyChainOrderTypes.ORDER_TYPE_CARD,
                 SupplyChainOrderTypes.DETAIL_TYPE_FULFILLMENT, (short) 0,
@@ -469,6 +478,8 @@ public class FulfillmentAcceptanceLifecycle {
             return routingService.route(new RoutingInput(command.buyerId(), sku.getId(),
                     sku.getFulfillmentType(), command.quantity(), now, Map.of()));
         } catch (IllegalArgumentException | IllegalStateException exception) {
+            log.info("[履约][lifecycle] 标准商品路由计算失败 buyerOrderNo={} buyerId={} platformSkuId={} reason={}",
+                    command.buyerOrderNo(), command.buyerId(), sku.getId(), exception.getMessage());
             throw rejection(command.receiptIdHint(), null, AcceptanceReceiptStatus.REJECTED_RETRYABLE,
                     AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER);
         }

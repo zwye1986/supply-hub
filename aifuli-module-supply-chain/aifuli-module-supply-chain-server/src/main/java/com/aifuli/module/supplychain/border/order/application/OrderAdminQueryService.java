@@ -176,11 +176,14 @@ public class OrderAdminQueryService {
             }
         }
         Map<Long, String> bOrderNos = loadBOrderNos(attemptIds);
+        int candidateCount = 0;
         for (int i = 0; i < rounds.size(); i++) {
-            roundViews.add(toRoundView(rounds.get(i), recordsByRound.get(i), bOrderNos));
+            List<SupplierRoutingRecordDO> records = recordsByRound.get(i);
+            candidateCount += records.size();
+            roundViews.add(toRoundView(rounds.get(i), records, bOrderNos));
         }
-        log.info("查询平台订单路由记录完成 orderNo={} orderType={} roundCount={}",
-                orderNo, orderType, roundViews.size());
+        log.info("查询平台订单路由记录完成 orderNo={} orderType={} roundCount={} candidateCount={}",
+                orderNo, orderType, roundViews.size(), candidateCount);
         return new OrderRoutingRecordsView(order.getOrderNo(), orderType, order.getSkuCodeSnapshot(),
                 order.getSkuNameSnapshot(), order.getBuyerCodeSnapshot(), List.copyOf(roundViews));
     }

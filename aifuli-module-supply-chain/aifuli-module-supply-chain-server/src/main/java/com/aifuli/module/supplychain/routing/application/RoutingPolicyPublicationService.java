@@ -22,6 +22,7 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Set;
 
 /** 标准商品路由策略的草稿创建和不可变版本发布入口。 */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class RoutingPolicyPublicationService {
@@ -64,6 +66,9 @@ public class RoutingPolicyPublicationService {
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public DraftResult createDraft(CreateDraftCommand command) {
         validateDraftCommand(command);
+        log.info("创建标准商品路由策略草稿 policyCode={} versionName={} validFrom={} ruleCount={} operatorId={}",
+                command.policyCode(), command.versionName(), command.validFrom(),
+                command.rules() == null ? 0 : command.rules().size(), command.operatorId());
         LocalDateTime now = now();
         SupplierRoutingPolicyDO policy = policyMapper.selectByCodeForUpdate(command.policyCode());
         if (policy == null) {
@@ -118,8 +123,13 @@ public class RoutingPolicyPublicationService {
                         .updatedBy(command.operatorId()).updatedAt(now).build());
             }
         }
-        return new DraftResult(policy.getId(), version.getId(), versionNo,
+        DraftResult result = new DraftResult(policy.getId(), version.getId(), versionNo,
                 HexFormat.of().formatHex(digest));
+        log.info("创建标准商品路由策略草稿完成 policyCode={} policyId={} policyVersionId={} versionNo={} "
+                        + "configDigestHex={} operatorId={}",
+                command.policyCode(), result.policyId(), result.policyVersionId(), result.versionNo(),
+                result.configDigestHex(), command.operatorId());
+        return result;
     }
 
     /**
@@ -130,6 +140,10 @@ public class RoutingPolicyPublicationService {
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public SuccessorPublishResult publishSuccessorStandardProductRules(SuccessorPublishCommand command) {
         validateSuccessorCommand(command);
+        log.info("标准商品路由策略后继发布 policyCode={} closeVersionId={} closeExpectedVersion={} "
+                        + "effectiveAt={} ruleCount={} operatorId={} traceId={}",
+                command.policyCode(), command.closeVersionId(), command.closeExpectedVersion(),
+                command.effectiveAt(), command.rules().size(), command.operatorId(), command.traceId());
         SupplierRoutingPolicyVersionDO closing = null;
         if (command.closeVersionId() != null) {
             closing = versionMapper.selectByIdForUpdate(command.closeVersionId());
@@ -179,8 +193,13 @@ public class RoutingPolicyPublicationService {
         PublishResult published = publish(new PublishCommand(
                 draft.policyVersionId(), 0L, "管理端路由规则页保存",
                 command.operatorId(), command.traceId(), null, null));
-        return new SuccessorPublishResult(published.policyCode(), published.policyVersionId(),
-                published.versionNo());
+        SuccessorPublishResult result = new SuccessorPublishResult(published.policyCode(),
+                published.policyVersionId(), published.versionNo());
+        log.info("标准商品路由策略后继发布完成 policyCode={} policyVersionId={} versionNo={} "
+                        + "closedVersionId={} operatorId={}",
+                result.policyCode(), result.policyVersionId(), result.versionNo(),
+                command.closeVersionId(), command.operatorId());
+        return result;
     }
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
@@ -190,6 +209,8 @@ public class RoutingPolicyPublicationService {
                 || isBlank(command.traceId())) {
             throw new IllegalArgumentException("Routing policy publication command is incomplete");
         }
+        log.info("发布标准商品路由策略版本 policyVersionId={} expectedVersion={} operatorId={} traceId={}",
+                command.policyVersionId(), command.expectedVersion(), command.operatorId(), command.traceId());
         SupplierRoutingPolicyVersionDO version = versionMapper.selectByIdForUpdate(command.policyVersionId());
         if (version == null || version.getStatus() != VERSION_DRAFT
                 || version.getVersion() != command.expectedVersion()) {
@@ -230,8 +251,13 @@ public class RoutingPolicyPublicationService {
                 new PolicyPublishedPayload(policy.getPolicyCode(), version.getId(), version.getVersionNo(),
                         HexFormat.of().formatHex(version.getConfigDigest())),
                 command.traceId(), command.correlationId(), command.causationId(), now);
-        return new PublishResult(policy.getPolicyCode(), version.getId(), version.getVersionNo(),
+        PublishResult result = new PublishResult(policy.getPolicyCode(), version.getId(), version.getVersionNo(),
                 policy.getVersion(), HexFormat.of().formatHex(version.getConfigDigest()));
+        log.info("发布标准商品路由策略版本完成 policyCode={} policyVersionId={} versionNo={} "
+                        + "policyAggregateVersion={} configDigestHex={} operatorId={}",
+                result.policyCode(), result.policyVersionId(), result.versionNo(),
+                result.policyAggregateVersion(), result.configDigestHex(), command.operatorId());
+        return result;
     }
 
     private List<ResolvedRule> resolveAndValidateRules(List<RuleDraft> rules) {

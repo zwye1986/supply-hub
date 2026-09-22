@@ -5,6 +5,7 @@ import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseCloc
 import com.aifuli.module.supplychain.routing.application.RoutingPolicyPublicationService.CandidateDraft;
 import com.aifuli.module.supplychain.routing.application.RoutingPolicyPublicationService.RuleDraft;
 import com.aifuli.module.supplychain.routing.application.RoutingPolicyPublicationService.SuccessorPublishCommand;
+import com.aifuli.module.supplychain.routing.application.RoutingPolicyPublicationService.SuccessorPublishResult;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleAdminQueryService.RoutingRuleView;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleSaveSupport.NormalizedRulePatch;
 import com.aifuli.module.supplychain.routing.dal.dataobject.StandardProductRoutingCandidateDO;
@@ -184,14 +185,25 @@ public class RoutingRuleAdminCommandService {
         PatchOutcome outcome = applier.apply(current, now);
         List<MutableRuleState> next = outcome.nextRules();
         if (next.isEmpty()) {
+            log.info("路由规则页拒绝 operatorId={} focusRuleCode={} reason=last_rule", operatorId,
+                    outcome.focusRuleCode());
             throw exception(ROUTING_RULE_LAST_CANNOT_REMOVE);
         }
         requireUniqueMatchKeys(next);
         List<RuleDraft> drafts = toRuleDrafts(next);
+        log.info("路由规则页补丁发布 scope policyCode={} closeVersionId={} closeExpectedVersion={} "
+                        + "nextRuleCount={} operatorId={} focusRuleCode={}",
+                scope.policyCode(), scope.closeVersionId(), scope.closeExpectedVersion(),
+                drafts.size(), operatorId, outcome.focusRuleCode());
         try {
-            publicationService.publishSuccessorStandardProductRules(new SuccessorPublishCommand(
-                    scope.policyCode(), scope.policyName(), operatorId, resolveTraceId(),
-                    drafts, scope.closeVersionId(), scope.closeExpectedVersion(), now));
+            SuccessorPublishResult published = publicationService.publishSuccessorStandardProductRules(
+                    new SuccessorPublishCommand(
+                            scope.policyCode(), scope.policyName(), operatorId, resolveTraceId(),
+                            drafts, scope.closeVersionId(), scope.closeExpectedVersion(), now));
+            log.info("路由规则页补丁发布完成 operatorId={} focusRuleCode={} policyCode={} policyVersionId={} "
+                            + "versionNo={} ruleCount={}",
+                    operatorId, outcome.focusRuleCode(), published.policyCode(),
+                    published.policyVersionId(), published.versionNo(), drafts.size());
         } catch (IllegalStateException ex) {
             log.info("路由规则后继发布冲突 operatorId={} focusRuleCode={} reason={}",
                     operatorId, outcome.focusRuleCode(), ex.getMessage());
