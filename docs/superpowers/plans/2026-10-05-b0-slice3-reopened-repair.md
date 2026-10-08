@@ -175,6 +175,14 @@ RED→GREEN分别验嵌套提前flush、最后行最终版本、大小写／组�
 
 ### R3-04：强制旧Timer迁移／启动切换检查
 
+**最新适用性裁决（2026-10-08）：** 用户确认新项目、无旧Timer存量；本项旧回填／维护切换为 `OUT_OF_SCOPE_FOR_GREENFIELD`，诊断专项为 `DEFERRED_NOT_APPROVED`。不继续该专项，不改历史failed为passed。新项目NF-01候选及保留的新任务可靠性要求见 `docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md`。以下阻断保留为旧升级候选记录，不再据其全套范围阻断新项目设计讨论；其它预算／生产通道及消费门禁未自动放行。
+
+**最新独立预审（2026-10-08）：** 指定建连调用点候选passed=false（`ses_ee5b072e4ffeO9ZvUF40En6LoR`），4 pass／5 fail／11 unknown，全部runtime=NOT_RUN；当前 `DESIGN_PRE_REVIEW_FAILED_IMPLEMENTATION_BLOCKED`。回执及七阻断见 `docs/superpowers/plans/2026-10-08-r3-04-diagnostics-pre-review-result.md`。候选方法表已按父核文档纠错，未复审、未编码、未扩大调用点；整体B0与后片限制不变。
+
+**第二次明确授权（2026-10-08，优先于下方历史暂停）：** 用户同意指定建连调用点安全呈现的候选设计及独立只读预审，接受独立供应链进程内其它池／非R3同调用点的呈现影响，但仍不编码。当前 `DESIGN_PENDING_INDEPENDENT_PRE_REVIEW_IMPLEMENTATION_BLOCKED`。候选见 `docs/superpowers/specs/2026-10-08-r3-04-safe-connection-diagnostics-design.md` 与主设计 §8.2.5；原20路径外拟增13路径（未创建），不是最终实现授权。backend／reset／再日志闭包和既有B01/B02/B04门禁须完整审，不能仅凭范围同意放行R3-05+／B1。
+
+**最新授权补充（2026-10-08）：** 用户明确同意重新开放 R3-04 边界处理，当前 `BOUNDARY_DISCUSSION_REOPENED_IMPLEMENTATION_BLOCKED`；恢复只读核对、范围讨论与设计状态同步，不自动批准此前拒绝的风险分离／跨池诊断改动，不放行编码、门禁、迁移或部署。依据与当前源码差距见主设计 §8.2.4。本轮仅文档更新；下方停止点及旧验收保留历史，具体边界未定前实施仍阻断，R3-05+／商业启用不放行。
+
 **最新用户停止点：PAUSED_BY_USER_BOUNDARY_UNRESOLVED。** 用户不接受B03风险分离A或跨池诊断变更B，保持全部现约束并暂停实施；未另行指示前不续派研究／编码／测试。仅授权未来候选新增server `src/main/resources/META-INF/spring.factories` 注册R3 Boot报告器；资源尚未创建，此单项授权不解除暂停或预审failed。原研究／实验／报告保留，无新生产字节／提交／部署。
 
 **二次补核重开：REOPENED_ACCEPTANCE_NOT_VALID；本轮优先。** 下列已勾选条目为历史记录，原完整验收失效但原XML保留。修正须复制真实payloadVersion，核验比较协议、双向完整映射（含孤儿BOUND）、身份逐字一致性及全部合法状态；补全源字段快照。真实Spring启动必须证明核验完成前零扫描、失败不启用；ApplicationRunner排序不是生命周期屏障。维护切换前旧writer停止、在途排尽和同版本启用条件不可省略或以本机状态冒称集群确认。

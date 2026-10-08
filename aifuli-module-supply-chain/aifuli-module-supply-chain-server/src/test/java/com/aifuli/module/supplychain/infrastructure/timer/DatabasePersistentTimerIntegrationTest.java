@@ -15,6 +15,8 @@ import org.apache.ibatis.session.ResultHandler;
 import org.apache.ibatis.session.RowBounds;
 import org.apache.ibatis.session.SqlSessionFactory;
 import org.junit.jupiter.api.*;
+import org.springframework.aop.framework.Advised;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -22,6 +24,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.testcontainers.containers.MySQLContainer;
 
 import javax.sql.DataSource;
@@ -42,6 +45,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 3. 载荷冲突：异 payload 抛出 SystemIntegrityException 且源表零写入；
  * 4. 故障注入：源任务插入失败整事务回滚，无孤儿槽、无孤儿任务；
  * 5. 终态任务：终态旧任务重复调度不重开，状态不被重置。
+ * 6. 优雅上下文重启：同库重新装配真实账本与事务代理，重复调度保留原任务身份。
+ * 重启范围设计：docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md#4-首片-nf-01默认启动不执行旧迁移
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class DatabasePersistentTimerIntegrationTest {
@@ -59,6 +64,15 @@ class DatabasePersistentTimerIntegrationTest {
     @BeforeAll
     static void start() {
         MYSQL.start();
+        openContext();
+    }
+
+    /**
+     * 每次使用同一 MYSQL 容器参数创建上下文，不清理已提交任务或身份账本。
+     * 明确核验真实账本和 Timer 事务代理，防止旧 writer 兼容分支或绕过事务令测试误绿。
+     * 设计：docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md#4-首片-nf-01默认启动不执行旧迁移
+     */
+    private static void openContext() {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("aifuli.supply-chain.enabled", true);
         properties.put("aifuli.supply-chain.datasource.url", MYSQL.getJdbcUrl());
@@ -78,6 +92,14 @@ class DatabasePersistentTimerIntegrationTest {
         context.getBean("supplyChainSqlSessionFactory", SqlSessionFactory.class).getConfiguration().addInterceptor(probe);
         timer = context.getBean(PersistentTimer.class);
         objectMapper = context.getBean(ObjectMapper.class);
+
+        assertThat(AopUtils.getTargetClass(context.getBean(DefaultAppendScheduleIdentityLedgerService.class)))
+                .isEqualTo(DefaultAppendScheduleIdentityLedgerService.class);
+        assertThat(AopUtils.isAopProxy(timer)).as("Timer 必须通过真实 Spring 代理调用").isTrue();
+        assertThat(timer).isInstanceOf(Advised.class);
+        assertThat(Arrays.stream(((Advised) timer).getAdvisors())
+                .anyMatch(advisor -> advisor.getAdvice() instanceof TransactionInterceptor))
+                .as("Timer 代理必须包含 Spring 事务拦截器").isTrue();
     }
 
     @AfterAll
@@ -200,6 +222,52 @@ class DatabasePersistentTimerIntegrationTest {
         // 验证源任务状态保持 COMPLETED (10)，未被重开为 0
         Integer status = jdbc.queryForObject("SELECT status FROM sc_timer_task WHERE id=?", Integer.class, first.taskId());
         assertThat(status).as("终态任务不应自动重开").isEqualTo(10);
+    }
+
+    /**
+     * 只验证优雅关闭并重建上下文后的任务身份保持；不验证后台执行、供应商调用或资金履约。
+     * MYSQL 容器持续运行且不清数据，重启前后均经真实 Timer 事务代理与账本调度。
+     * 设计：docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md#4-首片-nf-01默认启动不执行旧迁移
+     */
+    @Test @Order(6)
+    void gracefulContextRestartPreservesTaskAndLedgerIdentity() {
+        String taskType = "TEST_ONCE";
+        String idempotencyKey = "key-restart";
+        ObjectNode payload = objectMapper.createObjectNode().put("restart", true);
+        TimerHandle first = timer.scheduleOnce(taskType, idempotencyKey, payload, Instant.now().plusSeconds(60));
+        assertThat(first.taskId()).isPositive();
+        assertThat(first.taskNo()).startsWith("TMR_");
+        PersistentTimer oldTimer = timer;
+
+        context.close();
+        assertThat(context.isActive()).isFalse();
+        openContext();
+        assertThat(timer).as("同库重启必须创建新的 Timer 实例").isNotSameAs(oldTimer);
+
+        probe.calls.clear();
+        TimerHandle second = timer.scheduleOnce(taskType, idempotencyKey, payload, Instant.now().plusSeconds(120));
+        assertThat(second.taskId()).isEqualTo(first.taskId());
+        assertThat(second.taskNo()).isEqualTo(first.taskNo());
+        assertThat(probe.calls.stream().filter(call -> call.id.contains("TimerTaskMapper")).count())
+                .as("重启后重复调度仍应只命中账本，不调用源任务 Mapper").isZero();
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sc_timer_task WHERE task_type=? AND idempotency_key=?",
+                Integer.class, taskType, idempotencyKey)).isEqualTo(1);
+        Map<String, Object> taskRow = jdbc.queryForMap(
+                "SELECT id, task_no FROM sc_timer_task WHERE task_type=? AND idempotency_key=?",
+                taskType, idempotencyKey);
+        assertThat(((Number) taskRow.get("id")).longValue()).isEqualTo(first.taskId());
+        assertThat(taskRow.get("task_no")).isEqualTo(first.taskNo());
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sc_timer_schedule_identity WHERE task_type=? AND idempotency_key=?",
+                Integer.class, taskType, idempotencyKey)).isEqualTo(1);
+        Map<String, Object> ledgerRow = jdbc.queryForMap(
+                "SELECT task_id, task_no FROM sc_timer_schedule_identity WHERE task_type=? AND idempotency_key=?",
+                taskType, idempotencyKey);
+        assertThat(((Number) ledgerRow.get("task_id")).longValue()).isEqualTo(first.taskId());
+        assertThat(ledgerRow.get("task_no")).isEqualTo(first.taskNo());
     }
 
     record Call(String id, Object result, Connection connection, String sql) {}

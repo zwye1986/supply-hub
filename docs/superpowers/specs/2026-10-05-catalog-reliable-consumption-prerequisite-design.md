@@ -1,5 +1,13 @@
 # 自动目录可靠消费前置技术设计（B0）
 
+> **最新环境与范围（2026-10-08，优先于下方旧升级依赖）：** 用户明确实际环境为新项目、无旧Timer存量，并要求按新方向推进。旧Timer回填／维护切换从本阶段移出（`OUT_OF_SCOPE_FOR_GREENFIELD`），指定建连日志专项搁置（`DEFERRED_NOT_APPROVED`），既有failed不改passed。范围收敛与NF-01见 `docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md`，用户已明确确认三文件实施及隔离测试，最新证据见 `docs/集成测试.md` §7.88。新任务幂等／事务／重启恢复及目录消费者可靠性仍必需；不表示整体B0通过，不自动启用未交付Outbox通道／预算重跑或批准部署。
+
+> **最新独立预审回执（2026-10-08）：** 指定建连调用点候选 `passed=false`（`ses_ee5b072e4ffeO9ZvUF40En6LoR`），4 pass／5 fail／11 unknown，运行全部NOT_RUN；状态 `DESIGN_PRE_REVIEW_FAILED_IMPLEMENTATION_BLOCKED`。父核确认runInternal匹配纠错、摘要出口无可见性确认及框架字符串／初始化／cleanup再日志反证。候选方法表已纠错但未复审，技术阻断不解除。记录见 §8.2.5 及 `docs/superpowers/plans/2026-10-08-r3-04-diagnostics-pre-review-result.md`。下面授权／待审记录按时间保留。
+
+> **后续明确授权（2026-10-08）：** 用户选择指定 Druid 建连错误调用点安全呈现路线，接受其对独立供应链进程内其它池及非 R3 同调用点的呈现影响；授权修订候选并送独立只读预审，**仍不授权编码**。状态 `DESIGN_PENDING_INDEPENDENT_PRE_REVIEW_IMPLEMENTATION_BLOCKED`。精确候选、安装时序、未闭合边界、文件范围及验证索引见 §8.2.5 与 `2026-10-08-r3-04-safe-connection-diagnostics-design.md`。不把以下第一次讨论重开记录当最新裁定，也不把范围同意当技术通过。
+
+> **最新授权状态（2026-10-08）：** 用户明确同意重新开放 R3-04 边界处理。当前状态为 `BOUNDARY_DISCUSSION_REOPENED_IMPLEMENTATION_BLOCKED`，仅恢复只读核对、范围讨论与设计状态同步；不表示接受 §8.2.3 历史 A／B 取舍，不批准共享日志、跨池诊断或池参数改动。具体记录见 §8.2.4。R3-03 的最新有限验收继续有效，R3-04 技术阻断、整体 B0 未验收、R3-05+／商业启用限制均不因此解除。下方暂停页首和历史记录按时间保留。
+
 > **当前有效状态补充（2026-10-07）：** R3-03 二次重开修正已完成独立规格、质量及父验收，记录见 `docs/superpowers/plans/2026-10-06-r3-03-reopened-repair.md` §7 与 `docs/集成测试.md` §7.85 的 2026-10-07 记录。下方原重开页首及历史记录不代表 R3-03 仍待修。整体 B0 切片3仍未验收；R3-04 保持 `PAUSED_BY_USER_BOUNDARY_UNRESOLVED`，R3-05+ 与商业启用不放行。用户本轮「按建议继续推进」不解除该明确暂停，不改变本文任何冻结强制契约。当前依赖与可独立华昇通信候选见 `docs/superpowers/plans/2026-10-07-business-closure-next-stage.md`；不是新预算片、迁移或商业通道授权。
 
 日期：2026-10-05。当前交付状态：**B0切片3补核失败／重开（REOPENED_ACCEPTANCE_NOT_VALID）**，不得恢复下一片或启用B1；旧07切片3最终验收已由父补核裁定失效。本次仅同步状态与编制精确修复计划，未修复运行代码、未运行测试、未重新验收。以下原阶段说明保留为历史：V4A切片3重跑设计预审候选，未自行批准、未实施当时重跑修订、未通过切片3全部门禁。历史10冻结输入及`deleg_08c77a41`批准、01/06不通过记录与原报告保留；原先“创建者回滚后等待者无死锁”保证已被真实反例否定，不能沿用历史批准放行该条。既有切片1/2运行记录见§7.85，不在本次重新验收。用户已选择不新增协调表/哨兵、纯本地完整事务首次加最多一次重跑、维护窗口同版本切换且仅本地验证；R01/R02按本次批准的统一3500ms剩余预算准入、单池稳定包装及全局独立connect1500配置冻结于§7.2.1，尚待新独立预审；用户接受全供应链新建连接/冷启动影响，不是生产生效或端到端硬耗时承诺。run-04隔离实验经独立核原XML为12项全0，不能冒称生产代理+Druid全绿。本次仅四文档修订及仓外冻结预审输入，不启用A商业生产者、实际B消费者、自动商业或华昇。R3-02O-S rev1候选已交独立预审（`deleg_ffc1b748`）并返回passed=false，阻断B1/B2；用户裁定D1–D4（advisor粗过滤＋同事务参数化SELECT、LedgerJsonEncoding转public、删除Outbox reserve/bind死代码、两测试反射桥重写），本文已按裁定修订为rev2并冻结再次预审输入，仍未经passed、未实施代码或测试。rev2候选再交独立预审`deleg_045e4f3c`，返回passed=false，阻断BLK-1~4；用户已逐项裁定（BLK-1零DB放行收窄为可证明安全集合并补组合附标/预组合/零权重候选边界、BLK-2父确认两重复文件备份移出、BLK-3 LedgerJsonEncoding调用者表述修订、BLK-4 D4范围枚举改test02–test08或全部Outbox段，及四项非阻断修正），本文已按裁定修订为rev3并冻结独立预审输入，仍未经passed、未实施代码或测试。
@@ -725,6 +733,32 @@ scheduleOnce采用§7.2独立Timer账本协议：同type/key首次账本与新�
 **B03异步日志边界待裁决：** 仓外 `rev2-research/b03-druid-boundary-report.md`／JSON查明Druid1.2.28建连错误采用类级private static logger，事件不含池对象／R3归属，未发现能完整区分原供应链池与本R3调用的公开API。仅同步作用域不能覆盖后台创建／重连；Liquibase可早于R3核验触发建连，不能假定热池。离线probe的特定classpath选择SLF4JImpl→Logback，缺provider／显式JUL负控制选JUL；这不是生产有效backend或真实连接故障验证。保持B03 blocked，不扩大现授权。
 
 待用户选择A或B：A明确将原池自主init／create／reconnect及Liquibase连接诊断列为独立安全风险，R3安全呈现承诺限定同步核验／维护数据、语句／事务与框架／CLI，风险仍记录且不代表部署批准；B若要求该连接日志也安全，需明确授权指定Druid类logger调用点的诊断呈现变化，承认影响其它池及非R3同调用点，不称池级隔离、不能全logger静默或自动扩至Abstract/JdbcUtils。严格同时要求仅本池／仅R3／其它池原日志完全不变时，目前无已证可实施路线。两项均须修订设计并独立预审，不能把选项当已实现安全机制；候选Boot reporter的 `src/main/resources/META-INF/spring.factories` 新资源亦需精确范围确认。
+
+### 8.2.4 R3-04 边界讨论重新开放（2026-10-08，仅状态与只读核对）
+
+用户在确认业务闭环推进顺序后，对「先重新开放 R3-04 的边界处理」明确回复 `agree`。这次确认解除的是禁止继续边界梳理与讨论的限制，不是编码、运行门禁、维护迁移或部署许可；此前拒绝的风险豁免与跨池诊断变更不得推定获准。当前状态 `BOUNDARY_DISCUSSION_REOPENED_IMPLEMENTATION_BLOCKED`，§8.2.3 的暂停裁定保留为历史，不作为当前禁止讨论的依据。
+
+**本轮核对依据：** 后端 `103db7f7c9eb1d3643a1a6b977e050264b3eee2e`，开始时工作区为空；当前前端路径为用户更正后的 `/Users/mac/codespace/supplychainhubweb`，不再沿用旧路径判断当前实现。本轮只回读仓内设计、生产源码、架构测试源码和本机 Maven 缓存 Druid 1.2.28 源码，未取得旧仓外 b03 报告原件，不冒称复核其完整内容或重新运行历史实验。
+
+**确认的当前源码事实：**
+
+1. `TimerLegacyMigrationRunner.run` 仍在 `ApplicationRunner` 中自动回填并核验；Timer／Outbox 的 `SmartLifecycle.start` 未接入账本准入屏障，直充补偿仍使用 Bean `initMethod="start"`。Runner 的排序不能证明首写前屏障成立。
+2. `TimerLegacyMigrationService` 回填 INSERT 仍硬编码版本 1；核验没有覆盖全部反向 BOUND、真实版本／协议和逐字身份；现有 `queryForList` 也不是 §8.2.2 的有界读取协议。这些是待修实现差距，不是本轮新修复或现网故障结论。
+3. Druid 1.2.28 `DruidDataSource` 使用类级 `private static final Log LOG`，两处后台创建连接异常调用 `LOG.error` 并传入原始 SQLException；`DruidAbstractDataSource.setLogWriter` 只保存字段，不能据其存在声称覆盖这两处日志。是否有满足全部旧约束的其它公开机制仍未证明；本轮不测试网络故障、不改 backend、不安装过滤器。
+
+**仍须用户明确裁决的边界：** 是否允许改变原池异步连接诊断的安全承诺或呈现范围。可讨论 §8.2.3 的风险分离或指定调用点安全呈现方案，也可保持全部约束继续限定只读可行性研究；任何方案均不得擅自视为已批准。指定调用点呈现若不能区分池／R3，必须明确独立供应链进程内其它池和非 R3 调用点的实际影响，不声称池级隔离，不扩至其它独立进程。没有已证满足完整范围的方案时继续阻断实施。
+
+**保留不变量与后续门禁：** 真版本／受支持协议、双向逐字身份、双方 JSON 预算、全字段源保护、单事务原子回填、正常启动只读、核验前零扫描／业务写入、因果保留与安全呈现、维护静止／排尽／同制品交接全部保留。A39、历史迁移、共享日志 XML、池参数与其它模块无新修改授权；已有仅注册 R3 Boot 报告器的 `spring.factories` 资源授权不扩大。本轮不新增运行资源、不改生产／测试代码、不运行 Maven／MySQL／供应商调用、不暂存／提交／推送／部署。具体边界获确认后先修精确设计与白名单，再独立预审；通过及实施授权明确后才进入 TDD，不以本轮讨论重开批准目录 B1 或华昇生产注册。
+
+### 8.2.5 指定建连调用点安全呈现路线获准编制候选（2026-10-08）
+
+**独立回执后状态：** `DESIGN_PRE_REVIEW_FAILED_IMPLEMENTATION_BLOCKED`，审查会话 `ses_ee5b072e4ffeO9ZvUF40En6LoR` 返回passed=false，V01–V20为4 pass／5 fail／11 unknown、runtime全部NOT_RUN。回执及输入哈希、父核反证见 `docs/superpowers/plans/2026-10-08-r3-04-diagnostics-pre-review-result.md`。七阻断包括方法匹配错误、backend/reset、首次失败／框架再日志、安全摘要出口、清单外初始化／cleanup、B01/B02支持图、B04精确SQL／原矩阵。父只纠正候选run→runInternal及L05模板，不扩大拦截、不重派预审、不编码。新增调用点、限制热重载、修改依赖／部署／保护路径均须另行精确裁决；原范围同意不自动包含这些变化。
+
+用户对「按第一条修订候选设计并送独立预审，接受这些指定调用点可能影响供应链进程内其它池及非 R3 调用的日志呈现，但暂不授权编码」明确回复「同意」。此授权覆盖设计编制和独立只读预审，不包含实现／测试或部署，不自动批准最终新增运行路径。原 §8.2.3 的跨池呈现拒绝裁定由本次精确范围选择取代；其它冻结边界与技术 failed 不变。
+
+候选详见 `docs/superpowers/specs/2026-10-08-r3-04-safe-connection-diagnostics-design.md`：逐个冻结 Druid 1.2.28 init／create／fill 的必要调用点，不全logger屏蔽；公开 Logback TurboFilter 原事件前拦截并输出有限安全摘要，cause内部不删。显式正常／维护入口安装，不在 spring.factories 全局注册listener；该资源仍仅拟注册R3 Boot报告器。候选增量为原20路径外13路径、合计33路径，仅待审白名单。本轮未创建生产／测试资源。
+
+**明确仍阻断：** 最终制品backend／类加载选择，运行期reset空窗，清单外可达底层日志及框架再打印cause闭包，支持图与精确SQL完整冻结仍须独立判定；没有对当前运行实现作安全通过结论。不用 onReset 重装冒称零泄漏，不擅自禁热重载／改Nacos，不更换池／改池属性／共享日志XML，不复用失联仓外报告充当完整34条矩阵或SQL。真实维护控制者／静止／排尽／同制品交接仍单独待决。R3-03 有限验收保持，整体B0／R3-05+／B1／华昇生产启用均未获放行。
 
 ### 8.3 巡检ONCE任务串联（既有协议，不属本轮新增实施）
 

@@ -1,5 +1,9 @@
 # 页面选品与受理目录桥接实施计划
 
+> **NF-01有限验收（2026-10-08）：** 已移出旧迁移Runner默认注册，扫描RED→GREEN与同库重启身份保护通过；本轮2274项测试通过，独立规格／质量均passed=true，父终核受测字节及范围一致。仅关闭三文件首片，测试底层池清理M1非阻断且未修复，详见 `2026-10-08-greenfield-nf-01.md` 与 `docs/集成测试.md` §7.88。下一主链为目录刷新可靠消费与真实商业发布，不继续旧迁移／衍生日志专项；整体B0／B1／C及华昇生产履约未验收，未提交／部署。
+
+> **最新方向（2026-10-08）：** 用户明确新项目无旧Timer存量并要求继续。旧迁移不再是本阶段前置，日志专项搁置；其failed记录保留历史，不适用范围不计验收通过。用户已明确确认NF-01三文件首片实施及隔离测试：取消默认旧迁移Runner装配及新任务基础／重启身份验证，见 `docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md` 与 `2026-10-08-greenfield-nf-01.md`。之后回到可靠目录刷新→真实商业发布／供给→订单准入→华昇履约。新任务正确性／可靠消费未完成项保留，不以本记录放行生产通道或整套B0。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: 使用 subagent-driven-development。实施者每次一名，先规格审查再质量审查；只读分析可并行。用户明确在当前仓库dev分支开发，不新建工作树。
 
 目标：页面BPD编号成为订单buyerSkuCode，真实管理选品建立唯一受理身份，条件满足时自动发布真实商业快照，最终按实际项目当前供给受理；之后用全新数据完成HUA_SHENG固定价卡密订单及资产、资金验收。不得用QNM或SQL补目录替代目标。
@@ -7,6 +11,12 @@
 详细设计：`docs/superpowers/specs/2026-10-04-buyer-selection-acceptance-catalog-bridge-design.md`。用户已确认BPD编码、新选品自动发布、旧手工目录保留原商业管理；旧RPC移除联动仍待回答，该项单独隔离。设计须先修复独立审查问题，才开始对应实现。
 
 ## 当前有效推进状态（2026-10-07）
+
+> **2026-10-08 最新预审：** 指定建连调用点候选passed=false，状态 `DESIGN_PRE_REVIEW_FAILED_IMPLEMENTATION_BLOCKED`；七阻断与父核见 `docs/superpowers/plans/2026-10-08-r3-04-diagnostics-pre-review-result.md`。仅文档纠错，未复审／编码／运行，B0/B1/C和华昇生产依赖不解除；下方待审及授权为历史增量。
+
+> **2026-10-08 第二次授权增量：** 用户同意指定建连调用点安全呈现的候选设计／独立只读预审，接受供应链进程内其它池／非R3同调用点的呈现影响，但仍不编码；状态 `DESIGN_PENDING_INDEPENDENT_PRE_REVIEW_IMPLEMENTATION_BLOCKED`。精确候选见 B0 主设计 §8.2.5 及 `2026-10-08-r3-04-safe-connection-diagnostics-design.md`。主链依赖、既有failed和商业启用限制不变。
+
+> **2026-10-08 授权增量：** 华昇 Task3-A A1～A5 已有有限验收记录，不再列为下一待实现通信片。用户同意重新开放 R3-04 边界梳理／讨论，当前 `BOUNDARY_DISCUSSION_REOPENED_IMPLEMENTATION_BLOCKED`，不是批准历史 A／B 取舍或恢复实施；完整记录见 B0 主设计 §8.2.4。Task A／R3-03 复用最新验收，整体 B0、B1 商业发布与 C 准入仍阻断，禁止直接 SQL 补商业价／AVAILABLE。下方暂停描述保留历史，当前允许讨论，但尚不编码、测试、迁移或部署。
 
 用户要求继续推进整个业务闭环。本阶段依赖矩阵、授权边界及可隔离华昇通信实施候选见 [业务闭环下一阶段推进计划](2026-10-07-business-closure-next-stage.md)。Task A 复用既有验收；R3-03 二次重开修正已重新通过父验收（详见专用修正计划 §7），不再列为当前待修。R3-04 保持 `PAUSED_BY_USER_BOUNDARY_UNRESOLVED`，不得恢复研究/实施；整体 B0、R3-05+、B1 商业发布及 C 启用仍未放行。下文旧重开/预审条目保留历史，不以旧复选框或失败汇总覆盖最新 R3-03 有限验收，也不以其通过抵消整体未完成项。下一可隔离工作是按既有获审详细设计推进 HUA_SHENG Task3-A，先当前基线独立预审、后垂直 TDD；仅通信事实，不注册生产适配器、不解除目录阻断。本轮不暂存、提交、推送、部署或操作真实供应商/业务库。
 
