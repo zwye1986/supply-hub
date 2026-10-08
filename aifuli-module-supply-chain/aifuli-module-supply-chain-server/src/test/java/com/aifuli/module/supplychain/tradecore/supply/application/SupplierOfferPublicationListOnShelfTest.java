@@ -83,7 +83,8 @@ class SupplierOfferPublicationListOnShelfTest {
                 inventorySourceMapper, offerMapper, offerVersionMapper, externalSkuBindingMapper,
                 new AdapterMetadataRegistry(List.of(new QnmGameOrderV1Metadata())), schemaValidator,
                 businessNoGenerator, outboxRepository, new ObjectMapper(), productSellabilityService,
-                eventPublisher, adapterTypeAllowList);
+                eventPublisher, adapterTypeAllowList,
+                mock(com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService.class));
     }
 
     private void stubOfferSupplierAndSku(String fulfillmentType) {

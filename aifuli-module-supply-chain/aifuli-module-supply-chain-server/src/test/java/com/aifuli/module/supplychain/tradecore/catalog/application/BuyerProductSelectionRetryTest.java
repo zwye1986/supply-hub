@@ -11,7 +11,7 @@ class BuyerProductSelectionRetryTest {
     private final BuyerProductSelectionBatchTransactionalWorker worker = mock(BuyerProductSelectionBatchTransactionalWorker.class);
     private final BuyerAcceptanceCatalogIdentityProbe probe = mock(BuyerAcceptanceCatalogIdentityProbe.class);
     private final BuyerProductCommandService service = new BuyerProductCommandService(null, null, null, null, null,
-            null, null, null, null, null, null, null, null, worker, probe);
+            null, null, null, null, null, null, null, null, worker, probe, mock(BuyerSelectionCatalogRefreshRequestService.class));
     private final List<BuyerProductCommandService.ProductLine> lines = List.of(
             new BuyerProductCommandService.ProductLine("SKU_A", null, null, null, null, null),
             new BuyerProductCommandService.ProductLine("SKU_B", null, null, null, null, null));

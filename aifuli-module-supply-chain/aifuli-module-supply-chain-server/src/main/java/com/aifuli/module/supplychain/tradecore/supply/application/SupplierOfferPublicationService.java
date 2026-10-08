@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.supply.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
@@ -89,6 +90,7 @@ public class SupplierOfferPublicationService {
     private final ApplicationEventPublisher eventPublisher;
     /** adapterType 白名单灰度闸门（§6.8），仅 gate 上架步骤 2 的 C3 连接器候选。 */
     private final AdapterTypeAllowList adapterTypeAllowList;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public String createRemoteOnDemandInventory(CreateInventorySourceCommand command) {
@@ -220,6 +222,9 @@ public class SupplierOfferPublicationService {
                         offer.getPlatformSkuId(), offer.getSupplierId()),
                 command.traceId(), command.correlationId(), command.causationId(), now);
         eventPublisher.publishEvent(new PricingDependencyChangedEvent(offer.getPlatformSkuId()));
+        // publish/listOnShelf自调用没有后续领域写：共享唯一收尾，join时仅记录，不重复flush。
+        // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#33-真实写入口收尾。
+        catalogRefreshRequests.finishIfTransactionOwner();
         return new PublishResult(offer.getOfferNo(), version.getId(), versionNo, nextAggregateVersion);
     }
 

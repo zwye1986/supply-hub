@@ -11,6 +11,18 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.*;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.*;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.*;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.*;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingStatus;
+import com.aifuli.module.supplychain.tradecore.profile.domain.L3AdjustMode;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierProfileCommandService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierConfigurationCommandService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
+import com.aifuli.module.supplychain.tradecore.supply.application.ConnectorPublicationService;
+import com.aifuli.module.supplychain.tradecore.supply.application.ConnectorValidationService;
+import com.aifuli.module.supplychain.supplieradapter.metadata.QnmGameOrderV1Metadata;
+import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.aifuli.module.supplychain.tradecore.account.domain.Money;
 import com.aifuli.module.supplychain.interfaceapi.admin.BuyerAdminController;
 import com.aifuli.module.supplychain.interfaceapi.admin.M1MasterDataAdminController;
@@ -63,7 +75,10 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
                         "aifuli.supply-chain.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver",
                         "aifuli.supply-chain.security.key-version", "test-v1",
                         "aifuli.supply-chain.security.envelope-key-base64", key,
-                        "aifuli.supply-chain.security.fingerprint-key-base64", key)).run();
+                        "aifuli.supply-chain.security.fingerprint-key-base64", key,
+                        "aifuli.supply-chain.connector.allowed-hosts", "api.qinameng.com",
+                        "aifuli.supply-chain.connector.allowed-adapter-types", QnmGameOrderV1Metadata.TYPE))
+                .properties("BC01_TEST_KEY=isolated-test-secret-not-real").run();
         catalog = context.getBean(ProductCatalogCommandService.class);
         selections = context.getBean(BuyerProductCommandService.class);
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
@@ -79,6 +94,336 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
     @AfterAll
     void stop() { if (context != null) context.close(); mysql.stop(); }
     @AfterEach void resetBarrier() { sqlBarrier.reset(); }
+
+    /** BC-01真实选品Controller与代理事务：两个新价格版本分别留来源，不能只留最后一版。 */
+    @Test
+    void realInlineSelectionCommitsBothPricingRequestsAndCurrentProductStateWithoutEarlyFlush() {
+        String buyer = newBuyer();
+        AtomicInteger ordering = new AtomicInteger();
+        sqlBarrier.use(new DeterministicSqlInterceptor.Hook() {
+            public void before(String statement, String sql, Object params) {
+                if (statement.contains("CollationOrderingMapper.orderOutboxKeys")) ordering.incrementAndGet();
+            }
+        });
+        var request = new BuyerAdminController.AddBuyerProductsReqVO();
+        var item = new BuyerAdminController.BuyerProductItemReqVO(); item.setPlatformSkuCode("SKU_001_100");
+        var pricing = new BuyerAdminController.BuyerProductCreatePricingReqVO();
+        var rule = new FormulaRuleReqVO(); rule.setMode("DIRECT_MARKET_PRICE");
+        pricing.setDistributionInherited(false); pricing.setDistributionRule(rule);
+        pricing.setSalesInherited(true); pricing.setServiceFeeInherited(true); pricing.setHideInherited(true); pricing.setTaxInherited(true);
+        item.setPricing(pricing); request.setItems(List.of(item));
+        String code = withSyntheticAdmin(() -> context.getBean(BuyerAdminController.class).addProducts(buyer, request).getData()).getFirst();
+        var product = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        var rows = jdbc.queryForList("SELECT * FROM sc_outbox_event WHERE target_name=? AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.buyerProductCode'))=? ORDER BY id",
+                com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET, code);
+        assertThat(rows).as("真实选品状态＋初始化价格＋行内价格共三条请求").hasSize(3);
+        assertThat(ordering).as("所有领域写后只进行一次整批数据库分组flush").hasValue(1);
+        var versions = jdbc.queryForList("SELECT v.id,v.version_no FROM sc_buyer_sku_pricing_version v JOIN sc_buyer_sku_pricing p ON v.pricing_id=p.id WHERE p.buyer_product_id=? ORDER BY v.version_no", product.getId());
+        assertThat(versions).hasSize(2);
+        for (var row : rows) {
+            var message = com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.parse((String) row.get("payload_json"));
+            assertThat(message.operatorId()).isEqualTo(1L);
+            if (message.sourceType() == com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.SourceType.BUYER_PRICING) {
+                assertThat(versions.stream().anyMatch(v -> v.get("id").toString().equals(message.sourceIdentity())
+                        && ((Number) v.get("version_no")).longValue() == message.sourceVersion())).isTrue();
+            } else {
+                assertThat(message.sourceIdentity()).isEqualTo(code);
+                assertThat(message.sourceVersion()).isEqualTo(product.getVersion());
+            }
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_append_identity WHERE event_id=? AND binding_status=20", Long.class, row.get("event_id"))).isEqualTo(1);
+        }
+        var listing = context.getBean(BuyerListingMapper.class).selectByBuyerAndSkuCode(product.getBuyerId(), code);
+        assertThat(listing.getCurrentVersionId()).isNull();
+        assertThat(listing.getStatus()).isEqualTo(BuyerListingStatus.DRAFT.getCode());
+    }
+
+    @Test
+    void realStandaloneBuyerPricingSaveCommitsOnlyItsNewVersionRequest() {
+        String buyer = newBuyer();
+        String code = selectThroughController(buyer, "SKU_001_100").getFirst();
+        long before = refreshCount(code);
+        var request = new BuyerAdminController.BuyerProductBatchPricingReqVO();
+        request.setBuyerProductCodes(List.of(code));
+        request.setDistributionInherited(true); request.setSalesInherited(true); request.setServiceFeeInherited(true);
+        request.setHideInherited(true); request.setTaxInherited(true);
+        withSyntheticAdmin(() -> context.getBean(BuyerAdminController.class).updateProductPricing(buyer, request));
+        assertThat(refreshCount(code)).as("单独保存真实价格事务必须持久记录新来源").isEqualTo(before + 1);
+    }
+
+    @Test
+    void removalAndRevivalUsePersistedProductVersions() {
+        String buyer = newBuyer();
+        String code = selectThroughController(buyer, "SKU_001_100").getFirst();
+        long before = refreshCount(code);
+        withSyntheticAdmin(() -> context.getBean(BuyerAdminController.class).retireProduct(buyer, code));
+        var removed = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        assertThat(refreshCount(code)).isEqualTo(before + 1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name=? AND aggregate_type='BUYER_PRODUCT' AND aggregate_id=? AND aggregate_version=?", Long.class,
+                com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET, code, removed.getVersion())).isEqualTo(1);
+        assertThat(selectThroughController(buyer, "SKU_001_100")).containsExactly(code);
+        var revived = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        assertThat(revived.getVersion()).isGreaterThan(removed.getVersion());
+        assertThat(refreshCount(code)).isEqualTo(before + 3);
+    }
+
+    @Test
+    void platformRebuildAndJoinedMasterDataUpdateFlushOnlyAfterAllDomainWrites() {
+        saveRealPositiveMarketPrices();
+        String buyer = newBuyer();
+        var codes = selectThroughController(buyer, "SKU_001_100", "SKU_001_101");
+        var projects = context.getBean(com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminCommandService.class);
+        var projectListings = context.getBean(ProjectListingCommandService.class);
+        for (int number = 0; number < 2; number++) {
+            String project = projects.create(new com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminCommandService.CreateProjectCommand(
+                    "BC01继承项目-" + number, buyer, "WELFARE", java.time.LocalDate.of(2026, 9, 1),
+                    java.time.LocalDate.of(2026, 12, 31), null, "真实项目后写测试", "ACTIVE", 1L));
+            projectListings.addProducts(project, List.of(
+                    new ProjectListingCommandService.ListingLine("SKU_001_100", L3AdjustMode.FOLLOW_L2, null, null),
+                    new ProjectListingCommandService.ListingLine("SKU_001_101", L3AdjustMode.FOLLOW_L2, null, null)), 1L);
+        }
+        var pricing = context.getBean(GenericBatchPricingService.class);
+        long before = codes.stream().mapToLong(this::refreshCount).sum();
+        AtomicInteger ordering = new AtomicInteger();
+        AtomicInteger projectWrites = new AtomicInteger();
+        sqlBarrier.use(new DeterministicSqlInterceptor.Hook() {
+            public void before(String statement, String sql, Object params) {
+                if (statement.endsWith("ProjectSkuPricingVersionMapper.insert")) projectWrites.incrementAndGet();
+                if (statement.contains("CollationOrderingMapper.orderOutboxKeys")) {
+                    assertThat(projectWrites).as("两SKU、各两项目全部版本写完后才flush").hasValue(4);
+                    ordering.incrementAndGet();
+                }
+            }
+        });
+        pricing.savePlatform(List.of("SKU_001_100", "SKU_001_101"), PlatformDefaultPricingPolicy.create(), 1L);
+        assertThat(codes.stream().mapToLong(this::refreshCount).sum()).isEqualTo(before + 2);
+        assertThat(ordering).hasValue(1);
+        ordering.set(0);
+        projectWrites.set(0);
+        assertThatCode(() -> catalog.updateProduct("SPU_001", new ProductCatalogCommandService.SaveSpuCommand(
+                "SPU_001", "电影票", null,
+                jdbc.queryForObject("SELECT id FROM sc_brand WHERE brand_code='BRD_001'", Long.class),
+                jdbc.queryForObject("SELECT id FROM sc_product_category WHERE category_code='CAT_002_001'", Long.class),
+                List.of(), "MOVIE", "MOVIE", "MOVIE_TICKET", "电影票",
+                List.of(), null, null, "VIRTUAL", 1L, 100L, CatalogEntityStatus.ACTIVE.getCode(),
+                List.of(new ProductCatalogCommandService.SaveSkuLine("SKU_001_100", "电影票100更新", "DIRECT_RECHARGE",
+                        10_000L, 12_000L, null, SuggestedSalePriceRule.equalMarketPrice(), 1L, 1L,
+                        CatalogEntityStatus.ACTIVE.getCode()),
+                        new ProductCatalogCommandService.SaveSkuLine("SKU_001_101", "电影票101更新", "DIRECT_RECHARGE",
+                                10_000L, 13_000L, null, SuggestedSalePriceRule.equalMarketPrice(), 1L, 1L,
+                                CatalogEntityStatus.ACTIVE.getCode())), 1L)))
+                .doesNotThrowAnyException();
+        assertThat(codes.stream().mapToLong(this::refreshCount).sum()).isEqualTo(before + 4);
+        assertThat(ordering).hasValue(1);
+    }
+
+    @Test
+    void unknownLargerPricingTransactionCannotCommitWithoutOwnerEndFlush() {
+        String buyer = newBuyer();
+        String code = selectThroughController(buyer, "SKU_001_100").getFirst();
+        var before = selectionSnapshot();
+        var tx = new TransactionTemplate(context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+            context.getBean(GenericBatchPricingService.class).saveBuyer(buyer, List.of(code),
+                    GenericBatchPricingService.ProjectOverrides.allInherited(), 1L);
+            // 此未知更大事务没有约定的领域收尾；joined pricing不得自己提前flush。
+        })).isInstanceOf(com.aifuli.module.supplychain.infrastructure.ledger.SystemIntegrityException.class)
+                .hasMessageContaining("未flush");
+        assertThat(selectionSnapshot()).isEqualTo(before);
+    }
+
+    @Test
+    void realControllerFlushFailureAfterFirstBoundSourceRollsBackEntireTwoRowBatch() {
+        String buyer = newBuyer();
+        var before = selectionSnapshot();
+        long boundBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_append_identity WHERE binding_status=20", Long.class);
+        long sourceBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name=?", Long.class,
+                com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET);
+        AtomicInteger identities = new AtomicInteger();
+        sqlBarrier.use(new DeterministicSqlInterceptor.Hook() {
+            public void before(String statement, String sql, Object params) {
+                if (statement.endsWith("OutboxAppendIdentityMapper.insertSlotOnDuplicateKeyUpdate") && identities.incrementAndGet() == 2) {
+                    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_append_identity WHERE binding_status=20", Long.class))
+                            .as("必须是本批第一槽已BOUND，不能借历史账本绿灯").isEqualTo(boundBefore + 1);
+                    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name=?", Long.class,
+                            com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET))
+                            .as("故障前本批第一条真实源已写入").isEqualTo(sourceBefore + 1);
+                    throw new IllegalStateException("BC01隔离第二账本槽失败");
+                }
+            }
+        });
+        assertThatThrownBy(() -> selectWithInlinePricingThroughController(buyer, "SKU_001_100", "SKU_001_101"))
+                .hasStackTraceContaining("BC01隔离第二账本槽失败");
+        assertThat(identities).hasValue(2);
+        sqlBarrier.reset();
+        assertThat(selectionSnapshot()).isEqualTo(before);
+    }
+
+    private long refreshCount(String code) {
+        return jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name=? AND JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.buyerProductCode'))=?", Long.class,
+                com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET, code);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"initializePlatformDefaults", "initializeBuyerProduct", "recalculatePlatformSku"})
+    void standalonePricingListenerCommitsItsRealVersionRequestWithOneEndFlush(String entry) {
+        String skuCode = "SKU_001_100";
+        if (entry.equals("initializePlatformDefaults")) {
+            catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand("SPU_002", "BRD_001", "CAT_002_001",
+                    "MOVIE", "MOVIE", "MOVIE_TICKET", "独立监听fixture", null, null, null, 1L));
+            catalog.changeSpuStatus("SPU_002", CatalogEntityStatus.ACTIVE, 1L);
+            skuCode = catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand("SKU_002_100", "SPU_002",
+                    "未初始化SKU", FulfillmentType.DIRECT_RECHARGE.name(), 10_000L, Money.CURRENCY_CNY, 1L));
+            catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        }
+        String buyer = newBuyer();
+        String code = selectThroughController(buyer, skuCode).getFirst();
+        var product = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        long before = refreshCount(code);
+        var pricing = context.getBean(GenericBatchPricingService.class);
+        AtomicInteger ordering = new AtomicInteger();
+        sqlBarrier.use(new DeterministicSqlInterceptor.Hook() {
+            public void before(String statement, String sql, Object params) {
+                if (statement.contains("CollationOrderingMapper.orderOutboxKeys")) ordering.incrementAndGet();
+            }
+        });
+        switch (entry) {
+            case "initializePlatformDefaults" -> pricing.initializePlatformDefaults(
+                    new PlatformSkuPricingInitializationEvent(List.of(skuCode), 1L));
+            case "initializeBuyerProduct" -> pricing.initializeBuyerProduct(new BuyerProductPricingInitializationEvent(product.getId(), 1L));
+            case "recalculatePlatformSku" -> pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(product.getPlatformSkuId()));
+            default -> throw new AssertionError("未知监听入口: " + entry);
+        }
+        assertThat(refreshCount(code)).isEqualTo(before + 1);
+        assertThat(ordering).hasValue(1);
+        var identity = context.getBean(BuyerSkuPricingMapper.class).selectByBuyerProductId(product.getId());
+        var version = context.getBean(BuyerSkuPricingVersionMapper.class).selectById(identity.getCurrentVersionId());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name=? AND aggregate_id=? AND aggregate_version=?", Long.class,
+                com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET, version.getId().toString(), version.getVersionNo())).isEqualTo(1);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void offerPublicationAndSelfCalledListOnShelfCommitReadyPricingRequest(boolean listOnShelf) {
+        saveRealPositiveMarketPrices();
+        String buyer = newBuyer();
+        String code = selectThroughController(buyer, "SKU_001_100").getFirst();
+        var config = context.getBean(SupplierConfigurationCommandService.class);
+        String supplier = config.createSupplier(new SupplierConfigurationCommandService.CreateSupplierCommand(
+                null, "BC01本地发布fixture", "BC01", "STANDARD_SUPPLIER", null, 1L));
+        context.getBean(SupplierSupplyScopeService.class).replaceAll(supplier, List.of(
+                new SupplierSupplyScopeService.ScopeLine("MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT"), 100L, 1L)), 1L);
+        String slot = config.createCredentialSlot(new SupplierConfigurationCommandService.CreateCredentialSlotCommand(
+                "ENV", "env:BC01_TEST_KEY", "test-****", "v1", 1L));
+        var connector = config.createConnectorDraft(new SupplierConfigurationCommandService.CreateConnectorDraftCommand(
+                supplier, "PRIMARY", QnmGameOrderV1Metadata.TYPE, "https://api.qinameng.com", "test-merchant", slot,
+                "V1", "/callbacks/qnm/game-order/v1", 3_000, 10_000, 100, 20, "{}", 1L));
+        config.initializeMappings(connector.connectorVersionId(), 1L);
+        context.getBean(ConnectorValidationService.class).validate(new ConnectorValidationService.ValidateConnectorCommand(
+                connector.connectorVersionId(), Set.of("ISSUE_ASSET", "CREATE_RECHARGE", "QUERY_ORDER", "RECEIVE_CALLBACK", "QUERY_BALANCE"),
+                java.time.Duration.ofMinutes(10), 1L, "隔离本地配置校验", "bc01-validation"));
+        context.getBean(ConnectorPublicationService.class).publish(new ConnectorPublicationService.PublishConnectorCommand(
+                connector.connectorNo(), connector.connectorVersionId(), 0L, 1L, "隔离连接器发布", "bc01-connector", null, null));
+        var tx = new TransactionTemplate(context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
+        String offerNo = tx.execute(status -> {
+            String no = context.getBean(SupplierCooperativeProductService.class).createPublished(supplier, List.of(
+                    new SupplierCooperativeProductService.DraftLine("SKU_001_100", "FIXED", 6_000L, null, null, "API_DIRECT", 100L, 1L, "TEST-100")), 1L).getFirst();
+            context.getBean(com.aifuli.module.supplychain.infrastructure.ledger.LocalLedgerIntentCollector.class).flush();
+            return no;
+        });
+        var publication = context.getBean(SupplierOfferPublicationService.class);
+        String source = publication.createRemoteOnDemandInventory(new SupplierOfferPublicationService.CreateInventorySourceCommand(
+                supplier, "SKU_001_100", "isolated-source", 1L));
+        publication.activateInventorySource(source, 0L, 1L);
+        var offer = context.getBean(com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper.class).selectByNo(offerNo);
+        var profile = new QnmGameOrderV1Metadata().defaultExecutionProfile();
+        long before = refreshCount(code);
+        AtomicInteger ordering = new AtomicInteger();
+        sqlBarrier.use(new DeterministicSqlInterceptor.Hook() {
+            public void before(String statement, String sql, Object params) {
+                if (statement.contains("CollationOrderingMapper.orderOutboxKeys")) ordering.incrementAndGet();
+            }
+        });
+        assertThatCode(() -> {
+            if (listOnShelf) {
+                publication.listOnShelf(new SupplierOfferPublicationService.ListOnShelfCommand(supplier, offerNo, null, 1L, "bc01-list", null, null));
+            } else {
+                publication.publish(new SupplierOfferPublicationService.PublishOfferCommand(offerNo, offer.getVersion(),
+                        "TEST-100", 6_000L, connector.connectorVersionId(), source, 1L, 100L, 1L, "CREATE_RECHARGE",
+                        profile.completionMode().code(), profile.createIdempotencyMode().code(), profile.unknownResultPolicy().code(),
+                        profile.partialDeliveryMode().code(), profile.resultMultiplicity().code(), profile.fulfillmentConfigJson(),
+                        context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now(),
+                        null, "BC01隔离发布", 1L, "bc01-publish", null, null));
+            }
+        }).doesNotThrowAnyException();
+        assertThat(refreshCount(code)).isEqualTo(before + 1);
+        assertThat(ordering).hasValue(1);
+        var product = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        var identity = context.getBean(BuyerSkuPricingMapper.class).selectByBuyerProductId(product.getId());
+        var current = context.getBean(BuyerSkuPricingVersionMapper.class).selectById(identity.getCurrentVersionId());
+        assertThat(identity.getPricingStatus()).isEqualTo(PricingStatus.READY.name());
+        assertThat(current.getPricingStatus()).isEqualTo(PricingStatus.READY.name());
+        assertThat(current.getDistributionPriceCents()).isPositive();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name=? AND aggregate_type='BUYER_PRICING_VERSION' AND aggregate_id=? AND aggregate_version=?", Long.class,
+                com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET, current.getId().toString(), current.getVersionNo())).isEqualTo(1);
+    }
+
+    /** 真实供货代理及同步定价监听；全程仅隔离MySQL，未注册或调用任何供应商通信。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"createPublished", "createDrafts", "supplierStatus", "commercial", "offerStatus", "retire"})
+    void cooperativeCreateDraftsAliasFlushesOnceAndSupplierStatusRebuildsAllSkus(String action) {
+        String buyer = newBuyer();
+        var codes = selectThroughController(buyer, "SKU_001_100", "SKU_001_101");
+        var profiles = context.getBean(SupplierProfileCommandService.class);
+        String supplier = profiles.create(new SupplierProfileCommandService.CreateSupplierProfileCommand(
+                "BC01隔离供应商", List.of(new SupplierProfileCommandService.ContactLine("测试", "13800138000", null)),
+                "NATIONWIDE", List.of(), false, null, null, null, 7, null, LocalDateTime.of(1970, 1, 1, 0, 0),
+                SupplierStatus.ACTIVE, null, "测试公司-" + action, "91110000000000099X", "测试", "0005", "13900139000",
+                "测试地址", "测试银行", "6222021234567890", null, null, null, null, List.of(), List.of(),
+                0L, 1L, "bc01-supplier"));
+        context.getBean(SupplierSupplyScopeService.class).replaceAll(supplier, List.of(
+                new SupplierSupplyScopeService.ScopeLine("MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT"), 100L, 1L)), 1L);
+        var offers = context.getBean(SupplierCooperativeProductService.class);
+        long before = codes.stream().mapToLong(this::refreshCount).sum();
+        AtomicInteger ordering = new AtomicInteger();
+        sqlBarrier.use(new DeterministicSqlInterceptor.Hook() {
+            public void before(String statement, String sql, Object params) {
+                if (statement.contains("CollationOrderingMapper.orderOutboxKeys")) ordering.incrementAndGet();
+            }
+        });
+        var draftA = new SupplierCooperativeProductService.DraftLine("SKU_001_100", "FIXED", 8_000L, null, null, "API_DIRECT", 100L, 1L, "TEST-100");
+        var draftB = new SupplierCooperativeProductService.DraftLine("SKU_001_101", "FIXED", 9_000L, null, null, "API_DIRECT", 100L, 1L, "TEST-101");
+        if (action.startsWith("create")) {
+            assertThatCode(() -> {
+                var numbers = action.equals("createPublished")
+                        ? offers.createPublished(supplier, List.of(draftA, draftB), 1L)
+                        : offers.createDrafts(supplier, List.of(draftA, draftB), 1L);
+                assertThat(numbers).hasSize(2);
+            }).doesNotThrowAnyException();
+            assertThat(codes.stream().mapToLong(this::refreshCount).sum()).isEqualTo(before + 2);
+        } else {
+            // 前置由明确拥有事务的测试编排调用真实代理并显式最终flush；受测入口仍单独走真实新事务。
+            var tx = new TransactionTemplate(context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
+            var numbers = tx.execute(status -> {
+                var result = offers.createPublished(supplier, List.of(draftA, draftB), 1L);
+                context.getBean(com.aifuli.module.supplychain.infrastructure.ledger.LocalLedgerIntentCollector.class).flush();
+                return result;
+            });
+            ordering.set(0);
+            long afterSetup = codes.stream().mapToLong(this::refreshCount).sum();
+            assertThatCode(() -> {
+                switch (action) {
+                    case "supplierStatus" -> profiles.changeStatus(supplier, SupplierStatus.SUSPENDED, 1L);
+                    case "commercial" -> offers.updateCommercial(supplier, numbers.getFirst(),
+                            new SupplierCooperativeProductService.DraftLine("SKU_001_100", "FIXED", 7_000L, null, null, "API_DIRECT", 100L, 1L, "TEST-100"), 1L);
+                    case "offerStatus" -> offers.changeOfferStatus(supplier, numbers.getFirst(), OfferStatus.SUSPENDED, 1L);
+                    case "retire" -> offers.retire(supplier, numbers.getFirst(), 1L);
+                    default -> throw new AssertionError("未定义受测入口: " + action);
+                }
+            }).doesNotThrowAnyException();
+            assertThat(codes.stream().mapToLong(this::refreshCount).sum()).isEqualTo(afterSetup + (action.equals("supplierStatus") ? 2 : 1));
+        }
+        assertThat(ordering).as("%s真实最外层事务只flush一次", action).hasValue(1);
+    }
 
     @Test
     void reservedPrefixUsesDatabaseCollationIncludingCombiningCharacterLength() {
@@ -207,7 +552,7 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
                 .isEqualTo(BUYER_CATALOG_NOT_READY.getCode());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version WHERE listing_id=?", Long.class, listing.getId())).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_catalog_change WHERE listing_id=?", Long.class, listing.getId())).isZero();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE target_name='buyer-selection-catalog-refresh'", Long.class)).isZero();
+        assertThat(refreshCount(code)).as("BC-01真实价格与状态请求存在，但不冒称商业已发布").isEqualTo(2);
         assertThat(commercialSnapshot()).isEqualTo(commercialBefore);
     }
     @Test
@@ -533,10 +878,14 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
         return tableSnapshot(List.of("sc_buyer_product", "sc_buyer_product_l2_override", "sc_buyer_product_l2_override_version",
                 "sc_buyer_product_settlement_price", "sc_buyer_product_settlement_price_version",
                 "sc_buyer_sku_pricing", "sc_buyer_sku_pricing_version", "sc_project_sku_pricing", "sc_project_sku_pricing_version",
-                "sc_buyer_listing", "sc_buyer_listing_version", "sc_buyer_listing_availability", "sc_buyer_catalog_change", "sc_outbox_event"));
+                "sc_buyer_listing", "sc_buyer_listing_version", "sc_buyer_listing_availability", "sc_buyer_catalog_change", "sc_outbox_event", "sc_outbox_append_identity"));
     }
     private Map<String, List<Map<String, Object>>> commercialSnapshot() {
-        return tableSnapshot(List.of("sc_buyer_listing", "sc_buyer_listing_version", "sc_buyer_listing_availability", "sc_buyer_catalog_change", "sc_outbox_event"));
+        var snapshot = tableSnapshot(List.of("sc_buyer_listing", "sc_buyer_listing_version", "sc_buyer_listing_availability", "sc_buyer_catalog_change", "sc_outbox_event"));
+        // 本片增加刷新请求，不改变原MANUAL商业、生命周期、共享投影或其它事件；独立请求断言负责BCS。
+        snapshot.put("sc_outbox_event", snapshot.get("sc_outbox_event").stream()
+                .filter(row -> !com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage.TARGET.equals(row.get("target_name"))).toList());
+        return snapshot;
     }
     private Map<String, List<Map<String, Object>>> tableSnapshot(List<String> tables) {
         var result = new LinkedHashMap<String, List<Map<String, Object>>>();
@@ -610,9 +959,40 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
     private long count(String table, String buyer) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM " + table + " WHERE buyer_id=(SELECT id FROM sc_buyer WHERE buyer_code=?)", Long.class, buyer);
     }
+
+    /**
+     * 兼容createSku只提供面值，市场价默认0，不能据面值宣称真实READY。
+     * 本片正向价格／项目fixture经真实复合保存入口建立两SKU正数市场价，不SQL补商业价。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#3-生产请求与最外层事务收尾。
+     */
+    private void saveRealPositiveMarketPrices() {
+        catalog.updateProduct("SPU_001", new ProductCatalogCommandService.SaveSpuCommand(
+                "SPU_001", "电影票", null,
+                jdbc.queryForObject("SELECT id FROM sc_brand WHERE brand_code='BRD_001'", Long.class),
+                jdbc.queryForObject("SELECT id FROM sc_product_category WHERE category_code='CAT_002_001'", Long.class),
+                List.of(), "MOVIE", "MOVIE", "MOVIE_TICKET", "电影票", List.of(), null, null, "VIRTUAL",
+                1L, 100L, CatalogEntityStatus.ACTIVE.getCode(), List.of(
+                new ProductCatalogCommandService.SaveSkuLine("SKU_001_100", "电影票100", "DIRECT_RECHARGE",
+                        10_000L, 10_000L, null, SuggestedSalePriceRule.equalMarketPrice(), 1L, 1L, CatalogEntityStatus.ACTIVE.getCode()),
+                new ProductCatalogCommandService.SaveSkuLine("SKU_001_101", "电影票101", "DIRECT_RECHARGE",
+                        10_000L, 10_000L, null, SuggestedSalePriceRule.equalMarketPrice(), 1L, 1L, CatalogEntityStatus.ACTIVE.getCode())), 1L));
+    }
     @Configuration(proxyBeanMethods = false)
     @Import({BuyerAdminIntegrationTest.TestConfiguration.class, BuyerAdminController.class,
-            M1MasterDataAdminController.class, BuyerCommandService.class, BuyerListingPublicationService.class, OutboxEventRepository.class})
+            M1MasterDataAdminController.class, BuyerCommandService.class, BuyerListingPublicationService.class, OutboxEventRepository.class,
+            SupplierProfileCommandService.class, SupplierSupplyScopeService.class, SupplierCooperativeProductService.class,
+            com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminCommandService.class,
+            ProjectListingCommandService.class, ProjectListingPriceSource.class,
+            SupplierOfferPublicationService.class, SupplierConfigurationCommandService.class, ConnectorPublicationService.class,
+            ConnectorValidationService.class, QnmGameOrderV1Metadata.class,
+            com.aifuli.module.supplychain.tradecore.supply.application.ConnectorValidationRecordService.class,
+            com.aifuli.module.supplychain.tradecore.supply.application.ConnectorCredentialBindingValidator.class,
+            com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadataRegistry.class,
+            com.aifuli.module.supplychain.supplieradapter.metadata.ClosedJsonSchemaValidator.class,
+            com.aifuli.module.supplychain.infrastructure.security.EnvironmentCredentialProvider.class,
+            com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy.class,
+            com.aifuli.module.supplychain.infrastructure.security.AdapterTypeAllowList.class,
+            com.aifuli.module.supplychain.supplieradapter.metadata.PublishedConnectorConfigurationResolver.class})
     static class Config { }
     private static void seedCatalog(ProductCatalogCommandService catalog) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(

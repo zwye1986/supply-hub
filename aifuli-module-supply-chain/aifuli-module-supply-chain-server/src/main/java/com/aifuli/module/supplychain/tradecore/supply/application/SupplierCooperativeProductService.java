@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.supply.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 
 import com.aifuli.framework.common.pojo.PageParam;
@@ -85,6 +86,7 @@ public class SupplierCooperativeProductService {
      * 设计见 {@code docs/superpowers/specs/2026-09-07-供应链管理端表单字典与标品标签设计.md#1-已确认决策}（d3）。
      */
     private final ProductCategoryCoverageService categoryCoverageService;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
 
     /**
      * 批量新增合作商品，状态直接 {@link OfferStatus#PUBLISHED}。供货上限为空时继承命中的供货配置；
@@ -109,6 +111,9 @@ public class SupplierCooperativeProductService {
         for (DraftLine line : lines) {
             offerNos.add(insertPublished(supplier, scopes, line, operatorId, now, coverage));
         }
+        // createDrafts自调用复用这里的唯一收尾，所有行及同步监听完成前不flush。
+        // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#33-真实写入口收尾。
+        catalogRefreshRequests.finishIfTransactionOwner();
         return offerNos;
     }
 
@@ -143,6 +148,7 @@ public class SupplierCooperativeProductService {
         offer.setUpdatedAt(databaseClock.now());
         offerMapper.updateById(offer);
         eventPublisher.publishEvent(new PricingDependencyChangedEvent(offer.getPlatformSkuId()));
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**
@@ -185,6 +191,7 @@ public class SupplierCooperativeProductService {
         offer.setUpdatedAt(databaseClock.now());
         offerMapper.updateById(offer);
         eventPublisher.publishEvent(new PricingDependencyChangedEvent(offer.getPlatformSkuId()));
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
@@ -198,6 +205,7 @@ public class SupplierCooperativeProductService {
         // 已发布版本仍然保留，但 RETIRED 身份不再属于最低有效供货价候选，必须同步生成新价格版本。
         // 设计见 docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#5-版本继承与可售状态。
         eventPublisher.publishEvent(new PricingDependencyChangedEvent(offer.getPlatformSkuId()));
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**

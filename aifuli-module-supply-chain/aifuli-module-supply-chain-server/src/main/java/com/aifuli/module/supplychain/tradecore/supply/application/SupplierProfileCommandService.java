@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.supply.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService;
 import com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService;
 
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
@@ -92,6 +93,7 @@ public class SupplierProfileCommandService {
     private final BusinessNoGenerator businessNoGenerator;
     private final ScopedBusinessCodeService scopedBusinessCodeService;
     private final EnvelopeCryptoPort envelopeCrypto;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public String create(CreateSupplierProfileCommand command) {
@@ -232,6 +234,9 @@ public class SupplierProfileCommandService {
                 .map(offer -> offer.getPlatformSkuId())
                 .distinct()
                 .forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));
+        // 全部SKU同步重算结束后，仅真实新事务收尾；不在forEach中flush。
+        // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#33-真实写入口收尾。
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     private SupplierDO requireForUpdate(String supplierCode) {

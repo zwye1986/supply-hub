@@ -2,11 +2,14 @@ package com.aifuli.module.supplychain.infrastructure.ledger;
 
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainTransactionObservationManager;
 import com.aifuli.module.supplychain.infrastructure.ledger.dal.mysql.CollationOrderingMapper;
+import com.aifuli.module.supplychain.infrastructure.outbox.CatalogRefreshMessage;
+import com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventRepository;
 import com.aifuli.module.supplychain.infrastructure.timer.PersistentTimer;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.datasource.ConnectionHolder;
 import org.springframework.jdbc.datasource.JdbcTransactionObjectSupport;
 import org.springframework.stereotype.Service;
@@ -41,15 +44,18 @@ public class LocalLedgerIntentCollector {
     private final ObjectMapper objectMapper;
     private final DataSource supplyChainDataSource;
     private final CollationOrderingMapper collationOrderingMapper;
+    private final ObjectProvider<OutboxEventRepository> outboxRepositoryProvider;
 
     public LocalLedgerIntentCollector(PersistentTimer persistentTimer,
                                       ObjectMapper objectMapper,
                                       @Qualifier("supplyChainDataSource") DataSource supplyChainDataSource,
-                                      CollationOrderingMapper collationOrderingMapper) {
+                                      CollationOrderingMapper collationOrderingMapper,
+                                      ObjectProvider<OutboxEventRepository> outboxRepositoryProvider) {
         this.persistentTimer = persistentTimer;
         this.objectMapper = objectMapper;
         this.supplyChainDataSource = supplyChainDataSource;
         this.collationOrderingMapper = collationOrderingMapper;
+        this.outboxRepositoryProvider = outboxRepositoryProvider;
     }
 
     /** 键为不可变 record 元组（Outbox 四列），禁止分隔符拼接编码（复合键分隔碰撞）。 */
@@ -59,7 +65,8 @@ public class LocalLedgerIntentCollector {
     public record TimerKey(String taskType, String idempotencyKey) {}
 
     /**
-     * 意图显式携带 targetType(仅LOCAL)／targetName／payloadVersion(≥1)／comparisonProtocol(仅LEGACY_JSON_V1)，
+     * 意图显式携带 targetType(仅LOCAL)／targetName／payloadVersion(≥1)／comparisonProtocol，
+     * LEGACY仅保留技术冻结路径；生产执行只允许BC-01封闭组合。
      * 记录时校验；键为不可变元组。
      */
     public record OutboxIntent(
@@ -283,8 +290,22 @@ public class LocalLedgerIntentCollector {
         if (intent.payloadVersion() < 1) {
             throw new IllegalArgumentException("OutboxIntent payloadVersion必须>=1: " + intent.payloadVersion());
         }
-        if (!"LEGACY_JSON_V1".equals(intent.comparisonProtocol())) {
+        if (!"LEGACY_JSON_V1".equals(intent.comparisonProtocol())
+                && !CatalogRefreshMessage.PROTOCOL.equals(intent.comparisonProtocol())) {
             throw new SystemIntegrityException("不支持的载荷比较协议: " + intent.comparisonProtocol());
+        }
+    }
+
+    /** 原JSON在缓冲时冻结；只允许具体业务注册组合，不让LEGACY夹具成为生产追加通道。 */
+    private byte[] businessProjection(OutboxIntent intent, String json) {
+        try {
+            CatalogRefreshMessage message = CatalogRefreshMessage.parse(json);
+            message.validateEnvelope(intent.aggregateType(), intent.aggregateId(), intent.aggregateVersion(),
+                    intent.eventType(), intent.targetType(), intent.targetName(), intent.payloadVersion(),
+                    intent.comparisonProtocol());
+            return message.canonicalBytes();
+        } catch (IllegalArgumentException failure) {
+            throw new SystemIntegrityException("生产意图收集器拒绝执行Outbox槽：未注册BC-01组合或载荷非法", failure);
         }
     }
 
@@ -300,6 +321,22 @@ public class LocalLedgerIntentCollector {
     public void flush() {
         TransactionContext context = requireContext();
         context.flushNow();
+    }
+
+    /**
+     * 最外层事务结束前的条件收尾；无收集上下文不创建新上下文，已完成不重复flush。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#33-真实写入口收尾。
+     */
+    public void flushIfPresentAtTransactionEnd() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return;
+        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+            if (sync instanceof TransactionContext context && context.owner == this) {
+                // 存在上下文时复用全部holder/Scope/rollbackOnly守卫，不凭状态跳过资源核验。
+                requireContext();
+                if (context.state != State.FLUSHED) context.flushNow();
+                return;
+            }
+        }
     }
 
     /**
@@ -463,12 +500,15 @@ public class LocalLedgerIntentCollector {
                     intent.aggregateVersion(), intent.eventType());
             // record 时点立即序列化＋canonicalBytes（预算/语法/规范化），缓冲不可变 String 与 byte[]。
             String payloadJson = owner.writeJson(intent.payload());
-            byte[] canonical = LedgerJsonEncoding.canonicalBytes(payloadJson);
+            byte[] canonical = CatalogRefreshMessage.PROTOCOL.equals(intent.comparisonProtocol())
+                    ? owner.businessProjection(intent, payloadJson) : LedgerJsonEncoding.canonicalBytes(payloadJson);
             OutboxRecord existing = outboxRecords.get(key);
             if (existing != null) {
                 // 字节相等快路径预合并：全等（canonical＋targetName＋payloadVersion）→ 保留 recordSeq 最大者；
-                // 任一不同 → 冲突（§7.2.2(3)）。targetType/comparisonProtocol 在记录时校验恒为同一常量，无需比较。
+                // 任一不同 → 冲突（§7.2.2(3)）；BC-01开放后协议亦须显式比较。
                 if (!Arrays.equals(existing.canonical, canonical)
+                        || !existing.intent.comparisonProtocol().equals(intent.comparisonProtocol())
+                        || !existing.intent.targetType().equals(intent.targetType())
                         || !existing.intent.targetName().equals(intent.targetName())
                         || existing.intent.payloadVersion() != intent.payloadVersion()) {
                     throw new SystemIntegrityException("意图收集器检测到同键冲突: " + key);
@@ -503,12 +543,17 @@ public class LocalLedgerIntentCollector {
             }
             state = State.FLUSHING;
 
-            // 用户裁定 B（rev2）：生产 collector 对 Outbox 槽执行保持失败关闭——冻结意图集合含 Outbox
-            // 意图 → 立即 SystemIntegrityException（零 DAL：任何分组 SQL／账本锁／源 DAL 之前；
-            // 不静默跳过，Timer 也不得执行，整事务失败）。Outbox 协议由仅 src/test 反射桥驱动真实
-            // main 底座证明；商业接线时再裁决生产执行通道（R3-02O-S 冻结边界文本不改）。
-            if (!outboxRecords.isEmpty()) {
-                throw new SystemIntegrityException("生产意图收集器拒绝执行Outbox槽：商业接线通道未裁决（零账本/源DAL）");
+            // BC-01只开放真实封闭刷新消息。先对整组不可变缓冲准入，再执行任何分组/账本/源SQL，
+            // 因而混入未注册/LEGACY意图时Timer与其它Outbox也不会部分执行。
+            // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#32-生产追加通道。
+            for (OutboxRecord record : outboxRecords.values()) {
+                owner.businessProjection(record.intent, record.payloadJson);
+            }
+            List<OutboxGroupPlan> outboxPlan = owner.freezeOutboxPlan();
+            for (OutboxGroupPlan plan : outboxPlan) {
+                owner.outboxRepositoryProvider.getObject().appendLocalIdempotent(plan.aggregateType(),
+                        plan.aggregateId(), plan.aggregateVersion(), plan.eventType(), plan.targetName(),
+                        plan.payloadVersion(), plan.comparisonProtocol(), plan.payloadJson(), plan.traceId(), plan.occurredAt());
             }
 
             // Timer：冻结＋DB 等价合并＋按组序经 scheduleOnce 执行

@@ -118,7 +118,13 @@ public class SupplierRoutingApplicationService {
     private final SupplierConnectorVersionMapper connectorVersionMapper;
     private final InventorySourceMapper inventorySourceMapper;
 
-    @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true)
+    /**
+     * 真实只读路由；封闭的业务缺条件允许reader捕获后返回UNKNOWN，不污染共享只读事务。
+     * 技术损坏仍遵循默认回滚，正常匹配／排序不变。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#5-当前供给与真实自动发布。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true,
+            noRollbackFor = SupplyQualificationUnavailableException.class)
     public RoutingSnapshot route(RoutingInput input) {
         log.debug("标准商品路由入口 buyerId={} projectId={} platformSkuId={} quantity={} businessTime={}",
                 input.buyerId(), input.projectId(), input.platformSkuId(), input.quantity(), input.businessTime());
@@ -127,15 +133,28 @@ public class SupplierRoutingApplicationService {
         }
         requireActiveSubject(input);
         SupplierRoutingPolicyDO policy = requireOnly(
-                policyMapper.selectActiveByType(ROUTING_TYPE), "active standard-product routing policy");
+                policyMapper.selectActiveByType(ROUTING_TYPE), "active standard-product routing policy",
+                SupplyQualificationUnavailableException.Reason.NO_ACTIVE_POLICY);
         SupplierRoutingPolicyVersionDO version = requireOnly(
                 versionMapper.selectEffective(policy.getId(), input.businessTime()),
-                "effective published routing policy version");
+                "effective published routing policy version",
+                SupplyQualificationUnavailableException.Reason.NO_EFFECTIVE_POLICY_VERSION);
+        if (!Objects.equals(version.getPolicyId(), policy.getId())) {
+            throw new IllegalStateException("Effective routing policy version references another policy: "
+                    + version.getId());
+        }
         MatchedRule matched = matchRule(version.getId(), input);
         List<CandidateSpec> specs = candidateSpecs(matched.rule(), input);
         if (specs.isEmpty()) {
-            throw new IllegalStateException("Matched routing rule has no candidates: "
-                    + matched.rule().getRuleCode());
+            String message = "Matched routing rule has no candidates: " + matched.rule().getRuleCode();
+            // 只有AUTO＋ALL的真实空offer池是业务未就绪；发布引用缺失仍为技术损坏。
+            // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#5-当前供给与真实自动发布。
+            if (ROUTE_MODE_AUTO.equals(matched.rule().getRouteMode())
+                    && SCOPE_ALL.equals(matched.rule().getSupplierMode())) {
+                throw new SupplyQualificationUnavailableException(
+                        SupplyQualificationUnavailableException.Reason.NO_CANDIDATES, message);
+            }
+            throw new IllegalStateException(message);
         }
         List<RoutingCandidate> candidates = specs.stream()
                 .map(spec -> resolveCandidate(spec, input, matched.rule().getMaxSupplyPriceCents()))
@@ -168,6 +187,12 @@ public class SupplierRoutingApplicationService {
         List<StdRoutingRuleDO> rules = ruleMapper.selectByPolicyVersionId(policyVersionId);
         if (rules.isEmpty()) {
             throw new IllegalStateException("Routing requires at least one published rule, but found 0");
+        }
+        for (StdRoutingRuleDO rule : rules) {
+            if (!Objects.equals(rule.getPolicyVersionId(), policyVersionId)) {
+                throw new IllegalStateException("Published routing rule references another policy version: "
+                        + rule.getRuleCode());
+            }
         }
         BuyerDO buyer = buyerMapper.selectById(input.buyerId());
         String buyerCode = buyer == null ? null : buyer.getBuyerCode();
@@ -224,7 +249,9 @@ public class SupplierRoutingApplicationService {
             matched.add(new RankedRule(rule, tier));
         }
         if (matched.isEmpty()) {
-            throw new IllegalStateException("Routing requires a matched enabled rule or the global default rule");
+            throw new SupplyQualificationUnavailableException(
+                    SupplyQualificationUnavailableException.Reason.NO_MATCHED_RULE,
+                    "Routing requires a matched enabled rule or the global default rule");
         }
         matched.sort(Comparator
                 .comparingInt((RankedRule item) -> item.tier().ordinal())
@@ -285,9 +312,11 @@ public class SupplierRoutingApplicationService {
         if (SCOPE_ALL.equals(rule.getSupplierMode())) {
             Set<Long> supplierIds = new LinkedHashSet<>();
             for (SupplierOfferDO offer : offerMapper.selectPublishedBySku(input.platformSkuId())) {
-                if (offer.getSupplierId() != null) {
-                    supplierIds.add(offer.getSupplierId());
+                if (offer.getSupplierId() == null) {
+                    throw new IllegalStateException("Published offer has a missing supplier reference: "
+                            + offer.getId());
                 }
+                supplierIds.add(offer.getSupplierId());
             }
             List<CandidateSpec> specs = new ArrayList<>(supplierIds.size());
             for (Long supplierId : supplierIds) {
@@ -483,10 +512,18 @@ public class SupplierRoutingApplicationService {
         return !from.isAfter(at) && (to == null || to.isAfter(at));
     }
 
-    private static <T> T requireOnly(List<T> values, String description) {
+    /**
+     * 区分零配置的业务缺条件与重复有效配置的完整性失败，不靠异常消息猜测。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#5-当前供给与真实自动发布。
+     */
+    private static <T> T requireOnly(List<T> values, String description,
+                                     SupplyQualificationUnavailableException.Reason absenceReason) {
         if (values.size() != 1) {
-            throw new IllegalStateException("Routing requires exactly one " + description
-                    + ", but found " + values.size());
+            String message = "Routing requires exactly one " + description + ", but found " + values.size();
+            if (values.isEmpty()) {
+                throw new SupplyQualificationUnavailableException(absenceReason, message);
+            }
+            throw new IllegalStateException(message);
         }
         return values.getFirst();
     }

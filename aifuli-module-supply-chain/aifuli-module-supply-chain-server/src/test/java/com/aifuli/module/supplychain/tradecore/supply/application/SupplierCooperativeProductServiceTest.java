@@ -71,7 +71,8 @@ class SupplierCooperativeProductServiceTest {
                 skuMapper, spuMapper,
                 mock(PlatformSettlementPriceMapper.class),
                 mock(PlatformSettlementPriceVersionMapper.class),
-                businessNoGenerator, eventPublisher, categoryCoverageService);
+                businessNoGenerator, eventPublisher, categoryCoverageService,
+                mock(com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService.class));
     }
 
     /** 用给定类目快照构建真实归属判定器（与生产同一实现），避免在命中规则上再打 mock。 */

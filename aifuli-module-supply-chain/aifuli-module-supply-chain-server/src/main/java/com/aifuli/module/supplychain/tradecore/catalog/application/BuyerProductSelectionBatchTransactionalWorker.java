@@ -50,7 +50,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 /**
  * 页面选品的独立代理事务worker，承担原参数整批BPD新建/复活、L2、继承/行内定价及DRAFT身份写入。
  * 调用者须在无活动事务的编排入口经本bean真实代理执行；任一行失败使全部关联及版本一起回滚，
- * 不拆成每行提交，不发布商业目录、不写账本，保留原买家锁及定价锁序、已有LST只读复用。
+ * 不拆成每行提交、不发布商业目录；BC-01只在最后持久记录刷新请求，保留原买家锁及定价锁序、已有LST只读复用。
  * LST专用身份竞争穿出代理回滚后才由独立probe裁决重跑；BPD重复仍用原业务码且不重试，
  * 捕获真实BPD唯一异常转换时保留SQL cause，普通已ACTIVE拒绝不伪造技术原因。
  * 设计见 {@code docs/superpowers/specs/2026-10-04-buyer-selection-acceptance-catalog-bridge-design.md#34-批次事务边界真实调用者与竞争重试}
@@ -82,6 +82,7 @@ public class BuyerProductSelectionBatchTransactionalWorker {
     private final ProductSellabilityService productSellabilityService;
     private final GenericBatchPricingService genericPricingService;
     private final BuyerAcceptanceCatalogIdentityWriter identityWriter;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
 
     /**
      * 在同一个完整供应链事务执行原批次，每行身份和价格均加入本事务，只有全部成功才返回编码。
@@ -107,6 +108,7 @@ public class BuyerProductSelectionBatchTransactionalWorker {
                         line.pricingOverrides(), operatorId);
             }
         }
+        catalogRefreshRequests.finishIfTransactionOwner();
         return codes;
     }
 
@@ -154,6 +156,7 @@ public class BuyerProductSelectionBatchTransactionalWorker {
             ensureUnpricedIdentity(existing.getId(), now);
             eventPublisher.publishEvent(new BuyerProductPricingInitializationEvent(existing.getId(), operatorId));
             identityWriter.ensure(existing, operatorId, now);
+            catalogRefreshRequests.selectionChanged(existing.getBuyerProductCode(), existing.getVersion(), operatorId, now);
             return existing.getBuyerProductCode();
         }
         String code = businessNoGenerator.next(BusinessNoPrefixes.BPD);
@@ -181,6 +184,7 @@ public class BuyerProductSelectionBatchTransactionalWorker {
         ensureUnpricedIdentity(product.getId(), now);
         eventPublisher.publishEvent(new BuyerProductPricingInitializationEvent(product.getId(), operatorId));
         identityWriter.ensure(product, operatorId, now);
+        catalogRefreshRequests.selectionChanged(product.getBuyerProductCode(), product.getVersion(), operatorId, now);
         return code;
     }
 

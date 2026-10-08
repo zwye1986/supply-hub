@@ -99,7 +99,7 @@ class ProductBatchStatusTest {
             mock(com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService.class),
             brandAdminService, categoryCommandService,
             productTypeValidationService, productClassificationValidationService, sellabilityService, deletionValidator, targetSchemaRegistry,
-            skuSchemaRegistry, transactionManager);
+            skuSchemaRegistry, transactionManager, mock(BuyerSelectionCatalogRefreshRequestService.class));
 
     @BeforeEach
     void setUp() {

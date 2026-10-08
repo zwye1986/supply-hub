@@ -158,6 +158,7 @@ public class ProductCatalogCommandService {
      * <p>设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#4110-批量上下架接口put-supply-chainproductsbatch-status}（D1）。
      */
     private final TransactionTemplate batchStatusTransactionTemplate;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
 
     /**
      * 手写构造器而非 {@code @RequiredArgsConstructor}：根 {@code lombok.config} 未配置
@@ -185,7 +186,8 @@ public class ProductCatalogCommandService {
                                         ProductDeletionValidator deletionValidator,
                                         FulfillmentTargetSchemaRegistry targetSchemaRegistry,
                                         PlatformSkuSchemaRegistry skuSchemaRegistry,
-                                        @Qualifier(TRANSACTION_MANAGER) PlatformTransactionManager supplyChainTransactionManager) {
+                                        @Qualifier(TRANSACTION_MANAGER) PlatformTransactionManager supplyChainTransactionManager,
+                                        BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests) {
         this.databaseClock = databaseClock;
         this.eventPublisher = eventPublisher;
         this.brandMapper = brandMapper;
@@ -206,6 +208,7 @@ public class ProductCatalogCommandService {
         this.deletionValidator = deletionValidator;
         this.targetSchemaRegistry = targetSchemaRegistry;
         this.skuSchemaRegistry = skuSchemaRegistry;
+        this.catalogRefreshRequests = catalogRefreshRequests;
         TransactionTemplate template = new TransactionTemplate(supplyChainTransactionManager);
         template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         template.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -540,6 +543,9 @@ public class ProductCatalogCommandService {
         }
         eventPublisher.publishEvent(new PlatformSkuPricingInitializationEvent(
                 defaultPricingInitializationSkuCodes, command.operatorId()));
+        // 同步监听只记录意图；所有SKU写完后由真实事务所有者单次收尾，不在循环中flush。
+        // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#33-真实写入口收尾。
+        catalogRefreshRequests.finishIfTransactionOwner();
         return spu.getSpuCode();
     }
 
@@ -701,6 +707,7 @@ public class ProductCatalogCommandService {
                     List.copyOf(defaultPricingInitializationSkuCodes), command.operatorId()));
         }
         priceDependencyChangedSkuIds.forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**

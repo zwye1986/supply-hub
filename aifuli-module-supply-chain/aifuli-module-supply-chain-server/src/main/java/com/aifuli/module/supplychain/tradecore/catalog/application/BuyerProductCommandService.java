@@ -47,7 +47,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SETTLEMENT_PRICE_MISSING;
 
 /**
- * 分销商品命令：从标品关联、复活已移除行、写/清手工 L2；不发布模板、不写账本。
+ * 分销商品命令：从标品关联、复活已移除行、写/清手工 L2；不发布模板，BC-01移除只追加刷新请求。
  * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#63-分销商品}。
  */
 @Slf4j
@@ -76,6 +76,7 @@ public class BuyerProductCommandService {
     private final GenericBatchPricingService genericPricingService;
     private final BuyerProductSelectionBatchTransactionalWorker selectionWorker;
     private final BuyerAcceptanceCatalogIdentityProbe identityProbe;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
     /** 初次执行外最多整批重跑两次，见桥接设计§3.4。 */
     private static final int MAX_IDENTITY_ATTEMPTS = 3;
 
@@ -212,6 +213,8 @@ public class BuyerProductCommandService {
         if (productMapper.updateById(product) != 1) {
             throw exception(BUYER_PRODUCT_NOT_FOUND);
         }
+        catalogRefreshRequests.selectionChanged(product.getBuyerProductCode(), product.getVersion(), operatorId, product.getUpdatedAt());
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**

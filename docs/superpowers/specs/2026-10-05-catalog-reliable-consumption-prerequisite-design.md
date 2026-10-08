@@ -1,5 +1,13 @@
 # 自动目录可靠消费前置技术设计（B0）
 
+> **BC-01 具体业务裁定（2026-10-08，方案已确认、未实施）：** `docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md` 与对应计划定义首条真实目录链，有限开放已注册 BCS 生产通道，原最外层单次 flush／排序／提交／后写守卫保留；消费没有子事件／Timer，真实目录、Inbox 与源同事务。新消费异常零自动 fail，保留源租约回收，不依赖未交付的连接清理证明自动重跑；全量广播／分页／巡检、预算／清理专项不接回。仅该片设计优先于下方历史一揽子前置，不追认整体 B0／生产就绪，本轮无编码／测试或真实环境操作。
+
+> **最新范围调整（2026-10-08）：** 用户认为NF-03清理观测属于过度设计，要求业务全流程优先，状态 `NF03_INFRA_EXPANSION_DEFERRED_BUSINESS_FLOW_FIRST`。停止holder替换／JDBC子包装／Druid全覆盖证明及独立测试Handler基础片，不再以其未完成阻塞业务研发；具体业务直接携带必要事务、幂等、金额不变量和恢复测试。本文历史完整B0方案不能自动成为新业务最小切片的全部实施前置，亦不能据此声称整体B0通过、风险已消除或批准部署。业务发布／准入／华昇资产资金方案另按实际实现精简设计，历史证据保留。下方NF-03观测待确认是历史，不继续求确认。
+
+> **NF-03观测设计修订待确认（2026-10-08）：** 用户确认原NF-03规格并同意仅限本次连接的清理观测细化方向，见 `2026-10-08-greenfield-nf-03-transactional-outbox-inbox-design.md` §6.1。状态 `NF03_CLEANUP_DIRECTION_APPROVED_REVISED_SPEC_PENDING_REVIEW`；受控holder替换拟捕获Spring吞掉的reset／close异常，Druid1.2.28池内吞异常仍使严格清理门禁未闭合，不以正常close／共享计数当证明，无法证明时建议零fail。具体设计和限制待确认，未冻结完整计划、未编码或测试，不改共享manager／DataSource。账本通道、flush收尾、预算容量、Timer及真实目录启用要求不变，非整体B0交付。
+
+> **NF-02 用户接受（2026-10-08，最新推进）：** 用户明确接受本轮逐项TDD过程偏差及无独立双审的自查边界，状态 `NF02_LIMITED_ACCEPTED_WITH_PROCESS_DEVIATION`，按现有有限结果关闭。API168＋server1854＋指定Failsafe308，共2330个不重复用例全0；引擎30项及真实MySQL证据见 `docs/集成测试.md` §7.89，规格见 `2026-10-08-greenfield-nf-02-outbox-delivery-design.md`。不追认严格TDD或独立双审，不抵销线程／连接容量、目录事务型Outbox／Inbox、生产通道及预算／重跑等未交付契约。下一步仅设计目录事务型消费。NF-01已提交 `1e6b414`、未推送；NF-02未提交／推送／部署，不改历史失败证据。
+
 > **最新环境与范围（2026-10-08，优先于下方旧升级依赖）：** 用户明确实际环境为新项目、无旧Timer存量，并要求按新方向推进。旧Timer回填／维护切换从本阶段移出（`OUT_OF_SCOPE_FOR_GREENFIELD`），指定建连日志专项搁置（`DEFERRED_NOT_APPROVED`），既有failed不改passed。范围收敛与NF-01见 `docs/superpowers/specs/2026-10-08-greenfield-business-closure-design.md`，用户已明确确认三文件实施及隔离测试，最新证据见 `docs/集成测试.md` §7.88。新任务幂等／事务／重启恢复及目录消费者可靠性仍必需；不表示整体B0通过，不自动启用未交付Outbox通道／预算重跑或批准部署。
 
 > **最新独立预审回执（2026-10-08）：** 指定建连调用点候选 `passed=false`（`ses_ee5b072e4ffeO9ZvUF40En6LoR`），4 pass／5 fail／11 unknown，运行全部NOT_RUN；状态 `DESIGN_PRE_REVIEW_FAILED_IMPLEMENTATION_BLOCKED`。父核确认runInternal匹配纠错、摘要出口无可见性确认及框架字符串／初始化／cleanup再日志反证。候选方法表已纠错但未复审，技术阻断不解除。记录见 §8.2.5 及 `docs/superpowers/plans/2026-10-08-r3-04-diagnostics-pre-review-result.md`。下面授权／待审记录按时间保留。

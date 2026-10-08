@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.pricing;
 
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
+import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService;
 import com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter;
 import com.aifuli.module.supplychain.tradecore.account.domain.Money;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
@@ -70,6 +71,7 @@ public class GenericBatchPricingService {
     private final TaxRateDictionaryAdapter taxDictionary;
     private final SupplyChainDatabaseClock clock;
     private final ObjectMapper objectMapper;
+    private final BuyerSelectionCatalogRefreshRequestService catalogRefreshRequests;
     private final GenericPricingCalculator calculator = new GenericPricingCalculator();
 
     /**
@@ -142,6 +144,7 @@ public class GenericBatchPricingService {
                     item.dependencies(), item.result(), operatorId, now);
             rebuildBuyers(item.sku(), version, operatorId, now);
         }
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**
@@ -184,6 +187,7 @@ public class GenericBatchPricingService {
                     event.operatorId(), now);
             rebuildBuyers(sku, version, event.operatorId(), now);
         }
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     @Transactional(transactionManager = TX, readOnly = true)
@@ -226,6 +230,7 @@ public class GenericBatchPricingService {
                     item.dependencies(), item.result(), operatorId, now);
             rebuildInheritedProjects(item.context(), buyerVersion, operatorId, now);
         }
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     @Transactional(transactionManager = TX, readOnly = true)
@@ -343,6 +348,7 @@ public class GenericBatchPricingService {
         PricingResult result = calculator.calculate(config, dependencies);
         PlatformSkuPricingVersionDO next = publishPlatform(sku, config, dependencies, result, null, now);
         rebuildBuyers(sku, next, null, now);
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**
@@ -374,6 +380,7 @@ public class GenericBatchPricingService {
         BuyerSkuPricingVersionDO next = publishBuyer(product, platformVersion, overrides, effective,
                 dependencies, result, event.operatorId(), now);
         rebuildInheritedProjects(new ProductContext(product, sku), next, event.operatorId(), now);
+        catalogRefreshRequests.finishIfTransactionOwner();
     }
 
     /**
@@ -486,6 +493,10 @@ public class GenericBatchPricingService {
         identity.setUnavailableReason(result.unavailableReason());
         identity.setUpdatedAt(now);
         buyerPricingMapper.updateById(identity);
+        // 共同写点只记录真实已插入来源；后续项目写与下一行完成前禁止flush或反锁已有LST。
+        // 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#33-真实写入口收尾。
+        catalogRefreshRequests.pricingChanged(product.getBuyerProductCode(), version.getId(),
+                version.getVersionNo(), operatorId, now);
         return version;
     }
 

@@ -85,14 +85,50 @@ public class OutboxEventRepository {
     /**
      * B 消费流身份账本幂等追加入口（仅返回 eventId）。
      * 设计：docs/superpowers/specs/2026-10-05-catalog-reliable-consumption-prerequisite-design.md#721。
-     * BCS 业务闭合 Schema 与投影注册尚未冻结：本入口在账本／源 DAL 前稳定失败关闭，
-     * 连同已有 BOUND 也不能绕过；不暂用 LEGACY、不虚构 BCS 载荷。
+     * 仅BC-01封闭刷新组合经严格Schema及聚合信封校验后开放；其它组合包括LEGACY均在DAL前拒绝。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#32-生产追加通道。
      */
     public String appendLocalIdempotent(String aggregateType, String aggregateId, Long aggregateVersion,
                                         String eventType, String targetName, Integer payloadVersion,
                                         String comparisonProtocol, String payloadJson,
                                         String traceId, LocalDateTime occurredAt) {
-        throw new SystemIntegrityException("B身份账本幂等追加入口未启用：BCS业务Schema与投影注册尚未冻结");
+        requireBusinessMessage(aggregateType, aggregateId, aggregateVersion, eventType,
+                CatalogRefreshMessage.TARGET_TYPE, targetName, payloadVersion, comparisonProtocol, payloadJson);
+        return trustedCore.append(new VerifiedAppendCommand(aggregateType, aggregateId, aggregateVersion,
+                eventType, CatalogRefreshMessage.TARGET_TYPE, targetName, payloadVersion, comparisonProtocol,
+                payloadJson, traceId, null, null, occurredAt));
+    }
+
+    /** 未注册组合与损坏载荷统一为完整性失败；保留解析cause，不输出完整载荷。 */
+    private static CatalogRefreshMessage requireBusinessMessage(String aggregateType, String aggregateId,
+            Long aggregateVersion, String eventType, String targetType, String targetName,
+            Integer payloadVersion, String comparisonProtocol, String payloadJson) {
+        try {
+            CatalogRefreshMessage message = CatalogRefreshMessage.parse(payloadJson);
+            message.validateEnvelope(aggregateType, aggregateId, aggregateVersion, eventType,
+                    targetType, targetName, payloadVersion, comparisonProtocol);
+            return message;
+        } catch (IllegalArgumentException failure) {
+            // 保留既有失败关闭诊断标识；真实开放范围只由严格注册校验决定。
+            throw new SystemIntegrityException("BCS业务Schema与投影注册尚未冻结的组合或载荷非法", failure);
+        }
+    }
+
+    /** 根据真实保存协议比较；BCS先验证两份原载荷，不能用LEGACY数值归一掩盖非整数token。 */
+    private static boolean payloadMatches(VerifiedAppendCommand command, String actualProtocol, String actualPayload) {
+        if (CatalogRefreshMessage.PROTOCOL.equals(actualProtocol)) {
+            CatalogRefreshMessage actual = requireBusinessMessage(command.aggregateType(), command.aggregateId(),
+                    command.aggregateVersion(), command.eventType(), command.targetType(), command.targetName(),
+                    command.payloadVersion(), actualProtocol, actualPayload);
+            CatalogRefreshMessage expected = requireBusinessMessage(command.aggregateType(), command.aggregateId(),
+                    command.aggregateVersion(), command.eventType(), command.targetType(), command.targetName(),
+                    command.payloadVersion(), command.comparisonProtocol(), command.payloadJson());
+            return Arrays.equals(expected.canonicalBytes(), actual.canonicalBytes());
+        }
+        if ("LEGACY_JSON_V1".equals(actualProtocol)) {
+            return LedgerJsonEncoding.legacyMatches(command.payloadJson(), actualPayload);
+        }
+        throw new SystemIntegrityException("Outbox身份账本载荷协议或内容冲突: 不支持的载荷比较协议: " + actualProtocol);
     }
 
     private String writePayload(Object payload) {
@@ -233,6 +269,7 @@ public class OutboxEventRepository {
          */
         private String returnExisting(VerifiedAppendCommand command, OutboxAppendIdentityDO row) {
             LedgerJsonEncoding.canonicalBytes(row.getPayloadJson());
+            boolean samePayload = payloadMatches(command, row.getComparisonProtocol(), row.getPayloadJson());
             String existing = row.getEventId();
             if (existing == null || existing.isEmpty()) {
                 throw new SystemIntegrityException("Outbox身份账本BOUND映射非法eventId: aggregateType="
@@ -242,7 +279,7 @@ public class OutboxEventRepository {
                     && Objects.equals(command.targetName(), row.getTargetName())
                     && Objects.equals(command.payloadVersion(), row.getPayloadVersion())
                     && Objects.equals(command.comparisonProtocol(), row.getComparisonProtocol())
-                    && LedgerJsonEncoding.legacyMatches(command.payloadJson(), row.getPayloadJson());
+                    && samePayload;
             if (!same) {
                 throw new SystemIntegrityException("Outbox身份账本载荷协议或内容冲突: aggregateType="
                         + command.aggregateType() + ", aggregateId=" + command.aggregateId());
@@ -277,7 +314,7 @@ public class OutboxEventRepository {
             if (!Objects.equals(command.payloadVersion(), actual.getPayloadVersion())) {
                 throw new SystemIntegrityException("源事件payloadVersion与本次命令不一致: eventId=" + eventId);
             }
-            if (!LedgerJsonEncoding.legacyMatches(command.payloadJson(), actual.getPayloadJson())) {
+            if (!payloadMatches(command, command.comparisonProtocol(), actual.getPayloadJson())) {
                 throw new SystemIntegrityException("源事件完整载荷与本次命令不一致: eventId=" + eventId);
             }
             if (!Objects.equals(SOURCE_STATUS_PENDING, actual.getStatus())) {
@@ -501,10 +538,10 @@ public class OutboxEventRepository {
             if (payloadVersion < 1) {
                 throw new IllegalArgumentException("payloadVersion必须>=1: " + payloadVersion);
             }
-            if (!"LEGACY_JSON_V1".equals(comparisonProtocol)) {
-                if ("BCS_JSON_V1".equals(comparisonProtocol)) {
-                    throw new SystemIntegrityException("BCS业务Schema与投影注册尚未冻结，拒绝构造B命令");
-                }
+            if (CatalogRefreshMessage.PROTOCOL.equals(comparisonProtocol)) {
+                requireBusinessMessage(aggregateType, aggregateId, aggregateVersion, eventType,
+                        targetType, targetName, payloadVersion, comparisonProtocol, payloadJson);
+            } else if (!"LEGACY_JSON_V1".equals(comparisonProtocol)) {
                 throw new SystemIntegrityException("不支持的载荷比较协议: " + comparisonProtocol);
             }
             this.comparisonProtocol = comparisonProtocol;

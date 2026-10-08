@@ -20,6 +20,11 @@ import org.springframework.context.annotation.Import;
         ProductCategoryCoverageService.class, ProductDeletionValidator.class,
         FulfillmentTargetSchemaRegistry.class,
         PlatformSkuSchemaRegistry.class, ProductClassificationValidationService.class,
-        com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogResolver.class})
+        com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogResolver.class,
+        com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService.class,
+        com.aifuli.module.supplychain.infrastructure.ledger.LocalLedgerIntentCollector.class,
+        com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer.class,
+        com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class,
+        com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventRepository.class})
 public class ProductCenterTestConfiguration {
 }

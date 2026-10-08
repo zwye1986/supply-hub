@@ -92,7 +92,7 @@ class GenericBatchPricingServiceTest {
                 skuMapper, spuMapper, platformPricingMapper, platformVersionMapper,
                 buyerPricingMapper, buyerVersionMapper, projectPricingMapper,
                 projectVersionMapper, offerMapper, offerVersionMapper, supplierMapper, taxDictionary, clock,
-                new ObjectMapper());
+                new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshRequestService.class));
     }
 
     @Test
