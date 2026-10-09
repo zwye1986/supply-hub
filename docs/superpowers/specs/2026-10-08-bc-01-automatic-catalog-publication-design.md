@@ -108,6 +108,16 @@ DRAFT 仅在 BPD ACTIVE、价格 identity/version 同归属且 READY、金额非
 
 本检查点 reader 不接生命周期／消费者；遇到真实路由快照时显式抛未完成异常，TODO 链接本节及计划 Task 2，不能用假的 UNKNOWN 或 AVAILABLE 代替尚未完成的完整性／执行器检查。后续 RED→GREEN 补完正向供货核验及最小有效边界后再移除此失败关闭分支。真实 MySQL 验证必须证明：外层旧 RR 看不到独立提交的停用，而 reader 新视图能拒绝；外层未提交 BPD 行锁不会阻塞 reader 普通读；捕获 typed 无策略可正常提交新只读事务。该子步不勾选 reader 全量或 Task 2 完成。
 
+### 5.2 正向供货引用完整性子步
+
+负向子步提交`6266dd9`后继续正向核验，先区分路由中的业务淘汰和逻辑引用损坏。reader取得真实路由快照后，按原`orderedCandidates`逐供应商普通读取当前已发布且有当前版本的报价池；不重新排序、不自行选候选、不调整eligible，也不改变旧HTTP受理。池中报价必须属于当前供应商／SKU，非空当前版本引用必须存在且同归属；版本引用的连接器版本、连接器身份和库存来源必须存在且同归属。缺行或异归属是完整性失败，不能沿用route的null过滤结果将其伪装为无有效报价。当前版本为空的PUBLISHED合作商品是现有合法身份供货价形态（`2026-09-22-effective-supply-price-identity-fallback-design.md`），尚未配置履约，不视为损坏，也不据此提高供给资格。对本地当前有效条件与route一致的报价，超过一条为重复有效供给的技术失败。
+
+报价未生效／已到期、数量1不适用、非CNY、连接器停用／不再是当前发布版本、库存停用等仍是业务不满足，不因补完整性检查改成技术损坏。金额负数、无效数量区间／步长和无效有效期结构则是已发布版本损坏。每条逻辑引用均先核完整性，不能因供应商停用或某个候选被淘汰而掩盖损坏。该子步只补引用链，不核配置JSON、能力、metadata、执行器与凭据冻结身份，不计算正向最小期限；完整供给仍保留§5.1显式未完成异常，不返回AVAILABLE。
+
+连接器有非空current指针时还须核该版本存在且同连接器归属；真实换版与指向不存在／异连接器版本不能混淆。该普通读只核引用链，不改变旧单冻结版本回放契约。
+
+验证先用真实reader＋真实route和受控Mapper取得行为RED，再以真实MySQL／真实发布入口fixture故障注入证明缺行不会降为UNKNOWN；注入只破坏隔离测试供货引用，不补价、不补目录、不中转为真实供应商调用。新增或变更测试装配须显式提供reader新增Mapper依赖。此子步不勾选全reader、AUTO发布或Task 2整体。
+
 ## 6. 页面、管理接口和读侧防陈旧
 
 新增 `POST /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}/acceptance-catalog/recalculate`，无业务请求 body，方法级复用 BUYER_UPDATE 权限。服务端核路径买家／BPD 归属，必要身份修复与请求在同一 worker 事务；保留既有身份竞争的整项回滚／事务外 probe 协议。不允许先独立提交身份、再另一事务追加请求。MANUAL 返回 `SKIPPED_MANUAL`，RETIRED 返回 `TERMINAL`；AUTO 返回 `REQUESTED`、真实请求编号及当前状态，不保证已经发布。跨买家一律原资源不存在错误，无新身份／事件残留。

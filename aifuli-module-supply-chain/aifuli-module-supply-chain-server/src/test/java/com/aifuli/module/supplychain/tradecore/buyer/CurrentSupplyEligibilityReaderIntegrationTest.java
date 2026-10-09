@@ -150,6 +150,30 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
                 .isEqualTo((short) 10);
     }
 
+    @Test
+    void danglingCurrentConnectorVersionIsTechnicalFailureInRealNewReadView() {
+        BuyerProductDO product = newSelection();
+        Long connectorId = jdbc.queryForObject("SELECT id FROM sc_supplier_connector LIMIT 1", Long.class);
+        Long current = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector WHERE id=?",
+                Long.class, connectorId);
+        var commercialVersionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version", Long.class);
+        try {
+            jdbc.update("UPDATE sc_supplier_routing_policy SET status=10, active_flag=1 WHERE policy_code=?",
+                    com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.PRESET_POLICY_CODE);
+            // 仅真实MySQL隔离故障注入：破坏逻辑引用，不能被route过滤后当普通无供给。
+            assertThat(jdbc.update("UPDATE sc_supplier_connector SET current_version_id=? WHERE id=?",
+                    Long.MAX_VALUE, connectorId)).isEqualTo(1);
+            assertThatThrownBy(() -> reader.evaluate(product.getBuyerId(), skuId))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("current connector version");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version", Long.class))
+                    .isEqualTo(commercialVersionsBefore);
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        } finally {
+            jdbc.update("UPDATE sc_supplier_connector SET current_version_id=? WHERE id=?", current, connectorId);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
     /** 真实选品／价格保存；未以SQL补价或补商业目录。 */
     private BuyerProductDO newSelection() {
         var clock = context.getBean(SupplyChainDatabaseClock.class);

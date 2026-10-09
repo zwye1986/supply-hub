@@ -12,6 +12,11 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.*;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.ListingAvailability;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingStatus;
+import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.*;
+import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.*;
+import com.aifuli.module.supplychain.tradecore.supply.domain.ConnectorVersionStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.InventorySourceStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +51,9 @@ public class CurrentSupplyEligibilityReader {
     private static final String CURRENCY_CNY = "CNY";
     private static final long STANDARD_QUANTITY = 1L;
     private static final long MAX_EVALUATION_INTERVAL_SECONDS = 30L;
+    private static final String REMOTE_ON_DEMAND = "REMOTE_ON_DEMAND";
+    /** sc_supplier_connector.status的启用值；连接器身份无独立状态枚举，不借用供应商状态。 */
+    private static final short CONNECTOR_ENABLED = 10;
 
     private final BuyerMapper buyers;
     private final PlatformSkuMapper skus;
@@ -59,6 +67,11 @@ public class CurrentSupplyEligibilityReader {
     private final ProjectListingMapper listings;
     private final BuyerProjectMapper projects;
     private final SupplierRoutingApplicationService routing;
+    private final SupplierOfferMapper offers;
+    private final SupplierOfferVersionMapper offerVersions;
+    private final SupplierConnectorMapper connectors;
+    private final SupplierConnectorVersionMapper connectorVersions;
+    private final InventorySourceMapper inventorySources;
     private final SupplyChainDatabaseClock clock;
     private final ObjectMapper json;
 
@@ -152,8 +165,9 @@ public class CurrentSupplyEligibilityReader {
             ObjectNode entry = projectBasis.addObject();
             if (projectId == null) entry.putNull("projectId"); else entry.put("projectId", projectId);
             try {
-                routing.route(new RoutingInput(buyerId, projectId, platformSkuId, sku.getFulfillmentType(),
+                var snapshot = routing.route(new RoutingInput(buyerId, projectId, platformSkuId, sku.getFulfillmentType(),
                         STANDARD_QUANTITY, now, Map.of()));
+                verifySupplyReferences(snapshot, platformSkuId, now);
                 // TODO 正向供货完整性、执行器／冻结身份和最小有效边界未完成，不得伪装AVAILABLE。
                 // docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#51-reader-分步实现与失败关闭检查点
                 // docs/superpowers/plans/2026-10-08-bc-01-automatic-catalog-publication.md#5-task-2真实供给读取与商业发布规则
@@ -164,6 +178,80 @@ public class CurrentSupplyEligibilityReader {
             }
         }
         return result(ListingAvailability.UNKNOWN, firstReason, basis, now);
+    }
+
+    /**
+     * 原route会过滤业务不适用报价；reader须额外核每条发布引用，不能把缺行／异归属当空供给。
+     * 按真实候选顺序普通读，不重选供应商、不取锁，重复当前有效供给必须技术失败。
+     * 本方法仅证明引用完整，不代表配置／执行器／凭据与期限已经就绪。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#52-正向供货引用完整性子步。
+     */
+    private void verifySupplyReferences(SupplierRoutingApplicationService.RoutingSnapshot snapshot,
+                                        Long skuId, LocalDateTime now) {
+        for (var candidate : snapshot.decision().orderedCandidates()) {
+            int effectiveOffers = 0;
+            for (SupplierOfferDO offer : offers.selectPublishedBySupplierAndSku(candidate.supplierId(), skuId)) {
+                if (!Objects.equals(offer.getSupplierId(), candidate.supplierId())
+                        || !Objects.equals(offer.getPlatformSkuId(), skuId)) {
+                    throw new IllegalStateException("Current supply offer ownership is invalid");
+                }
+                Long versionId = requireReference(offer.getCurrentVersionId(), "current offer version");
+                SupplierOfferVersionDO version = requireReference(offerVersions.selectById(versionId), "offer version");
+                if (!Objects.equals(version.getOfferId(), offer.getId())) {
+                    throw new IllegalStateException("Current supply offer version ownership is invalid");
+                }
+                verifyCommercialStructure(version);
+                SupplierConnectorVersionDO connectorVersion = requireReference(connectorVersions.selectById(
+                        requireReference(version.getConnectorVersionId(), "connector version ID")), "connector version");
+                SupplierConnectorDO connector = requireReference(connectors.selectById(
+                        requireReference(connectorVersion.getConnectorId(), "connector identity ID")), "connector identity");
+                if (!Objects.equals(connector.getSupplierId(), candidate.supplierId())) {
+                    throw new IllegalStateException("Current supply connector ownership is invalid");
+                }
+                if (connector.getCurrentVersionId() != null) {
+                    SupplierConnectorVersionDO current = requireReference(
+                            connectorVersions.selectById(connector.getCurrentVersionId()), "current connector version");
+                    if (!Objects.equals(current.getConnectorId(), connector.getId())) {
+                        throw new IllegalStateException("Current supply current connector version ownership is invalid");
+                    }
+                }
+                InventorySourceDO inventory = requireReference(inventorySources.selectById(
+                        requireReference(version.getInventorySourceId(), "inventory source ID")), "inventory source");
+                if (!Objects.equals(inventory.getSupplierId(), candidate.supplierId())
+                        || !Objects.equals(inventory.getPlatformSkuId(), skuId)) {
+                    throw new IllegalStateException("Current supply inventory ownership is invalid");
+                }
+                if (active(offer.getStatus(), OfferStatus.PUBLISHED.getCode())
+                        && !version.getValidFrom().isAfter(now)
+                        && (version.getValidTo() == null || version.getValidTo().isAfter(now))
+                        && STANDARD_QUANTITY >= version.getMinQuantity() && STANDARD_QUANTITY <= version.getMaxQuantity()
+                        && (STANDARD_QUANTITY - version.getMinQuantity()) % version.getQuantityStep() == 0
+                        && CURRENCY_CNY.equals(version.getCurrency())
+                        && active(connectorVersion.getStatus(), ConnectorVersionStatus.PUBLISHED.getCode())
+                        && active(connector.getStatus(), CONNECTOR_ENABLED)
+                        && Objects.equals(connectorVersion.getId(), connector.getCurrentVersionId())
+                        && active(inventory.getStatus(), InventorySourceStatus.ACTIVE.getCode())
+                        && REMOTE_ON_DEMAND.equals(inventory.getSourceType())) {
+                    effectiveOffers++;
+                }
+            }
+            if (effectiveOffers > 1) {
+                throw new IllegalStateException("Current supply has duplicate effective offers for supplier "
+                        + candidate.supplierId() + " and SKU " + skuId);
+            }
+        }
+    }
+
+    /** 已发布商业结构损坏与正常到期／数量不匹配分开处理；不放宽route的数量1规则。 */
+    private static void verifyCommercialStructure(SupplierOfferVersionDO version) {
+        if (version.getSupplierSettlementUnitPrice() == null || version.getSupplierSettlementUnitPrice() < 0
+                || version.getMinQuantity() == null || version.getMinQuantity() <= 0
+                || version.getMaxQuantity() == null || version.getMaxQuantity() < version.getMinQuantity()
+                || version.getQuantityStep() == null || version.getQuantityStep() <= 0
+                || version.getValidFrom() == null
+                || (version.getValidTo() != null && !version.getValidTo().isAfter(version.getValidFrom()))) {
+            throw new IllegalStateException("Current supply offer commercial terms are invalid");
+        }
     }
 
     private static boolean active(Short status, short expected) { return status != null && status == expected; }

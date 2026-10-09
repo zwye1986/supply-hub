@@ -145,6 +145,7 @@ Task 1生产者门禁已验证，依据§11.2第31／32轮及仓外`task1-gate.j
 
 - [ ] 新增 reader 真实代理方法 `evaluate(Long buyerId, Long platformSkuId)`，返回不可变 `Evaluation`：availability、reasonCode、basisDigest、basisJson、evaluatedAt、validUntil，候选依据只含真实来源引用；不对外暴露 DAL。内部逐真实项目 route，不能从 candidate 池自选。
   - [x] 负向准入／新只读视图子步：真实主体、当前价格归属、ACTIVE项目和typed路由缺条件；正向供货校验未完成时显式失败关闭，不据此勾选全reader。见设计§5.1与本计划§11.4第53轮完整回执。
+  - [x] 正向引用完整性子步：按设计§5.2补当前报价池／版本／连接器／库存归属和重复有效供给守卫，保留原route排序与失败关闭TODO；第54／56／57轮有效行为RED，第58轮完整回归与保护核验通过，见本任务检查点。仅修改reader及现有两类reader测试，不提前实施AUTO生命周期。
 - [ ] 单测／集成先写 DRAFT 没真实版本、真实 READY＋CONFIRMED 应生成来源版本的断言；原目录未实现发布应行为 RED。供给 fixture 在 src/test 显式注册受控 metadata／supports，并经真实发布服务配置 connector／offer／routing，不能只 stub reader 返回 AVAILABLE。
 
 ```java
@@ -296,6 +297,18 @@ mvn -o -B -ntp -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server 
 - [ ] 核候选最终 SHA256、工作区范围、保护路径／HEAD／index 不变；若发现 baseline 问题如实记录，不复用历史 passed。
 - [ ] §7.91 回执写精确命令、退出码、XML suite/test/failure/error/skip、RED 原因、最终源码哈希及受控 fixture 限制。只在真实通过后勾选本文任务；整体 B0／HTTP 首单／华昇交付／生产就绪仍不得声称完成。
 
+## Task 2 最新检查点：reader正向引用完整性子步（已验证）
+
+用户「根据规划继续推进」后从`6266dd9`恢复BC-01，不扩大真实联调／提交授权。设计§5.2先记录有界引用链核验；仅生产reader及现有两类reader测试变化。真实route保持原排序／eligible，reader补普通读校验当前报价／版本归属、连接器及当前指针归属、库存来源归属、已发布商业结构与重复有效供货。尚未核配置JSON、metadata、supports、凭据冻结身份或最小正向期限，完整供给仍显式失败关闭；不返回AVAILABLE、不接AUTO生命周期。
+
+第54轮`54-task2-reader-supply-integrity-red`：25项／13 failures／0 errors，均实际进入reader正向TODO。其中无current版本那项mock违背真实Mapper的isNotNull条件及合法身份供货价形态，剔除其目标RED资格；其余12项引用／商业结构断言为有效RED。核既有`2026-09-22-effective-supply-price-identity-fallback-design.md`后先修正文档，再将无current场景改为真实Mapper排除的合法未配置负例，不改生产身份供货价语义。第55轮`55-task2-reader-supply-integrity-green`：新reader25＋原typed16＋模块架构28，共69项全0。
+
+第56轮`56-task2-reader-current-connector-red`：28项／2 failures／0 errors，新增非空current连接器版本缺行／异归属断言取得RED；因Surefire失败未执行Failsafe，不据此声称真实MySQL覆盖。第57轮`57-task2-reader-current-connector-mysql-red`以原typed16项作为Surefire选择器，实际执行reader4项MySQL；合计20项／1 failure／0 errors，唯一失败为真实连接器current悬空被route过滤后进入TODO，目标RED成立。随后只补current指针存在性／归属守卫；正常换版与到期仍非技术损坏。真实集成使用既有真实商品／供货发布fixture，SQL只注入悬空逻辑引用并finally恢复，不SQL补商业价／目录／AVAILABLE，不调用供应商。
+
+第58轮`58-task2-reader-supply-integrity-checkpoint`完整exit0：API Surefire11 suites／168项、server Surefire204 suites／1931项、Failsafe9 suites／115项，共224 suites／2214项，failures／errors／skipped全0。reader28项普通＋4项真实MySQL、原typed16项及原routing／生产者／collector／比较契约111项实际执行；6类架构62项通过。命令与53轮一致，仅轮次改为58，完整command.json／maven.log／XML归档于原独占证据根；300秒runner、非阻塞文件锁及Ryuk不变。
+
+`verify-reader-supply-integrity.py 58-task2-reader-supply-integrity-checkpoint`exit0，归档`reader-supply-reference-gate.json`，状态`BC01_TASK2_READER_SUPPLY_REFERENCE_SUBSTEP_VERIFIED`；源码manifest SHA256 `2e2076b4fd8399f725fa4f1f612cdf7f0144513ec071ac6dcb21dfd9bdc8e5f5`。当前server main/test与受测字节完全一致，无新增未受测路径／其它模块本轮XML；与53轮相比仅reader及两类reader测试变化。新工具显式接受`a623989→ef97a1d→6266dd9`三笔已授权提交，保留原baseline和53轮证据；NF-02三文件／research两文件、前端2897文件及两仓index保持，HEAD仍6266dd9，diff-check通过。只勾选引用完整性子步，不勾选全reader／Task 2／BC-01整体；无后台运行待收，本轮不提交／推送／部署，人工闭环NOT_RUN。
+
 ## 10. 计划自查与交接
 
 规格 §1／§7 对应 Task6；§3 对应 Task1；§4 对应 Task3；§5 对应 Task2；§6 对应 Task4／5。未知载荷仍拒绝、生产最外层 flush 与消费不 flush 的职责分开，没有 flush 后豁免；本片不依赖连接清理观测为自动 fail 放行。已有 060／061 字段复用，所有未交付部署／供应商／订单边界保持。
@@ -366,7 +379,7 @@ Task 1仍进行中，未完成平台全部项目后写、供货发布、collecto
 
 44轮`44-task2-routing-boundary-checkpoint`完整退出0：API Surefire11 suites／168项、server Surefire203 suites／1903项、Failsafe8 suites／111项，合计222 suites／2182项，failures／errors／skipped全0。新增路由／真实Spring事务16项、原routing真实MySQL1项及Task 1七类110项门禁均实际执行；6类架构62项全0。`verify-checkpoint.py`和`verify-routing-boundary.py`均退出0，受测main/test哈希与当前一致、无新增未受测路径、其它模块无本轮XML；NF-02三文件／原research2文件／前端2897文件及两仓HEAD/index保持，diff-check无输出。42／43／44源码manifest一致，SHA256 `e8e06310d02aab96e125d23cc76051fb9bfb7ce6e0aeec151d72b99a531bcf64`；41独占事务RED→44仅SupplierRoutingApplicationService变化，两个事务测试GREEN。状态`BC01_TASK2_ROUTING_BOUNDARY_SUBSTEP_VERIFIED`，只勾选路由异常／事务子步；保留39／40重叠、42环境error与43不完整历史，不将重跑成功解释为已证明环境根因。自查归档仓外`task2-routing-self-check.md`，不是独立双审。下一步仍为真实reader／AUTO生命周期；原子消费、管理读侧／前端及人工首单未实施，不提交／推送／部署。
 
-### 11.4 Task 2 reader负向准入／真实新视图子步（进行中）
+### 11.4 Task 2 reader负向准入／真实新视图子步（已验证）
 
 用户明确提交并选择先NF-02后BC-01，已产生中文本地提交`a623989`／`ef97a1d`，未推送；之后用户「继续推进」恢复BC-01实施，不授权后续自动提交。原`00-baseline.json`保留不覆盖；后续保护核验须显式接受这两个授权提交导致的backend HEAD变化，同时保持NF-02三文件、research、前端与index字节不变，不把授权提交误报成实现污染。
 
