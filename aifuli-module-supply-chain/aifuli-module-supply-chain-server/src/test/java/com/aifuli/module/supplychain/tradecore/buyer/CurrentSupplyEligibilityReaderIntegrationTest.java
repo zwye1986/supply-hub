@@ -39,6 +39,7 @@ import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -174,6 +175,53 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         }
     }
 
+    @Test
+    void publishedUnknownSchemaFieldIsNotDowngradedToUnknownInRealMysql() {
+        BuyerProductDO product = newSelection();
+        Long versionId = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector LIMIT 1", Long.class);
+        String original = jdbc.queryForObject("SELECT adapter_config_json FROM sc_supplier_connector_version WHERE id=?",
+                String.class, versionId);
+        try {
+            activatePolicy();
+            // JSON列保证语法合法，本负例真实损坏封闭Schema，不把SQL拒绝非法JSON冒称reader验证。
+            jdbc.update("UPDATE sc_supplier_connector_version SET adapter_config_json=? WHERE id=?",
+                    "{\"unexpected\":true}", versionId);
+            assertThatThrownBy(() -> reader.evaluate(product.getBuyerId(), skuId))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("unknown field");
+        } finally {
+            jdbc.update("UPDATE sc_supplier_connector_version SET adapter_config_json=? WHERE id=?", original, versionId);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    @Test
+    void missingRegisteredExecutorProducesUnknownWithOnlyReadSqlAndZeroExecute() {
+        BuyerProductDO product = newSelection();
+        var executor = context.getBean(ReaderExecutor.class);
+        try {
+            activatePolicy(); executor.ready.set(false);
+            sql.use(new DeterministicSqlInterceptor.Hook() {
+                public void before(String statement, String query, Object parameters) {
+                    assertThat(query.toUpperCase()).doesNotContain("FOR UPDATE", "FOR SHARE", "LOCK IN SHARE MODE");
+                    assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+                }
+            });
+            var result = reader.evaluate(product.getBuyerId(), skuId);
+            assertThat(result.availability()).isEqualTo(ListingAvailability.UNKNOWN);
+            assertThat(result.reasonCode()).isEqualTo("OPERATION_EXECUTOR_NOT_READY");
+            assertThat(result.basisJson()).doesNotContain("BC01_READER_KEY", "test-merchant", "credential", "https:");
+            assertThat(executor.executions.get()).isZero();
+        } finally {
+            sql.reset(); executor.ready.set(true);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    private void activatePolicy() {
+        jdbc.update("UPDATE sc_supplier_routing_policy SET status=10, active_flag=1 WHERE policy_code=?",
+                com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.PRESET_POLICY_CODE);
+    }
+
     /** 真实选品／价格保存；未以SQL补价或补商业目录。 */
     private BuyerProductDO newSelection() {
         var clock = context.getBean(SupplyChainDatabaseClock.class);
@@ -239,5 +287,20 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @Import({BuyerAcceptanceCatalogBridgeIntegrationTest.Config.class,
             CurrentSupplyEligibilityReader.class, SupplierRoutingApplicationService.class})
-    static class Config { }
+    static class Config {
+        /** 仅隔离fixture检查注册；任何execute都证明reader越界，立即失败。 */
+        @org.springframework.context.annotation.Bean
+        ReaderExecutor readerExecutor() { return new ReaderExecutor(); }
+    }
+
+    static final class ReaderExecutor implements com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort {
+        final AtomicBoolean ready = new AtomicBoolean(true);
+        final AtomicInteger executions = new AtomicInteger();
+        public boolean supports(String adapterType) { return ready.get() && QnmGameOrderV1Metadata.TYPE.equals(adapterType); }
+        public com.aifuli.module.supplychain.border.fulfillment.domain.OperationOutcome execute(
+                com.aifuli.module.supplychain.border.fulfillment.domain.OperationTicket ticket) {
+            executions.incrementAndGet();
+            throw new AssertionError("reader不能execute供应商");
+        }
+    }
 }

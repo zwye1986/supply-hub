@@ -146,6 +146,7 @@ Task 1生产者门禁已验证，依据§11.2第31／32轮及仓外`task1-gate.j
 - [ ] 新增 reader 真实代理方法 `evaluate(Long buyerId, Long platformSkuId)`，返回不可变 `Evaluation`：availability、reasonCode、basisDigest、basisJson、evaluatedAt、validUntil，候选依据只含真实来源引用；不对外暴露 DAL。内部逐真实项目 route，不能从 candidate 池自选。
   - [x] 负向准入／新只读视图子步：真实主体、当前价格归属、ACTIVE项目和typed路由缺条件；正向供货校验未完成时显式失败关闭，不据此勾选全reader。见设计§5.1与本计划§11.4第53轮完整回执。
   - [x] 正向引用完整性子步：按设计§5.2补当前报价池／版本／连接器／库存归属和重复有效供给守卫，保留原route排序与失败关闭TODO；第54／56／57轮有效行为RED，第58轮完整回归与保护核验通过，见本任务检查点。仅修改reader及现有两类reader测试，不提前实施AUTO生命周期。
+  - [x] 配置／能力与metadata／supports子步：按设计§5.3先核严格JSON、封闭画像及能力行完整性，再核真实代码Schema／主能力及查询回调能力、只调用supports；reader和现有两类测试显式增加依赖。第59轮9项有效断言RED，第63轮最终回归及保护核验通过，见§11.5。未核冻结凭据／最小期限前，完整供给继续TODO，负向未就绪不冒称AVAILABLE；不改生产适配器注册。
 - [ ] 单测／集成先写 DRAFT 没真实版本、真实 READY＋CONFIRMED 应生成来源版本的断言；原目录未实现发布应行为 RED。供给 fixture 在 src/test 显式注册受控 metadata／supports，并经真实发布服务配置 connector／offer／routing，不能只 stub reader 返回 AVAILABLE。
 
 ```java
@@ -314,6 +315,19 @@ mvn -o -B -ntp -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server 
 规格 §1／§7 对应 Task6；§3 对应 Task1；§4 对应 Task3；§5 对应 Task2；§6 对应 Task4／5。未知载荷仍拒绝、生产最外层 flush 与消费不 flush 的职责分开，没有 flush 后豁免；本片不依赖连接清理观测为自动 fail 放行。已有 060／061 字段复用，所有未交付部署／供应商／订单边界保持。
 
 初稿仅完成文档和源码静态核对；用户随后已给出「开始实施」指示。当前使用 executing-plans 依次推进，具体回执见 §11；不用再次选择代理模式，不请求已搁置 NF-03 §6.1 确认。
+
+### 当前检查点更新：配置／能力与metadata／supports（2026-10-09）
+
+用户指定沿「配置与能力核验 → metadata／执行器supports → 冻结凭据身份 → 最小有效期边界」推进，本轮从授权提交`2587996`交付前两项子步。设计§5.3先写，生产变化仅`CurrentSupplyEligibilityReader`，测试变化仅原两类reader测试。未知metadata／缺执行器返回UNKNOWN、缺SKU主能力或查询／回调能力返回UNAVAILABLE；配置JSON／画像／能力行损坏抛技术错误。各项目保持真实route首选，不自行重选／提高eligible；完整供给仍TODO，下一步冻结凭据及执行身份／STALE，再收敛最小边界。Task 2全reader、AUTO生命周期及后续任务不勾选。
+
+### 11.5 reader配置／能力与代码注册子步回执
+
+- 第59轮`59-task2-reader-config-registration-red`：exit1，41项／9 failures／4 errors／0 skipped。9个真实断言为缺配置／画像／能力行守卫及supports原异常传播的有效RED；4个负向结果用例在原正向TODO抛异常，记录为未实现，不将它们冒称断言RED。后补MySQL及4项保护场景直接GREEN，不追认逐项RED。
+- 第60轮定向reader41＋typed16＋模块架构28，共85项全0、exit0；第61轮同85项＋reader6项真实MySQL，共91项全0、exit0。真实MySQL使用已有真实商品／供货发布入口，仅SQL注入合法JSON中的未知Schema字段并finally恢复；supports挡板仅src/test，execute必抛，零供应商调用，readOnly无锁断言通过。
+- 第62轮完整回归exit0：API168／server1948普通＋9类Failsafe117，共224 suites／2233项全0。随后整理reader两处注释，不能将62轮当最终字节证据；第63轮`63-task2-reader-config-registration-final`重新跑同完整命令，exit0，224 suites／2233项，failures／errors／skipped全0。reader45项普通＋6项MySQL、typed16、6类架构62项实际执行；原生产者／collector／可信追加／比较契约保持。
+- 精确命令：`python3 '/private/var/folders/wj/93_mbx6x3ng3l7y3ldyhs6b80000gn/T/opencode/bc-01-20261009/run-tests.py' 63-task2-reader-config-registration-final -Psupply-chain-integration -Dsurefire.failIfNoSpecifiedTests=false '-Dit.test=CurrentSupplyEligibilityReaderIntegrationTest,SupplierRoutingApplicationServiceIntegrationTest,BuyerCatalogRefreshProducerIntegrationTest,BuyerAcceptanceCatalogBridgeIntegrationTest,LocalLedgerIntentFlushIntegrationTest,LocalLedgerIntentCollationOrderingIntegrationTest,LocalLedgerIntentPostFlushGuardIntegrationTest,TrustedOutboxAppendCoreIntegrationTest,LedgerComparisonEntryContractTest' -Dfailsafe.failIfNoSpecifiedTests=false verify`。非阻塞独占锁、JDK21／离线Maven、300秒runner及Ryuk不变。
+- `verify-reader-config-registration.py 63-task2-reader-config-registration-final`exit0，归档`reader-config-registration-gate.json`；状态`BC01_TASK2_READER_CONFIG_REGISTRATION_SUBSTEP_VERIFIED`，manifest SHA256 `34ec3c3edfb9a8f702aed54d123abf3acca907c6fddc0f4ec9df1a8bc12884be`。当前server受测字节完全一致，仅三条已列源码与58轮不同，无新增未受测源码或其它模块本轮XML。显式接受`a623989→ef97a1d→6266dd9→2587996`授权链，原baseline不覆盖；NF-02三文件／research两文件、前端2897文件及两仓index字节保持，HEAD仍2587996，diff-check通过。
+- 本会话自查，不称独立双审。未委派／暂存／提交／推送／部署，不访问真实库／供应商，无后台运行待收。冻结凭据身份、最小有效期、完整正向reader及AUTO发布仍未完成，人工页面闭环NOT_RUN。
 
 ## 11. 执行回执（2026-10-09，持续更新）
 

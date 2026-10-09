@@ -118,6 +118,16 @@ DRAFT 仅在 BPD ACTIVE、价格 identity/version 同归属且 READY、金额非
 
 验证先用真实reader＋真实route和受控Mapper取得行为RED，再以真实MySQL／真实发布入口fixture故障注入证明缺行不会降为UNKNOWN；注入只破坏隔离测试供货引用，不补价、不补目录、不中转为真实供应商调用。新增或变更测试装配须显式提供reader新增Mapper依赖。此子步不勾选全reader、AUTO发布或Task 2整体。
 
+### 5.3 配置／能力及代码注册核验子步
+
+从用户授权提交`2587996`继续，顺序保持「配置与能力核验 → metadata／执行器supports → 冻结凭据身份 → 最小有效期边界」。本次首先交付前两项有界子步，不接AUTO生命周期。reader新增显式依赖`SupplierConnectorCapabilityMapper`、`AdapterMetadataRegistry`、`ClosedJsonSchemaValidator`及`OperationExecutorPort`；现有两类reader测试同步显式装配，集成fixture只注册src/test受控supports挡板，execute必须拒绝调用。不修改生产metadata注册、执行器实现或共享配置。
+
+每条已引用供货版本先核连接器／履约JSON语法（严格重复键、尾随内容拒绝；私有reader不得修改共享ObjectMapper）、非空外部SKU编码、五维封闭执行画像及REPLAY_SAME_KEY→REPLAYABLE_RESULT约束；能力行必须同连接器版本归属、代码为封闭Capability、enabled为0/1且不重复。损坏JSON、非法画像／能力行是技术错误，包括供应商停用或报价已淘汰时仍不得掩盖。只解析本地配置，不调用DNS／供应商，不解密凭据，basis不含配置JSON／地址／商户号／凭据引用。
+
+metadata通过注册表的只读`all()`精确查找，不以捕获`require()`的IllegalArgumentException猜注册缺失；缺注册为UNKNOWN／`ADAPTER_METADATA_NOT_READY`。已注册时复用真实封闭Schema和metadata校验连接器／履约Schema版本与内容，再核启用能力覆盖SKU主能力及画像要求的QUERY_ORDER／RECEIVE_CALLBACK，且属于metadata声明集。主能力与SKU不匹配、缺已启用能力为UNAVAILABLE／`EXECUTION_CAPABILITY_NOT_READY`；合法能力在代码metadata中不可用同样不能准入。执行器只调用`supports(adapterType)`，false为UNKNOWN／`OPERATION_EXECUTOR_NOT_READY`，异常原样上抛，绝不execute或创建Ticket。
+
+仍按原路由首选决策取该供应商的未就绪原因，不跳到低优先级候选；无真实首选、普通结构性淘汰、以及前两项全部满足的正向路径继续显式TODO失败关闭。各ACTIVE项目分别保存负向原因，全部已知负向才返回汇总：任一UNKNOWN则UNKNOWN，否则UNAVAILABLE；出现尚未完整核验的正向项目仍抛TODO，不用另一个项目的未就绪掩盖未实现分支。本子步负向结果仍取原最大30秒期限，不能输出AVAILABLE，也不勾选全reader／Task 2。冻结凭据身份／STALE及正向最小期限后续逐行为RED→GREEN，届时才移除TODO。先记录设计，再补真实reader＋route行为RED及真实MySQL配置损坏／supports零execute验证；人工联调仍NOT_RUN。
+
 ## 6. 页面、管理接口和读侧防陈旧
 
 新增 `POST /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}/acceptance-catalog/recalculate`，无业务请求 body，方法级复用 BUYER_UPDATE 权限。服务端核路径买家／BPD 归属，必要身份修复与请求在同一 worker 事务；保留既有身份竞争的整项回滚／事务外 probe 协议。不允许先独立提交身份、再另一事务追加请求。MANUAL 返回 `SKIPPED_MANUAL`，RETIRED 返回 `TERMINAL`；AUTO 返回 `REQUESTED`、真实请求编号及当前状态，不保证已经发布。跨买家一律原资源不存在错误，无新身份／事件残留。

@@ -1,6 +1,9 @@
 package com.aifuli.module.supplychain.routing.application;
 
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
+import com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort;
+import com.aifuli.module.supplychain.supplieradapter.metadata.*;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
 import com.aifuli.module.supplychain.routing.domain.RoutingInput;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.*;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.*;
@@ -18,6 +21,10 @@ import com.aifuli.module.supplychain.tradecore.supply.domain.ConnectorVersionSta
 import com.aifuli.module.supplychain.tradecore.supply.domain.InventorySourceStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,10 +43,13 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * 当前本地供给的独立只读视图；不加入目录写事务的旧 RR、不取行锁、不调用供应商。
- * <p>当前检查点只交付主体／真实价格／项目和 typed 路由缺条件，正向供给仍失败关闭，
+ * <p>当前检查点交付主体／价格／项目、供货引用与配置／能力／注册核验，完整正向供给仍失败关闭，
  * 不可用于声称 AUTO 已可发布。设计见
  * docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#51-reader-分步实现与失败关闭检查点。</p>
  */
@@ -72,6 +82,10 @@ public class CurrentSupplyEligibilityReader {
     private final SupplierConnectorMapper connectors;
     private final SupplierConnectorVersionMapper connectorVersions;
     private final InventorySourceMapper inventorySources;
+    private final SupplierConnectorCapabilityMapper capabilityMapper;
+    private final AdapterMetadataRegistry metadataRegistry;
+    private final ClosedJsonSchemaValidator schemaValidator;
+    private final OperationExecutorPort executor;
     private final SupplyChainDatabaseClock clock;
     private final ObjectMapper json;
 
@@ -161,35 +175,47 @@ public class CurrentSupplyEligibilityReader {
         List<Long> projectIds = activeProjects.isEmpty() ? java.util.Collections.singletonList(null)
                 : activeProjects.stream().map(BuyerProjectDO::getId).distinct().toList();
         String firstReason = null;
+        ListingAvailability negativeAvailability = ListingAvailability.UNAVAILABLE;
         for (Long projectId : projectIds) {
             ObjectNode entry = projectBasis.addObject();
             if (projectId == null) entry.putNull("projectId"); else entry.put("projectId", projectId);
             try {
                 var snapshot = routing.route(new RoutingInput(buyerId, projectId, platformSkuId, sku.getFulfillmentType(),
                         STANDARD_QUANTITY, now, Map.of()));
-                verifySupplyReferences(snapshot, platformSkuId, now);
-                // TODO 正向供货完整性、执行器／冻结身份和最小有效边界未完成，不得伪装AVAILABLE。
+                var readiness = verifySupplyReferences(snapshot, platformSkuId, sku.getFulfillmentType(), now);
+                var selected = snapshot.decision().selectedCandidate();
+                if (selected != null && readiness.get(selected.supplierId()) != null) {
+                    var unavailable = readiness.get(selected.supplierId());
+                    entry.put("reasonCode", unavailable.name());
+                    if (firstReason == null) firstReason = unavailable.name();
+                    if (unavailable != Reason.EXECUTION_CAPABILITY_NOT_READY) negativeAvailability = ListingAvailability.UNKNOWN;
+                    continue;
+                }
+                // TODO 冻结凭据／执行身份、路由业务结果聚合和最小有效边界未完成，不得伪装AVAILABLE。
                 // docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#51-reader-分步实现与失败关闭检查点
                 // docs/superpowers/plans/2026-10-08-bc-01-automatic-catalog-publication.md#5-task-2真实供给读取与商业发布规则
                 throw new UnsupportedOperationException("Current supply positive qualification is not implemented");
             } catch (SupplyQualificationUnavailableException absence) {
                 entry.put("reasonCode", absence.reason().name());
                 if (firstReason == null) firstReason = absence.reason().name();
+                negativeAvailability = ListingAvailability.UNKNOWN;
             }
         }
-        return result(ListingAvailability.UNKNOWN, firstReason, basis, now);
+        return result(negativeAvailability, firstReason, basis, now);
     }
 
     /**
      * 原route会过滤业务不适用报价；reader须额外核每条发布引用，不能把缺行／异归属当空供给。
      * 按真实候选顺序普通读，不重选供应商、不取锁，重复当前有效供给必须技术失败。
-     * 本方法仅证明引用完整，不代表配置／执行器／凭据与期限已经就绪。
+     * 引用完整后追加配置／能力／代码注册核验；不代表冻结凭据和最小期限已经就绪。
      * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#52-正向供货引用完整性子步。
      */
-    private void verifySupplyReferences(SupplierRoutingApplicationService.RoutingSnapshot snapshot,
-                                        Long skuId, LocalDateTime now) {
+    private Map<Long, Reason> verifySupplyReferences(SupplierRoutingApplicationService.RoutingSnapshot snapshot,
+                                        Long skuId, String fulfillmentType, LocalDateTime now) {
+        Map<Long, Reason> readiness = new HashMap<>();
         for (var candidate : snapshot.decision().orderedCandidates()) {
             int effectiveOffers = 0;
+            List<SupplyConfiguration> configurations = new ArrayList<>();
             for (SupplierOfferDO offer : offers.selectPublishedBySupplierAndSku(candidate.supplierId(), skuId)) {
                 if (!Objects.equals(offer.getSupplierId(), candidate.supplierId())
                         || !Objects.equals(offer.getPlatformSkuId(), skuId)) {
@@ -221,6 +247,7 @@ public class CurrentSupplyEligibilityReader {
                         || !Objects.equals(inventory.getPlatformSkuId(), skuId)) {
                     throw new IllegalStateException("Current supply inventory ownership is invalid");
                 }
+                configurations.add(new SupplyConfiguration(version, connectorVersion, connector));
                 if (active(offer.getStatus(), OfferStatus.PUBLISHED.getCode())
                         && !version.getValidFrom().isAfter(now)
                         && (version.getValidTo() == null || version.getValidTo().isAfter(now))
@@ -239,8 +266,107 @@ public class CurrentSupplyEligibilityReader {
                 throw new IllegalStateException("Current supply has duplicate effective offers for supplier "
                         + candidate.supplierId() + " and SKU " + skuId);
             }
+            for (SupplyConfiguration configuration : configurations) {
+                Reason reason = verifyConfiguration(configuration, fulfillmentType);
+                if (Objects.equals(configuration.offer().getId(), candidate.offerVersionId()) && reason != null) {
+                    readiness.put(candidate.supplierId(), reason);
+                }
+            }
+        }
+        return readiness;
+    }
+
+    /**
+     * 先核已发布字节与封闭画像／能力行，再核真实代码注册；业务缺能力与损坏数据分开。
+     * 只使用supports查注册，不执行供应商，不向basis投影配置或凭据。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#53-配置能力及代码注册核验子步。
+     */
+    private Reason verifyConfiguration(SupplyConfiguration configuration, String fulfillmentType) {
+        var offer = configuration.offer();
+        var version = configuration.version();
+        JsonNode connectorConfig = parseConfiguration(version.getAdapterConfigJson(), "connector config");
+        JsonNode offerConfig = parseConfiguration(offer.getFulfillmentConfigJson(), "fulfillment config");
+        JsonNode extraConfig = parseConfiguration(version.getExtraConfig() == null ? "{}" : version.getExtraConfig(),
+                "extra config");
+        Capability primary;
+        CompletionMode completion;
+        UnknownResultPolicy unknown;
+        try {
+            primary = Capability.valueOf(offer.getPrimaryCapabilityCode());
+            completion = CompletionMode.fromCode(offer.getCompletionMode());
+            var idempotency = CreateIdempotencyMode.fromCode(offer.getCreateIdempotencyMode());
+            unknown = UnknownResultPolicy.fromCode(offer.getUnknownResultPolicy());
+            PartialDeliveryMode.fromCode(offer.getPartialDeliveryMode());
+            ResultMultiplicity.fromCode(offer.getResultMultiplicity());
+            if (unknown == UnknownResultPolicy.REPLAY_SAME_KEY && idempotency != CreateIdempotencyMode.REPLAYABLE_RESULT) {
+                throw new IllegalArgumentException("Replay requires replayable result");
+            }
+        } catch (IllegalArgumentException | NullPointerException failure) {
+            throw new IllegalStateException("Current supply execution profile is invalid", failure);
+        }
+        if (offer.getExternalSkuCode() == null || offer.getExternalSkuCode().isBlank()) {
+            throw new IllegalStateException("Current supply external SKU code is missing");
+        }
+        Set<Capability> enabled = new HashSet<>();
+        Set<Capability> declared = new HashSet<>();
+        for (var row : capabilityMapper.selectByConnectorVersionId(version.getId())) {
+            if (!Objects.equals(row.getConnectorVersionId(), version.getId())) {
+                throw new IllegalStateException("Current supply capability ownership is invalid");
+            }
+            Capability capability;
+            try {
+                capability = Capability.valueOf(row.getCapabilityCode());
+            } catch (IllegalArgumentException | NullPointerException failure) {
+                throw new IllegalStateException("Current supply capability code is invalid", failure);
+            }
+            if (!declared.add(capability)) throw new IllegalStateException("Current supply has duplicate capability rows");
+            if (row.getEnabled() == null || (row.getEnabled() != 0 && row.getEnabled() != 1)) {
+                throw new IllegalStateException("Current supply capability enabled flag is invalid");
+            }
+            if (row.getEnabled() == 1) enabled.add(capability);
+        }
+        var metadata = metadataRegistry.all().stream()
+                .filter(value -> Objects.equals(value.adapterType(), configuration.connector().getAdapterType()))
+                .findFirst().orElse(null);
+        if (metadata == null) return Reason.ADAPTER_METADATA_NOT_READY;
+        schemaValidator.validate(metadata.connectorSchemaResource(), connectorConfig);
+        if (version.getAdapterConfigSchemaVersion() == null || offer.getFulfillmentConfigSchemaVersion() == null) {
+            throw new IllegalStateException("Current supply config Schema version is missing");
+        }
+        metadata.validateConnectorConfig(version.getAdapterConfigSchemaVersion(), connectorConfig);
+        schemaValidator.validate(metadata.offerSchemaResource(), offerConfig);
+        metadata.validateOfferConfig(offer.getFulfillmentConfigSchemaVersion(), offerConfig);
+        schemaValidator.validate(metadata.extraConfigSchemaResource(), extraConfig);
+        Set<Capability> required = new HashSet<>();
+        required.add(primary);
+        if (completion == CompletionMode.QUERY || completion == CompletionMode.QUERY_OR_CALLBACK
+                || unknown == UnknownResultPolicy.QUERY_ORDER) required.add(Capability.QUERY_ORDER);
+        if (completion == CompletionMode.CALLBACK || completion == CompletionMode.QUERY_OR_CALLBACK
+                || unknown == UnknownResultPolicy.WAIT_CALLBACK) required.add(Capability.RECEIVE_CALLBACK);
+        if (primary != SupplierOfferPublicationService.derivePrimaryCapability(fulfillmentType)
+                || !enabled.containsAll(required) || !metadata.capabilities().containsAll(enabled)) {
+            return Reason.EXECUTION_CAPABILITY_NOT_READY;
+        }
+        return executor.supports(configuration.connector().getAdapterType()) ? null : Reason.OPERATION_EXECUTOR_NOT_READY;
+    }
+
+    /** 私有严格读取器不污染共享Mapper；重复键／尾随内容和语法错误保留原因，不降级为UNKNOWN。 */
+    private JsonNode parseConfiguration(String text, String description) {
+        if (text == null) throw new IllegalStateException("Current supply " + description + " is missing");
+        try {
+            JsonNode parsed = json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(text);
+            if (parsed == null || !parsed.isObject()) {
+                throw new IllegalStateException("Current supply " + description + " must be an object");
+            }
+            return parsed;
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Current supply " + description + " is invalid JSON", failure);
         }
     }
+
+    private record SupplyConfiguration(SupplierOfferVersionDO offer, SupplierConnectorVersionDO version,
+                                       SupplierConnectorDO connector) { }
 
     /** 已发布商业结构损坏与正常到期／数量不匹配分开处理；不放宽route的数量1规则。 */
     private static void verifyCommercialStructure(SupplierOfferVersionDO version) {
@@ -277,7 +403,8 @@ public class CurrentSupplyEligibilityReader {
     }
 
     private enum Reason {
-        BUYER_NOT_ACTIVE, PRODUCT_NOT_ACTIVE, NO_BUYER_PRODUCT, BUYER_PRODUCT_NOT_ACTIVE, UNPRICED, PRICING_NOT_READY
+        BUYER_NOT_ACTIVE, PRODUCT_NOT_ACTIVE, NO_BUYER_PRODUCT, BUYER_PRODUCT_NOT_ACTIVE, UNPRICED, PRICING_NOT_READY,
+        ADAPTER_METADATA_NOT_READY, EXECUTION_CAPABILITY_NOT_READY, OPERATION_EXECUTOR_NOT_READY
     }
 
     /** 不包含DAL的不可变评估快照；摘要不可被调用者变更。设计见上方§5.1。 */

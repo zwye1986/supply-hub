@@ -2,6 +2,8 @@ package com.aifuli.module.supplychain.routing.application;
 
 import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapper;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
+import com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort;
+import com.aifuli.module.supplychain.supplieradapter.metadata.*;
 import com.aifuli.module.supplychain.routing.dal.dataobject.*;
 import com.aifuli.module.supplychain.routing.dal.mysql.*;
 import com.aifuli.module.supplychain.routing.domain.RoutingType;
@@ -294,6 +296,151 @@ class CurrentSupplyEligibilityReaderTest {
                 .isNotInstanceOf(SupplyQualificationUnavailableException.class).hasMessageContaining(message);
     }
 
+    @Test
+    void damagedConnectorJsonIsTechnicalFailureWithOriginalCause() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.connectorVersion.setAdapterConfigJson("{");
+        assertThatThrownBy(f::evaluate).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("connector config").hasCauseInstanceOf(com.fasterxml.jackson.core.JsonProcessingException.class);
+    }
+
+    @Test
+    void duplicateConfigKeysCannotDisappearDuringParsing() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.offerVersion.setFulfillmentConfigJson("{\"x\":1,\"x\":2}");
+        supplyFailure(f, "fulfillment config");
+    }
+
+    @Test
+    void trailingJsonContentCannotBeIgnored() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.connectorVersion.setAdapterConfigJson("{} {}");
+        supplyFailure(f, "connector config");
+    }
+
+    @Test
+    void damagedExecutionProfileRemainsTechnicalFailureEvenForInactiveSupplier() {
+        Fixture f = new Fixture(); f.publishedSupply(); f.supplier.setStatus(INACTIVE);
+        f.offerVersion.setCompletionMode("OTHER");
+        supplyFailure(f, "execution profile");
+    }
+
+    @Test
+    void replayWithoutReplayableResultIsDamagedPublishedProfile() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.offerVersion.setUnknownResultPolicy("REPLAY_SAME_KEY");
+        supplyFailure(f, "execution profile");
+    }
+
+    @Test
+    void capabilityRowOwnedByAnotherVersionIsTechnicalFailure() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.capabilityRows.getFirst().setConnectorVersionId(99L);
+        supplyFailure(f, "capability ownership");
+    }
+
+    @Test
+    void duplicateCapabilityRowsAreNotSilentlyCollapsed() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        when(f.capabilities.selectByConnectorVersionId(22L)).thenReturn(List.of(f.capabilityRows.getFirst(), f.capabilityRows.getFirst()));
+        supplyFailure(f, "duplicate capability");
+    }
+
+    @Test
+    void disabledRequiredQueryCapabilityCannotQualifyExecution() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.capabilityRows.stream().filter(row -> row.getCapabilityCode().equals("QUERY_ORDER"))
+                .forEach(row -> row.setEnabled((short) 0));
+        assertThat(f.evaluate().reasonCode()).isEqualTo("EXECUTION_CAPABILITY_NOT_READY");
+        verifyNoInteractions(f.executor);
+    }
+
+    @Test
+    void frozenPrimaryCapabilityMustMatchRealSku() {
+        Fixture f = new Fixture(); f.publishedSupply(); f.offerVersion.setPrimaryCapabilityCode("CREATE_RECHARGE");
+        assertThat(f.evaluate().availability()).isEqualTo(ListingAvailability.UNAVAILABLE);
+        verifyNoInteractions(f.executor);
+    }
+
+    @Test
+    void missingHuashengMetadataReturnsUnknownWithoutRegisteringProductionImplementation() {
+        Fixture f = new Fixture(); f.publishedSupply(); f.connector.setAdapterType("HUA_SHENG");
+        var result = f.evaluate();
+        assertThat(result.availability()).isEqualTo(ListingAvailability.UNKNOWN);
+        assertThat(result.reasonCode()).isEqualTo("ADAPTER_METADATA_NOT_READY");
+        verifyNoInteractions(f.executor);
+        assertThat(result.basisJson()).doesNotContain("secret", "credential", "test-merchant", "https:");
+    }
+
+    @Test
+    void missingExecutorReturnsUnknownAndNeverExecutesSupplier() {
+        Fixture f = new Fixture(); f.publishedSupply(); when(f.executor.supports(QnmGameOrderV1Metadata.TYPE)).thenReturn(false);
+        var result = f.evaluate();
+        assertThat(result.reasonCode()).isEqualTo("OPERATION_EXECUTOR_NOT_READY");
+        assertThat(result.availability()).isEqualTo(ListingAvailability.UNKNOWN);
+        verify(f.executor).supports(QnmGameOrderV1Metadata.TYPE); verifyNoMoreInteractions(f.executor);
+    }
+
+    @Test
+    void registeredMetadataStillEnforcesOfferSchemaAndVersion() {
+        Fixture f = new Fixture(); f.publishedSupply(); f.offerVersion.setFulfillmentConfigSchemaVersion(2);
+        assertThatThrownBy(f::evaluate).isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Schema version");
+    }
+
+    @Test
+    void executorSupportsFailureIsNotDowngradedToUnknown() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        var failure = new IllegalStateException("test registration fault");
+        when(f.executor.supports(QnmGameOrderV1Metadata.TYPE)).thenThrow(failure);
+        assertThatThrownBy(f::evaluate).isSameAs(failure);
+    }
+
+    @Test
+    void unknownCapabilityAndNonBooleanEnabledFlagAreTechnicalDamage() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.capabilityRows.getFirst().setCapabilityCode("OTHER");
+        supplyFailure(f, "capability code");
+        Fixture other = new Fixture(); other.publishedSupply();
+        other.capabilityRows.getFirst().setEnabled((short) 2);
+        supplyFailure(other, "enabled flag");
+    }
+
+    @Test
+    void blankFrozenExternalSkuIsTechnicalDamageRatherThanExecutableSupply() {
+        Fixture f = new Fixture(); f.publishedSupply(); f.offerVersion.setExternalSkuCode(" ");
+        supplyFailure(f, "external SKU");
+    }
+
+    @Test
+    void missingCallbackCapabilityIsUnavailableAndSkipsExecutorProbe() {
+        Fixture f = new Fixture(); f.publishedSupply();
+        f.capabilityRows.stream().filter(row -> row.getCapabilityCode().equals("RECEIVE_CALLBACK"))
+                .forEach(row -> row.setEnabled((short) 0));
+        assertThat(f.evaluate().reasonCode()).isEqualTo("EXECUTION_CAPABILITY_NOT_READY");
+        verifyNoInteractions(f.executor);
+    }
+
+    @Test
+    void bothUnavailableProjectsKeepIndependentReasonsWithoutFallingBackToDefault() throws Exception {
+        Fixture f = new Fixture(); f.publishedSupply();
+        when(f.executor.supports(QnmGameOrderV1Metadata.TYPE)).thenReturn(false);
+        when(f.listings.selectAvailableByBuyerProductId(BPD)).thenReturn(List.of(
+                ProjectListingDO.builder().projectId(PROJECT).buyerProductId(BPD).build(),
+                ProjectListingDO.builder().projectId(PROJECT + 1).buyerProductId(BPD).build()));
+        for (long id : List.of(PROJECT, PROJECT + 1)) {
+            when(f.projects.selectById(id)).thenReturn(BuyerProjectDO.builder().id(id).buyerId(BUYER)
+                    .status(ACTIVE).projectCode("PRJ_" + id).build());
+        }
+        var result = f.evaluate();
+        var entries = new ObjectMapper().readTree(result.basisJson()).get("projects");
+        assertThat(entries.size()).isEqualTo(2);
+        assertThat(entries.get(0).get("projectId").asLong()).isEqualTo(PROJECT);
+        assertThat(entries.get(1).get("projectId").asLong()).isEqualTo(PROJECT + 1);
+        assertThat(entries.get(0).get("reasonCode").asText()).isEqualTo("OPERATION_EXECUTOR_NOT_READY");
+        assertThat(entries.get(1).get("reasonCode").asText()).isEqualTo("OPERATION_EXECUTOR_NOT_READY");
+        assertThat(result.availability()).isEqualTo(ListingAvailability.UNKNOWN);
+    }
+
     private static final class Fixture {
         final BuyerMapper buyers = mock(BuyerMapper.class);
         final PlatformSkuMapper skus = mock(PlatformSkuMapper.class);
@@ -315,15 +462,28 @@ class CurrentSupplyEligibilityReaderTest {
         final SupplierConnectorMapper connectors = mock(SupplierConnectorMapper.class);
         final SupplierConnectorVersionMapper connectorVersions = mock(SupplierConnectorVersionMapper.class);
         final InventorySourceMapper inventory = mock(InventorySourceMapper.class);
+        final SupplierConnectorCapabilityMapper capabilities = mock(SupplierConnectorCapabilityMapper.class);
+        final OperationExecutorPort executor = mock(OperationExecutorPort.class);
+        final List<SupplierConnectorCapabilityDO> capabilityRows = new QnmGameOrderV1Metadata().capabilities().stream()
+                .map(capability -> SupplierConnectorCapabilityDO.builder().connectorVersionId(22L)
+                        .capabilityCode(capability.name()).enabled((short) 1).build()).toList();
+        final SupplierConnectorVersionDO connectorVersion = SupplierConnectorVersionDO.builder()
+                .id(22L).connectorId(23L).status(ACTIVE).adapterConfigSchemaVersion(1).adapterConfigJson("{}")
+                .extraConfig("{}").baseUrl("https://api.qinameng.com").merchantAccount("test-merchant")
+                .connectTimeoutMs(3000).readTimeoutMs(10000).credentialSlotId(30L).build();
         final SupplierDO supplier = SupplierDO.builder().id(19L).supplierCode("SUP_READER")
                 .supplierName("reader供货").status(ACTIVE).build();
         final SupplierOfferDO offer = SupplierOfferDO.builder().id(20L).supplierId(19L).platformSkuId(SKU)
                 .currentVersionId(21L).status(ACTIVE).stabilityScore(80).timelinessScore(80).build();
         final SupplierOfferVersionDO offerVersion = SupplierOfferVersionDO.builder().id(21L).offerId(20L)
                 .versionNo(1).connectorVersionId(22L).inventorySourceId(24L).supplierSettlementUnitPrice(50L)
-                .currency("CNY").minQuantity(1L).maxQuantity(1L).quantityStep(1L).validFrom(NOW.minusMinutes(1)).build();
+                .currency("CNY").minQuantity(1L).maxQuantity(1L).quantityStep(1L).validFrom(NOW.minusMinutes(1))
+                .externalSkuCode("READER-1").primaryCapabilityCode("ISSUE_ASSET").completionMode("QUERY_OR_CALLBACK")
+                .createIdempotencyMode("DEDUP_ONLY").unknownResultPolicy("QUERY_ORDER")
+                .partialDeliveryMode("FORBIDDEN").resultMultiplicity("SINGLE")
+                .fulfillmentConfigSchemaVersion(1).fulfillmentConfigJson("{}").build();
         final SupplierConnectorDO connector = SupplierConnectorDO.builder().id(23L).supplierId(19L)
-                .currentVersionId(22L).status(ACTIVE).build();
+                .currentVersionId(22L).adapterType(QnmGameOrderV1Metadata.TYPE).status(ACTIVE).build();
         final InventorySourceDO inventorySource = InventorySourceDO.builder().id(24L).supplierId(19L)
                 .platformSkuId(SKU).sourceType("REMOTE_ON_DEMAND").status(ACTIVE).build();
         final SupplyChainDatabaseClock clock = mock(SupplyChainDatabaseClock.class);
@@ -376,8 +536,9 @@ class CurrentSupplyEligibilityReaderTest {
             when(suppliers.selectById(19L)).thenReturn(supplier);
             when(offers.selectPublishedBySupplierAndSku(19L, SKU)).thenReturn(List.of(offer));
             when(offerVersions.selectById(21L)).thenReturn(offerVersion);
-            when(connectorVersions.selectById(22L)).thenReturn(SupplierConnectorVersionDO.builder()
-                    .id(22L).connectorId(23L).status(ACTIVE).build());
+            when(connectorVersions.selectById(22L)).thenReturn(connectorVersion);
+            when(capabilities.selectByConnectorVersionId(22L)).thenReturn(capabilityRows);
+            when(executor.supports(QnmGameOrderV1Metadata.TYPE)).thenReturn(true);
             when(connectors.selectById(23L)).thenReturn(connector);
             when(inventory.selectById(24L)).thenReturn(inventorySource);
         }
@@ -385,7 +546,9 @@ class CurrentSupplyEligibilityReaderTest {
         CurrentSupplyEligibilityReader.Evaluation evaluate() {
             return new CurrentSupplyEligibilityReader(buyers, skus, spus, brands, categories, types,
                     products, prices, priceVersions, listings, projects, routing,
-                    offers, offerVersions, connectors, connectorVersions, inventory, clock, new ObjectMapper())
+                    offers, offerVersions, connectors, connectorVersions, inventory, capabilities,
+                    new AdapterMetadataRegistry(List.of(new QnmGameOrderV1Metadata())),
+                    new ClosedJsonSchemaValidator(new ObjectMapper()), executor, clock, new ObjectMapper())
                     .evaluate(BUYER, SKU);
         }
     }
