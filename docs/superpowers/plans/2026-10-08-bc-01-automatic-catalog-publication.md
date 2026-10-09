@@ -144,6 +144,7 @@ Task 1生产者门禁已验证，依据§11.2第31／32轮及仓外`task1-gate.j
 上述两个子步依据§11.3第44轮完整回执及`routing-boundary-gate.json`勾选，状态`BC01_TASK2_ROUTING_BOUNDARY_SUBSTEP_VERIFIED`；Task 2整体仍未完成。
 
 - [ ] 新增 reader 真实代理方法 `evaluate(Long buyerId, Long platformSkuId)`，返回不可变 `Evaluation`：availability、reasonCode、basisDigest、basisJson、evaluatedAt、validUntil，候选依据只含真实来源引用；不对外暴露 DAL。内部逐真实项目 route，不能从 candidate 池自选。
+  - [x] 负向准入／新只读视图子步：真实主体、当前价格归属、ACTIVE项目和typed路由缺条件；正向供货校验未完成时显式失败关闭，不据此勾选全reader。见设计§5.1与本计划§11.4第53轮完整回执。
 - [ ] 单测／集成先写 DRAFT 没真实版本、真实 READY＋CONFIRMED 应生成来源版本的断言；原目录未实现发布应行为 RED。供给 fixture 在 src/test 显式注册受控 metadata／supports，并经真实发布服务配置 connector／offer／routing，不能只 stub reader 返回 AVAILABLE。
 
 ```java
@@ -364,3 +365,15 @@ Task 1仍进行中，未完成平台全部项目后写、供货发布、collecto
 42轮退出1：API168／server1903普通全0（含新16项），比较契约8项通过；7个MySQL套件均在Testcontainers启动失败，`Could not connect to Ryuk at localhost:64044`，未进入业务断言，不算业务RED或整轮GREEN。日志确认Ryuk0.12.0启动后写socket Broken pipe；事后该容器已不存在，根因未证明，不关闭Ryuk／削弱清理机制。43轮保持相同源码重试，但前台shell360秒超时中断runner，未留下exit-code／完整archive；状态`HARNESS_TIMEOUT_INCOMPLETE`，保留`INCOMPLETE.json`与159个部分XML。日志mysql启动墙钟12分钟、诊断JVM elapsed约53秒，快照main处于Liquibase本机反向DNS调用，无法据此认定业务锁或环境根因。仅向本轮已核实的自有Maven进程组发送SIGTERM，残留自有测试JVM随后退出；不动其它进程／容器。44轮将同命令以后台独占执行，300秒runner上限及断言不变。
 
 44轮`44-task2-routing-boundary-checkpoint`完整退出0：API Surefire11 suites／168项、server Surefire203 suites／1903项、Failsafe8 suites／111项，合计222 suites／2182项，failures／errors／skipped全0。新增路由／真实Spring事务16项、原routing真实MySQL1项及Task 1七类110项门禁均实际执行；6类架构62项全0。`verify-checkpoint.py`和`verify-routing-boundary.py`均退出0，受测main/test哈希与当前一致、无新增未受测路径、其它模块无本轮XML；NF-02三文件／原research2文件／前端2897文件及两仓HEAD/index保持，diff-check无输出。42／43／44源码manifest一致，SHA256 `e8e06310d02aab96e125d23cc76051fb9bfb7ce6e0aeec151d72b99a531bcf64`；41独占事务RED→44仅SupplierRoutingApplicationService变化，两个事务测试GREEN。状态`BC01_TASK2_ROUTING_BOUNDARY_SUBSTEP_VERIFIED`，只勾选路由异常／事务子步；保留39／40重叠、42环境error与43不完整历史，不将重跑成功解释为已证明环境根因。自查归档仓外`task2-routing-self-check.md`，不是独立双审。下一步仍为真实reader／AUTO生命周期；原子消费、管理读侧／前端及人工首单未实施，不提交／推送／部署。
+
+### 11.4 Task 2 reader负向准入／真实新视图子步（进行中）
+
+用户明确提交并选择先NF-02后BC-01，已产生中文本地提交`a623989`／`ef97a1d`，未推送；之后用户「继续推进」恢复BC-01实施，不授权后续自动提交。原`00-baseline.json`保留不覆盖；后续保护核验须显式接受这两个授权提交导致的backend HEAD变化，同时保持NF-02三文件、research、前端与index字节不变，不把授权提交误报成实现污染。
+
+设计§5.1先记录有界子步，不扩大为正向发布完成。第45轮负向单测10项／10 failures／0 errors，反射仅用于类尚不存在时产生明确断言，不把编译缺类算RED；第46轮实现主体／价格归属／项目与真实route缺条件后，新10项＋原路由边界16项共26项全0，退出0。reader未接消费者／生命周期；真实路由返回快照时仍显式TODO失败关闭，不虚构UNKNOWN或AVAILABLE。
+
+真实事务断言先行，此时生产reader尚无事务注解。第47轮测试误用不存在的BuyerStatus.INACTIVE，编译失败0用例，不算RED；改用真实SUSPENDED。第48轮10单测通过，3集成failures全在fixture的READY前置（DEPENDENCY_MISSING），尚未进入事务目标；市场价虽经真实updateProduct保存，真实READY仍依赖有效供货价，不改计算器或SQL补价。随后fixture经真实供货／连接器校验发布／上架入口建立本地供货；全程不调用供应商。第49轮10单测通过、集成2 failures／1 error，Liquibase预置路由走到未完成正向校验，不能当纯事务RED。第50轮启动前置失败：只改active_flag=0违反`ck_sc_routing_policy_active`，0 failures／1 error，不能放宽DDL；改复用既有`RoutingPolicyPresetFixture.deactivatePresetPolicy`（status=20、active_flag=NULL）。第51轮完整退出1：10单测＋3集成共13项，2 failures／0 errors；新视图场景预期BUYER_NOT_ACTIVE实际NO_ACTIVE_POLICY，独立调用场景实际无活动只读事务，两项目标RED成立；BPD外层未提交锁不阻塞普通读已通过。随后仅补reader REQUIRES_NEW/readOnly/REPEATABLE_READ事务注解；第52轮后台独占验证新10／原typed16／模块架构28及3项MySQL，待完整回执，未据此勾选完成。
+
+第52轮完整exit0，4 suites／57项，全0：新reader10、原typed16、模块架构28、真实MySQL3。GREEN后将测试的缺类阶段反射改为静态类型直接调用，断言不变；53轮后台独占执行全API/server普通测试和原8类门禁＋新reader3项MySQL，最终字节门禁待收。仓外新增`verify-reader-checkpoint.py`保留原baseline并校验授权提交链、保护字节及指定suite确实执行；本会话自查记录`task2-reader-negative-self-check.md`。尚未获得53完整回执，不勾选子步或Task 2整体。
+
+第53轮`53-task2-reader-negative-checkpoint`完整exit0：API Surefire11 suites／168项、server Surefire204 suites／1913项、Failsafe9 suites／114项，共224 suites／2195项，failures／errors／skipped全0。新reader10项、原typed16项、新reader真实MySQL3项和原8类111项集成／契约均实际执行；6类架构62项全0。仓外`verify-reader-checkpoint.py`exit0，归档`reader-negative-gate.json`，状态`BC01_TASK2_READER_NEGATIVE_SUBSTEP_VERIFIED`；受测main/test与当前完全一致、无新增未受测源码、其它模块无本轮XML，源码manifest SHA256 `41a2a26b32568c96fc3fbb4f36d3a988311af3f8ae399fc4c02629f34e61b52f`。核验显式接受用户授权的两笔提交链，backend HEAD仍`ef97a1d`、两仓index未变；NF-02三文件与research两文件字节、前端2897文件／HEAD保持，diff-check全0。51→53唯一生产源码变化为reader事务注解，测试仅去反射静态契约整理；真实MySQL证明新RR能读取独立已提交停用、无锁读不等待外层BPD行锁、typed缺条件新只读事务正常结束。只勾选负向／事务子步，不勾选reader整体或Task 2；正向完整性／supports／冻结身份／期限边界、AUTO生命周期、消费与页面仍未完成。后续未自动提交／推送／部署，未访问真实业务库或调用供应商；自查不是独立双审。

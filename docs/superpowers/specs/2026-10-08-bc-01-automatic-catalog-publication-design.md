@@ -100,6 +100,14 @@ DRAFT 仅在 BPD ACTIVE、价格 identity/version 同归属且 READY、金额非
 
 投影 CAS 更新真实 basis、原因、评估时间和 valid_until；重复同基础只更新评估期限，不刷游标。商业或安全投影变化追加真实目录变更游标；DRAFT 无商业版本时只供管理端显示，不写导致旧 RPC NULL 拆箱的目录变更。自动发布审计优先真实 trigger operator，空时使用配置的正数系统操作人 `aifuli.supply-chain.catalog.system-operator-id`；无配置在自动发布前稳定阻断，不填0或冒充用户。
 
+### 5.1 reader 分步实现与失败关闭检查点
+
+路由边界子步之后，先交付 reader 的独立新视图与负向准入子步：方法 `evaluate(buyerId, platformSkuId)` 用供应链事务管理器开启 `REQUIRES_NEW/readOnly/REPEATABLE_READ`，先取库时钟，再普通读取买家、SKU、SPU、品牌、主类目、类型、BPD 与当前真实价格身份／版本。不存在的入口买家／SKU 为技术参数错误；已存在实体的逻辑引用缺行、异归属价格版本为完整性失败，不能返回 UNPRICED。实体停用、缺 BPD、BPD 已移除、缺价或非 READY 为封闭未就绪原因；仅真实同归属 READY、非负 CNY 金额可继续进入路由。
+
+新视图里的 AVAILABLE PLT 必须引用真实同买家项目，只有 ACTIVE 项目参与评估；无 ACTIVE 项目选品才评估 projectId=null 的真实默认路由。负向子步只捕获四种 typed 路由缺条件为 UNKNOWN，各项目依据分别保存 projectId／原因；不捕获父类或解析异常。依据仅包含实体主键／乐观版本、当前价格来源及原因，不含配置 JSON、凭据引用或秘密。`Evaluation` 是不可变值（摘要数组构造和取值均复制），evaluatedAt 来自数据库，validUntil 暂取已批准的最大 30 秒间隔；尚未读取供货／策略有效期的正向路径不得输出 AVAILABLE。
+
+本检查点 reader 不接生命周期／消费者；遇到真实路由快照时显式抛未完成异常，TODO 链接本节及计划 Task 2，不能用假的 UNKNOWN 或 AVAILABLE 代替尚未完成的完整性／执行器检查。后续 RED→GREEN 补完正向供货核验及最小有效边界后再移除此失败关闭分支。真实 MySQL 验证必须证明：外层旧 RR 看不到独立提交的停用，而 reader 新视图能拒绝；外层未提交 BPD 行锁不会阻塞 reader 普通读；捕获 typed 无策略可正常提交新只读事务。该子步不勾选 reader 全量或 Task 2 完成。
+
 ## 6. 页面、管理接口和读侧防陈旧
 
 新增 `POST /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}/acceptance-catalog/recalculate`，无业务请求 body，方法级复用 BUYER_UPDATE 权限。服务端核路径买家／BPD 归属，必要身份修复与请求在同一 worker 事务；保留既有身份竞争的整项回滚／事务外 probe 协议。不允许先独立提交身份、再另一事务追加请求。MANUAL 返回 `SKIPPED_MANUAL`，RETIRED 返回 `TERMINAL`；AUTO 返回 `REQUESTED`、真实请求编号及当前状态，不保证已经发布。跨买家一律原资源不存在错误，无新身份／事件残留。
