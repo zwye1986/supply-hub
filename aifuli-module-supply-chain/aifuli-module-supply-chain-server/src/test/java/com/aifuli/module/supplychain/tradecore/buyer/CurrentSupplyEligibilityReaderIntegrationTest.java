@@ -18,6 +18,7 @@ import com.aifuli.module.supplychain.tradecore.catalog.domain.ListingAvailabilit
 import com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule;
 import com.aifuli.module.supplychain.tradecore.supply.application.*;
 import com.aifuli.module.supplychain.supplieradapter.metadata.QnmGameOrderV1Metadata;
+import com.aifuli.module.supplychain.supplieradapter.metadata.*;
 import org.junit.jupiter.api.*;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -58,6 +59,11 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     private TransactionTemplate independent;
     private CurrentSupplyEligibilityReader reader;
     private Long skuId;
+    private Long primaryConnectorId;
+    private Long primaryConnectorVersionId;
+    private Long primaryOfferId;
+    private Long primaryOfferVersionId;
+    private Long primarySlotId;
 
     @BeforeAll
     void start() {
@@ -73,7 +79,7 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
                 "--aifuli.supply-chain.security.envelope-key-base64=" + key,
                 "--aifuli.supply-chain.security.fingerprint-key-base64=" + key,
                 "--aifuli.supply-chain.connector.allowed-hosts=api.qinameng.com",
-                "--aifuli.supply-chain.connector.allowed-adapter-types=" + QnmGameOrderV1Metadata.TYPE,
+                "--aifuli.supply-chain.connector.allowed-adapter-types=" + QnmGameOrderV1Metadata.TYPE + "," + SetReaderMetadata.TYPE,
                 "--BC01_READER_KEY=isolated-test-not-real",
                 "--aifuli.supply-chain.outbox.enabled=false", "--aifuli.supply-chain.timer.enabled=false");
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
@@ -154,7 +160,7 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     @Test
     void danglingCurrentConnectorVersionIsTechnicalFailureInRealNewReadView() {
         BuyerProductDO product = newSelection();
-        Long connectorId = jdbc.queryForObject("SELECT id FROM sc_supplier_connector LIMIT 1", Long.class);
+        Long connectorId = primaryConnectorId;
         Long current = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector WHERE id=?",
                 Long.class, connectorId);
         var commercialVersionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version", Long.class);
@@ -178,7 +184,7 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     @Test
     void publishedUnknownSchemaFieldIsNotDowngradedToUnknownInRealMysql() {
         BuyerProductDO product = newSelection();
-        Long versionId = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector LIMIT 1", Long.class);
+        Long versionId = primaryConnectorVersionId;
         String original = jdbc.queryForObject("SELECT adapter_config_json FROM sc_supplier_connector_version WHERE id=?",
                 String.class, versionId);
         try {
@@ -213,6 +219,153 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
             assertThat(executor.executions.get()).isZero();
         } finally {
             sql.reset(); executor.ready.set(true);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    @Test
+    void stoppedCredentialAndChangedOfferIdentityFailClosedInRealMysql() {
+        BuyerProductDO product = newSelection();
+        Long slotId = primarySlotId;
+        Long offerId = primaryOfferId;
+        String external = jdbc.queryForObject("SELECT external_sku_code FROM sc_supplier_offer WHERE id=?", String.class, offerId);
+        try {
+            activatePolicy();
+            jdbc.update("UPDATE sc_credential_slot SET status=20 WHERE id=?", slotId);
+            assertThatCode(() -> {
+                var result = reader.evaluate(product.getBuyerId(), skuId);
+                assertThat(result.availability()).isEqualTo(ListingAvailability.UNAVAILABLE);
+                assertThat(result.reasonCode()).isEqualTo("CREDENTIAL_NOT_READY");
+            }).doesNotThrowAnyException();
+            jdbc.update("UPDATE sc_credential_slot SET status=10 WHERE id=?", slotId);
+            jdbc.update("UPDATE sc_supplier_offer SET external_sku_code=? WHERE id=?", "READER-CHANGED", offerId);
+            assertThatCode(() -> assertThat(reader.evaluate(product.getBuyerId(), skuId).reasonCode())
+                    .isEqualTo("EXECUTION_IDENTITY_STALE")).doesNotThrowAnyException();
+            assertThat(context.getBean(ReaderExecutor.class).executions.get()).isZero();
+        } finally {
+            jdbc.update("UPDATE sc_credential_slot SET status=10 WHERE id=?", slotId);
+            jdbc.update("UPDATE sc_supplier_offer SET external_sku_code=? WHERE id=?", external, offerId);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    @Test
+    void missingBoundCredentialSlotIsTechnicalFailureInRealMysql() {
+        BuyerProductDO product = newSelection();
+        Long versionId = primaryConnectorVersionId;
+        Long slotId = jdbc.queryForObject("SELECT credential_slot_id FROM sc_supplier_connector_version WHERE id=?", Long.class, versionId);
+        try {
+            activatePolicy();
+            jdbc.update("UPDATE sc_supplier_connector_version SET credential_slot_id=? WHERE id=?", Long.MAX_VALUE, versionId);
+            assertThatThrownBy(() -> reader.evaluate(product.getBuyerId(), skuId))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("credential slot");
+        } finally {
+            jdbc.update("UPDATE sc_supplier_connector_version SET credential_slot_id=? WHERE id=?", slotId, versionId);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    @Test
+    void realConfirmedSupplyUsesOfferDeadlineAndOnlyReadOnlyNonlockingSql() {
+        BuyerProductDO product = newSelection();
+        Long versionId = primaryOfferVersionId;
+        var deadline = context.getBean(SupplyChainDatabaseClock.class).now().plusSeconds(15);
+        try {
+            activatePolicy();
+            jdbc.update("UPDATE sc_supplier_offer_version SET valid_to=? WHERE id=?", deadline, versionId);
+            sql.use(new DeterministicSqlInterceptor.Hook() {
+                public void before(String statement, String query, Object parameters) {
+                    assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+                    assertThat(query.toUpperCase()).doesNotContain("FOR UPDATE", "FOR SHARE", "LOCK IN SHARE MODE");
+                    assertThat(query.stripLeading().toUpperCase()).startsWith("SELECT");
+                }
+            });
+            var result = reader.evaluate(product.getBuyerId(), skuId);
+            assertThat(result.availability()).isEqualTo(ListingAvailability.AVAILABLE);
+            assertThat(result.reasonCode()).isEqualTo("SUPPLY_CONFIRMED");
+            assertThat(result.validUntil()).isEqualTo(deadline);
+            assertThat(result.validUntil()).isAfter(result.evaluatedAt());
+            assertThat(result.basisJson()).doesNotContain("BC01_READER_KEY", "isolated-test-not-real", "credential", "test-merchant", "https:");
+            assertThat(context.getBean(ReaderExecutor.class).executions.get()).isZero();
+        } finally {
+            sql.reset();
+            jdbc.update("UPDATE sc_supplier_offer_version SET valid_to=NULL WHERE id=?", versionId);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    @Test
+    void realPolicyExpiryBoundsQualificationAndExpiredOfferDoesNotPublish() {
+        BuyerProductDO product = newSelection();
+        Long policyVersionId = jdbc.queryForObject("SELECT id FROM sc_supplier_routing_policy_version ORDER BY id LIMIT 1", Long.class);
+        var original = jdbc.queryForObject("SELECT valid_to FROM sc_supplier_routing_policy_version WHERE id=?", java.time.LocalDateTime.class, policyVersionId);
+        Long offerVersionId = primaryOfferVersionId;
+        var now = context.getBean(SupplyChainDatabaseClock.class).now();
+        var commercialBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version", Long.class);
+        try {
+            activatePolicy();
+            jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=? WHERE id=?", now.plusSeconds(15), policyVersionId);
+            var result = reader.evaluate(product.getBuyerId(), skuId);
+            assertThat(result.availability()).isEqualTo(ListingAvailability.AVAILABLE);
+            assertThat(result.validUntil()).isEqualTo(now.plusSeconds(15));
+            jdbc.update("UPDATE sc_supplier_offer_version SET valid_to=? WHERE id=?", now, offerVersionId);
+            var expired = reader.evaluate(product.getBuyerId(), skuId);
+            assertThat(expired.availability()).isEqualTo(ListingAvailability.UNAVAILABLE);
+            assertThat(expired.reasonCode()).isEqualTo("NO_EFFECTIVE_OFFER");
+            assertThat(expired.validUntil()).isAfter(expired.evaluatedAt());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version", Long.class)).isEqualTo(commercialBefore);
+        } finally {
+            jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=? WHERE id=?", original, policyVersionId);
+            jdbc.update("UPDATE sc_supplier_offer_version SET valid_to=NULL WHERE id=?", offerVersionId);
+            com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+        }
+    }
+
+    @Test
+    void realPublishedCredentialSetDetectsVersionDriftAndInactiveItemsWithoutResolvingSecrets() {
+        BuyerProductDO product = newSelection();
+        Long originalOffer = primaryOfferId;
+        // 新fixture通过真实凭据写入、连接器validate/publish及上架建立冻结快照，不SQL造快照／价格。
+        var config = context.getBean(SupplierConfigurationCommandService.class);
+        String supplier = config.createSupplier(new SupplierConfigurationCommandService.CreateSupplierCommand(
+                null, "reader集模式供货", "reader集", "STANDARD_SUPPLIER", null, 1L));
+        context.getBean(SupplierSupplyScopeService.class).replaceAll(supplier, List.of(
+                new SupplierSupplyScopeService.ScopeLine("MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT"), 1L, 1L)), 1L);
+        var credentials = context.getBean(SupplierCredentialCommandService.class);
+        Long set = credentials.createCredentialSet(new SupplierCredentialCommandService.CreateCredentialSetCommand(supplier, "READER_SET", 1L));
+        credentials.addCredentialItem(new SupplierCredentialCommandService.AddCredentialItemCommand(
+                supplier, "READER_SET", "secretKey", "ENV", "env:BC01_READER_KEY", null, "test-****", 1, 1L));
+        var connector = config.createConnectorDraft(new SupplierConfigurationCommandService.CreateConnectorDraftCommand(
+                supplier, "PRIMARY", SetReaderMetadata.TYPE, "https://api.qinameng.com", "test-merchant", null,
+                "V1", "/callbacks/test", 3000, 10000, 100, 20, "{}", 1L, "READER_SET", "{}"));
+        config.initializeMappings(connector.connectorVersionId(), 1L);
+        context.getBean(ConnectorValidationService.class).validate(new ConnectorValidationService.ValidateConnectorCommand(
+                connector.connectorVersionId(), Set.of("ISSUE_ASSET", "CREATE_RECHARGE", "QUERY_ORDER", "RECEIVE_CALLBACK", "QUERY_BALANCE"),
+                java.time.Duration.ofMinutes(10), 1L, "reader集校验", "reader-set-validation"));
+        context.getBean(ConnectorPublicationService.class).publish(new ConnectorPublicationService.PublishConnectorCommand(
+                connector.connectorNo(), connector.connectorVersionId(), 0L, 1L, "reader集发布", "reader-set-publish", null, null));
+        String offer = context.getBean(SupplierCooperativeProductService.class).createPublished(supplier, List.of(
+                new SupplierCooperativeProductService.DraftLine("SKU_001_100", "FIXED", 6000L, null, null,
+                        "API_DIRECT", 1L, 1L, "READER-SET")), 1L).getFirst();
+        context.getBean(SupplierOfferPublicationService.class).listOnShelf(new SupplierOfferPublicationService.ListOnShelfCommand(
+                supplier, offer, null, 1L, "reader-set-list", null, null));
+        try {
+            activatePolicy();
+            // 故障注入仅隔离fixture，原供货暂停使真实route首选为集模式，不stub reader决策。
+            jdbc.update("UPDATE sc_supplier_offer SET status=20 WHERE id=?", originalOffer);
+            assertThat(reader.evaluate(product.getBuyerId(), skuId).availability()).isEqualTo(ListingAvailability.AVAILABLE);
+            jdbc.update("UPDATE sc_credential_item SET active_secret_version=2 WHERE credential_set_id=?", set);
+            var stale = reader.evaluate(product.getBuyerId(), skuId);
+            assertThat(stale.reasonCode()).isEqualTo("CREDENTIAL_IDENTITY_STALE");
+            assertThat(stale.availability()).isEqualTo(ListingAvailability.UNAVAILABLE);
+            jdbc.update("UPDATE sc_credential_item SET active_secret_version=1, status=20 WHERE credential_set_id=?", set);
+            assertThat(reader.evaluate(product.getBuyerId(), skuId).reasonCode()).isEqualTo("CREDENTIAL_NOT_READY");
+            assertThat(stale.basisJson()).doesNotContain("secretKey", "BC01_READER_KEY", "credential", "providerType");
+            assertThat(context.getBean(ReaderExecutor.class).executions.get()).isZero();
+        } finally {
+            jdbc.update("UPDATE sc_credential_item SET active_secret_version=1, status=10 WHERE credential_set_id=?", set);
+            jdbc.update("UPDATE sc_supplier_offer SET status=10 WHERE id=?", originalOffer);
+            jdbc.update("UPDATE sc_supplier_offer SET status=20 WHERE offer_no=?", offer);
             com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
         }
     }
@@ -282,21 +435,48 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
                         "API_DIRECT", 1L, 1L, "READER-100")), 1L).getFirst();
         context.getBean(SupplierOfferPublicationService.class).listOnShelf(new SupplierOfferPublicationService.ListOnShelfCommand(
                 supplier, offer, null, 1L, "reader-list", null, null));
+        primaryConnectorVersionId = connector.connectorVersionId();
+        primaryConnectorId = jdbc.queryForObject("SELECT id FROM sc_supplier_connector WHERE connector_no=?", Long.class, connector.connectorNo());
+        primarySlotId = jdbc.queryForObject("SELECT id FROM sc_credential_slot WHERE slot_no=?", Long.class, slot);
+        primaryOfferId = jdbc.queryForObject("SELECT id FROM sc_supplier_offer WHERE offer_no=?", Long.class, offer);
+        primaryOfferVersionId = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_offer WHERE id=?", Long.class, primaryOfferId);
     }
 
     @Configuration(proxyBeanMethods = false)
     @Import({BuyerAcceptanceCatalogBridgeIntegrationTest.Config.class,
-            CurrentSupplyEligibilityReader.class, SupplierRoutingApplicationService.class})
+            CurrentSupplyEligibilityReader.class, SupplierRoutingApplicationService.class, SupplierCredentialCommandService.class,
+            com.aifuli.module.supplychain.infrastructure.security.DefaultCredentialSetResolver.class,
+            com.aifuli.module.supplychain.infrastructure.security.EnvCredentialItemResolver.class})
     static class Config {
         /** 仅隔离fixture检查注册；任何execute都证明reader越界，立即失败。 */
         @org.springframework.context.annotation.Bean
         ReaderExecutor readerExecutor() { return new ReaderExecutor(); }
+        @org.springframework.context.annotation.Bean
+        AdapterMetadata setReaderMetadata() { return new SetReaderMetadata(); }
+    }
+
+    /** src/test专用集模式metadata，复用真实封闭Schema；不注册HUA_SHENG或供应商通信。 */
+    static final class SetReaderMetadata implements AdapterMetadata {
+        static final String TYPE = "BC01_READER_SET";
+        private final AdapterMetadata delegate = new QnmGameOrderV1Metadata();
+        public String adapterType() { return TYPE; }
+        public CredentialBindingMode credentialBindingMode() { return CredentialBindingMode.CREDENTIAL_SET; }
+        public Set<Capability> capabilities() { return delegate.capabilities(); }
+        public String connectorSchemaResource() { return delegate.connectorSchemaResource(); }
+        public String offerSchemaResource() { return delegate.offerSchemaResource(); }
+        public int connectorSchemaVersion() { return delegate.connectorSchemaVersion(); }
+        public int offerSchemaVersion() { return delegate.offerSchemaVersion(); }
+        public void validateConnectorConfig(int version, com.fasterxml.jackson.databind.JsonNode node) { delegate.validateConnectorConfig(version, node); }
+        public void validateOfferConfig(int version, com.fasterxml.jackson.databind.JsonNode node) { delegate.validateOfferConfig(version, node); }
+        public ExecutionProfileDefaults defaultExecutionProfile() { return delegate.defaultExecutionProfile(); }
+        public Set<String> credentialKeys() { return delegate.credentialKeys(); }
+        public MappingTemplates mappingTemplates() { return delegate.mappingTemplates(); }
     }
 
     static final class ReaderExecutor implements com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort {
         final AtomicBoolean ready = new AtomicBoolean(true);
         final AtomicInteger executions = new AtomicInteger();
-        public boolean supports(String adapterType) { return ready.get() && QnmGameOrderV1Metadata.TYPE.equals(adapterType); }
+        public boolean supports(String adapterType) { return ready.get() && Set.of(QnmGameOrderV1Metadata.TYPE, SetReaderMetadata.TYPE).contains(adapterType); }
         public com.aifuli.module.supplychain.border.fulfillment.domain.OperationOutcome execute(
                 com.aifuli.module.supplychain.border.fulfillment.domain.OperationTicket ticket) {
             executions.incrementAndGet();

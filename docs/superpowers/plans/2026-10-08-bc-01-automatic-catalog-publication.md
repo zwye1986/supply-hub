@@ -12,7 +12,7 @@
 
 ## 1. 确认范围与执行状态
 
-规格：`docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md`。用户已明确「开始实施」，2026-10-09 在当前会话启动执行；不委派、不提交，不扩大为真实联调／部署授权。Task 0 已建立当前字节基线和仓外副本；Task 1生产者门禁已验证，Task 2路由异常边界子步实施中，真实reader／AUTO发布及Task 3–6尚未完成，具体验证回执见 §11。不以计划中的代码片段或历史 NF-02 结果声称通过。新连接清理证明／deadlock 自动重跑／预算包装／全量广播／Timer 巡检／HTTP 首冻与最终准入／华昇生产注册及资产资金均不实施。
+规格：`docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md`。用户已明确「开始实施」，2026-10-09 在当前会话启动执行；不委派、不自动提交，不扩大为真实联调／部署授权。Task 0 已建立当前字节基线和仓外副本；Task 1生产者门禁已验证，Task 2已验证路由异常边界及reader负向／引用／配置／冻结身份／最小有效期子步，当前正向reader可给出本地资格结果。AUTO生命周期／商业发布及Task 3–6尚未完成，具体验证回执见 §11.6；Task 2整体不勾选。不以计划中的代码片段或历史 NF-02 结果声称通过。新连接清理证明／deadlock 自动重跑／预算包装／全量广播／Timer 巡检／HTTP 首冻与最终准入／华昇生产注册及资产资金均不实施。
 
 本计划中的 Java 片段是具体接口／断言／关键实现约束；生产代码按这些约束和已有 Mapper／事务工具补入实际类，不建立测试专用生产旁路。行为 RED 必须运行修正前真实字节；新类初次编译不存在不是行为 RED，先建立最小失败关闭骨架再运行行为断言。不适用 RED 的新增保护用例直接标 GREEN，不伪造。
 
@@ -147,6 +147,8 @@ Task 1生产者门禁已验证，依据§11.2第31／32轮及仓外`task1-gate.j
   - [x] 负向准入／新只读视图子步：真实主体、当前价格归属、ACTIVE项目和typed路由缺条件；正向供货校验未完成时显式失败关闭，不据此勾选全reader。见设计§5.1与本计划§11.4第53轮完整回执。
   - [x] 正向引用完整性子步：按设计§5.2补当前报价池／版本／连接器／库存归属和重复有效供给守卫，保留原route排序与失败关闭TODO；第54／56／57轮有效行为RED，第58轮完整回归与保护核验通过，见本任务检查点。仅修改reader及现有两类reader测试，不提前实施AUTO生命周期。
   - [x] 配置／能力与metadata／supports子步：按设计§5.3先核严格JSON、封闭画像及能力行完整性，再核真实代码Schema／主能力及查询回调能力、只调用supports；reader和现有两类测试显式增加依赖。第59轮9项有效断言RED，第63轮最终回归及保护核验通过，见§11.5。未核冻结凭据／最小期限前，完整供给继续TODO，负向未就绪不冒称AVAILABLE；不改生产适配器注册。
+   - [x] 冻结凭据／执行身份子步：按设计§5.4增加三个凭据Mapper显式普通读，严格冻结项身份结构与归属、停用未就绪、合法漂移STALE；复用Offer身份diff。第64轮8项有效行为RED，第65轮定向GREEN；在该步结束时仍保留正向TODO，随后由最小边界子步移除。原两类测试及第72轮真实MySQL／保护门禁依据见§11.6；单槽无冻结版本列，不宣称检测单槽密钥版本漂移。
+   - [x] 最小有效期／正向reader收口：按设计§5.5增加策略及版本Mapper显式普通读，保留原首选与事实原因／项目汇总，收敛未来策略／报价边界、自然日和30秒；第66轮8项有效行为RED后移除TODO，不接AUTO生命周期。第72轮完整回归与受测字节／保护核验通过，过程偏差及GREEN-only场景见§11.6；全reader接入生命周期的父项与Task 2整体仍不勾选。
 - [ ] 单测／集成先写 DRAFT 没真实版本、真实 READY＋CONFIRMED 应生成来源版本的断言；原目录未实现发布应行为 RED。供给 fixture 在 src/test 显式注册受控 metadata／supports，并经真实发布服务配置 connector／offer／routing，不能只 stub reader 返回 AVAILABLE。
 
 ```java
@@ -298,7 +300,7 @@ mvn -o -B -ntp -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server 
 - [ ] 核候选最终 SHA256、工作区范围、保护路径／HEAD／index 不变；若发现 baseline 问题如实记录，不复用历史 passed。
 - [ ] §7.91 回执写精确命令、退出码、XML suite/test/failure/error/skip、RED 原因、最终源码哈希及受控 fixture 限制。只在真实通过后勾选本文任务；整体 B0／HTTP 首单／华昇交付／生产就绪仍不得声称完成。
 
-## Task 2 最新检查点：reader正向引用完整性子步（已验证）
+## Task 2 历史检查点：reader正向引用完整性子步（已验证）
 
 用户「根据规划继续推进」后从`6266dd9`恢复BC-01，不扩大真实联调／提交授权。设计§5.2先记录有界引用链核验；仅生产reader及现有两类reader测试变化。真实route保持原排序／eligible，reader补普通读校验当前报价／版本归属、连接器及当前指针归属、库存来源归属、已发布商业结构与重复有效供货。尚未核配置JSON、metadata、supports、凭据冻结身份或最小正向期限，完整供给仍显式失败关闭；不返回AVAILABLE、不接AUTO生命周期。
 
@@ -316,7 +318,7 @@ mvn -o -B -ntp -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server 
 
 初稿仅完成文档和源码静态核对；用户随后已给出「开始实施」指示。当前使用 executing-plans 依次推进，具体回执见 §11；不用再次选择代理模式，不请求已搁置 NF-03 §6.1 确认。
 
-### 当前检查点更新：配置／能力与metadata／supports（2026-10-09）
+### 历史检查点更新：配置／能力与metadata／supports（2026-10-09）
 
 用户指定沿「配置与能力核验 → metadata／执行器supports → 冻结凭据身份 → 最小有效期边界」推进，本轮从授权提交`2587996`交付前两项子步。设计§5.3先写，生产变化仅`CurrentSupplyEligibilityReader`，测试变化仅原两类reader测试。未知metadata／缺执行器返回UNKNOWN、缺SKU主能力或查询／回调能力返回UNAVAILABLE；配置JSON／画像／能力行损坏抛技术错误。各项目保持真实route首选，不自行重选／提高eligible；完整供给仍TODO，下一步冻结凭据及执行身份／STALE，再收敛最小边界。Task 2全reader、AUTO生命周期及后续任务不勾选。
 
@@ -328,6 +330,23 @@ mvn -o -B -ntp -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server 
 - 精确命令：`python3 '/private/var/folders/wj/93_mbx6x3ng3l7y3ldyhs6b80000gn/T/opencode/bc-01-20261009/run-tests.py' 63-task2-reader-config-registration-final -Psupply-chain-integration -Dsurefire.failIfNoSpecifiedTests=false '-Dit.test=CurrentSupplyEligibilityReaderIntegrationTest,SupplierRoutingApplicationServiceIntegrationTest,BuyerCatalogRefreshProducerIntegrationTest,BuyerAcceptanceCatalogBridgeIntegrationTest,LocalLedgerIntentFlushIntegrationTest,LocalLedgerIntentCollationOrderingIntegrationTest,LocalLedgerIntentPostFlushGuardIntegrationTest,TrustedOutboxAppendCoreIntegrationTest,LedgerComparisonEntryContractTest' -Dfailsafe.failIfNoSpecifiedTests=false verify`。非阻塞独占锁、JDK21／离线Maven、300秒runner及Ryuk不变。
 - `verify-reader-config-registration.py 63-task2-reader-config-registration-final`exit0，归档`reader-config-registration-gate.json`；状态`BC01_TASK2_READER_CONFIG_REGISTRATION_SUBSTEP_VERIFIED`，manifest SHA256 `34ec3c3edfb9a8f702aed54d123abf3acca907c6fddc0f4ec9df1a8bc12884be`。当前server受测字节完全一致，仅三条已列源码与58轮不同，无新增未受测源码或其它模块本轮XML。显式接受`a623989→ef97a1d→6266dd9→2587996`授权链，原baseline不覆盖；NF-02三文件／research两文件、前端2897文件及两仓index字节保持，HEAD仍2587996，diff-check通过。
 - 本会话自查，不称独立双审。未委派／暂存／提交／推送／部署，不访问真实库／供应商，无后台运行待收。冻结凭据身份、最小有效期、完整正向reader及AUTO发布仍未完成，人工页面闭环NOT_RUN。
+
+### 11.6 当前检查点：冻结凭据／执行身份STALE与最小有效期（已验证）
+
+用户指定继续「冻结凭据身份／执行身份STALE → 最小有效期边界」，本轮从授权提交`b0bcca4`恢复，不重复前序交付。先补设计§5.4／§5.5与Task 2两个子步，再补原两类reader测试并修改reader；生产源码仅`CurrentSupplyEligibilityReader`。新增三个凭据及两个策略Mapper显式普通读，不改DDL、生产适配器注册、路由排序、事务manager／安全／RPC或前端。
+
+- **业务结果：** 集快照严格比较`itemId/itemKey/providerType/activeSecretVersion`，结构／引用损坏抛技术异常，停用为`CREDENTIAL_NOT_READY`、合法漂移为`CREDENTIAL_IDENTITY_STALE`；Offer四字段diff复用原`computeFulfillmentStatus`，漂移为`EXECUTION_IDENTITY_STALE`。保留真实route首选，OPTIONAL UNKNOWN或STALE不重选低优先级供应商；按AVAILABLE＞UNKNOWN＞UNAVAILABLE汇总并保留各项目原因，不短路技术损坏。正向TODO已移除，符合本地全部守卫的CONFIRMED首选可返回AVAILABLE，不代表AUTO商业发布已接通。
+- **期限与依据：** `validUntil`取库时钟＋30秒、ACTIVE策略所有发布版本及候选报价未来生效／失效点、下一自然日零点的最小值；等于now的失效不生成零／负期限。全项目与未获选候选共同收敛，连接器`validationExpiresAt`不当运行时期限。basis保留真实policy/version/rule、候选供货／连接器／库存引用及原淘汰原因，不含配置／凭据快照／provider引用／地址／商户号。无远程事实采集或秘密解析，不制造事实期限。
+- **RED与夹具偏差：** 第64轮`64-task2-reader-identity-red`exit1，53项／8 failures／0 errors，8项身份守卫有效行为RED；第65轮97项全0。第66轮`66-task2-reader-boundary-red`exit1，60项／11 failures／0 errors，其中8项正向资格／期限行为RED有效，另3项非法`ALL/ALL/SPECIFIED/SPECIFIED`路由范围夹具失败剔除，不计目标RED。第67轮104项／3 failures仍为该夹具错误；按原路由只支持四维全指定修正测试，不改生产路由，第68轮112项全0，第69轮121项全0。后补MySQL／保护场景直接GREEN，不追认逐项RED。
+- **真实凭据集补强：** 第70轮122项／2 failures／3 errors来自测试缺`CredentialSetResolver`及新增供货后旧`LIMIT 1`定位不稳定，均非业务RED。仅测试显式导入真实ENV集resolver并固定primary fixture ID，第71轮122项全0。集模式经真实凭据写入→连接器validate/publish→Offer上架建立冻结快照，仅src/test注册`BC01_READER_SET`并复用QNM Schema／能力；预校验解析隔离ENV材料不等于reader读取秘密，reader只supports、零execute，不注册HUA_SHENG、不通信供应商。SQL仅隔离故障／期限注入并finally恢复，不补商业目录／价格／AVAILABLE。
+- **最终第72轮：** `72-task2-reader-identity-boundary-checkpoint`exit0；API Surefire11 suites／168项，server Surefire204 suites／1970项，Failsafe9 suites／122项，共224 suites／2260项，failures／errors／skipped全0。reader67项普通＋11项真实MySQL、原typed16项、原routing／生产者／collector／可信追加／比较契约111项以及6类架构62项实际执行。完整命令如下，独占锁、JDK21／离线Maven、300秒runner、Ryuk及非供应链局部跳过保持：
+
+```sh
+python3 '/private/var/folders/wj/93_mbx6x3ng3l7y3ldyhs6b80000gn/T/opencode/bc-01-20261009/run-tests.py' 72-task2-reader-identity-boundary-checkpoint -Psupply-chain-integration -Dsurefire.failIfNoSpecifiedTests=false '-Dit.test=CurrentSupplyEligibilityReaderIntegrationTest,SupplierRoutingApplicationServiceIntegrationTest,BuyerCatalogRefreshProducerIntegrationTest,BuyerAcceptanceCatalogBridgeIntegrationTest,LocalLedgerIntentFlushIntegrationTest,LocalLedgerIntentCollationOrderingIntegrationTest,LocalLedgerIntentPostFlushGuardIntegrationTest,TrustedOutboxAppendCoreIntegrationTest,LedgerComparisonEntryContractTest' -Dfailsafe.failIfNoSpecifiedTests=false verify
+```
+
+- **最终保护核验：** `verify-reader-identity-boundary.py 72-task2-reader-identity-boundary-checkpoint`exit0，归档`reader-identity-boundary-gate.json`，状态`BC01_TASK2_READER_IDENTITY_BOUNDARY_VERIFIED`；manifest SHA256 `19ff66fb7e840d7b622fa2b47eae1b6348fec00e6522e00c4989bf5e1c5ac3ad`。当前server main/test与受测字节完全一致，无新增未受测路径，相比63轮仅reader及原两测试变化；其它模块无本轮XML。显式核授权链`a623989→ef97a1d→6266dd9→2587996→b0bcca4`且不覆盖原baseline；NF-02三文件／research两文件、前端2897文件及两仓index保持，HEAD仍`b0bcca4`，diff-check通过。
+- **自查与留后：** 仓外`task2-reader-identity-boundary-self-check.md`是实施者自查，不称独立双审。单槽只持久化槽引用，无冻结密钥版本，不加DDL或宣称单槽轮换可检测；远程事实采集／期限未实现。仅勾选这两个reader子步，AUTO生命周期、事务型目录消费者、管理／读侧／前端闭环及Task 2整体仍未完成。下一业务检查点是用真实READY来源与真实供给fixture验证AUTO生命周期发布／幂等／暂停退役规则，不提前接消费者或真实联调。人工页面闭环NOT_RUN；未委派／自动暂存／提交／推送／部署，未访问真实业务库或供应商，无后台验证待收。
 
 ## 11. 执行回执（2026-10-09，持续更新）
 

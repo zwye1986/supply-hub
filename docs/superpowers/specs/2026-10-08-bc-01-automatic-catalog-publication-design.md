@@ -128,6 +128,24 @@ metadata通过注册表的只读`all()`精确查找，不以捕获`require()`的
 
 仍按原路由首选决策取该供应商的未就绪原因，不跳到低优先级候选；无真实首选、普通结构性淘汰、以及前两项全部满足的正向路径继续显式TODO失败关闭。各ACTIVE项目分别保存负向原因，全部已知负向才返回汇总：任一UNKNOWN则UNKNOWN，否则UNAVAILABLE；出现尚未完整核验的正向项目仍抛TODO，不用另一个项目的未就绪掩盖未实现分支。本子步负向结果仍取原最大30秒期限，不能输出AVAILABLE，也不勾选全reader／Task 2。冻结凭据身份／STALE及正向最小期限后续逐行为RED→GREEN，届时才移除TODO。先记录设计，再补真实reader＋route行为RED及真实MySQL配置损坏／supports零execute验证；人工联调仍NOT_RUN。
 
+### 5.4 冻结凭据与执行身份子步
+
+从`b0bcca4`继续已批准路径。生产改动仍限定reader，测试仍为原两类reader测试；增加三个凭据Mapper的显式只读依赖，不复用写侧validator的异常猜测／锁读，不改其创建、校验、发布契约。凭据引用恰一、正数身份、冻结JSON封闭结构和引用归属先核完整性；缺槽／缺集、异供应商集、项异集、重复键／项、非法状态／provider／版本、缺失或损坏冻结快照为技术失败，即使候选停用也不得掩盖。凭据停用／归档返回UNAVAILABLE／`CREDENTIAL_NOT_READY`。集快照仅接受`itemId/itemKey/providerType/activeSecretVersion`四字段的非秘密数组；重复JSON键、尾随内容、未知字段、非整数身份／版本拒绝，项次序不影响身份比较。当前完整项身份／provider／版本与冻结不同为UNAVAILABLE／`CREDENTIAL_IDENTITY_STALE`；不解密、不探测ENV/KMS是否能取到秘密，不将本地绑定检查冒称供应商认证成功。
+
+metadata未知时仍核可确定的引用完整性，不能凭空推断模式或必需键。metadata已注册时模式必须一致；集冻结键恰好等于metadata声明键。当前项停用先归为凭据未就绪，当前有效键集合变化或完整身份版本漂移归为STALE。单槽沿既有契约只核槽引用、状态与非秘密身份字段；没有槽版本冻结列，不补DDL或伪造冻结版本，不宣称检测单槽密钥轮换。
+
+执行身份STALE复用已批准的`SupplierCooperativeProductService.computeFulfillmentStatus`：比较Offer身份的externalSkuCode、draftUnitPrice、draftMinQuantity、draftMaxQuantity与当前版本冻结字段，不另改五维画像／Schema或重算冻结内容。合法身份修改但未重新上架返回UNAVAILABLE／`EXECUTION_IDENTITY_STALE`，不会绕到低优先级供应商；缺版本与异归属仍由前置完整性守卫抛出，不能降为NOT_CONFIGURED。此步仍保留正向TODO与30秒期限，不提前宣称最小边界或AVAILABLE通过。
+
+验证先运行真实reader＋真实route行为RED，再只补上述守卫；真实MySQL经原发布fixture验证凭据停用、引用悬空、合作商品修改后STALE，故障注入finally恢复，零execute及无锁只读边界保持。
+
+### 5.5 最小有效期与正向reader收口
+
+身份子步通过后再移除正向TODO。每个真实项目独立保留原route首选和具体理由；首选eligible＋CONFIRMED且所有守卫通过才AVAILABLE，OPTIONAL首选UNKNOWN不跳低优先级。无首选时保存原候选淘汰原因；只有REQUIRED事实缺失／STALE／UNKNOWN造成的淘汰归管理UNKNOWN，其余已知淘汰UNAVAILABLE。汇总任一项目AVAILABLE则AVAILABLE，否则任一UNKNOWN则UNKNOWN，否则UNAVAILABLE；不短路其它项目的技术损坏。
+
+validUntil从库时钟now＋30秒、所读ACTIVE策略所有发布版本未来生效／失效点、候选报价版本未来生效／失效点、自然日下一零点取最小值。未来边界必须严格晚于now；等于now的失效已由原route淘汰，不发布零／负期限。全项目（包括未获选候选）边界一并保守收敛，避免当前负向状态或候选排序在未来配置生效后被旧投影冒用。策略边界使用显式策略Mapper／版本Mapper普通读，不改RoutingSnapshot／旧HTTP。策略日期结构损坏为技术失败，不吞异常。自然日截断是保守期限，不保证并发配额不变；30秒也不替代后续最终受理新视图。
+
+当前生产reader输入仍为空事实映射，没有采集器或已引用事实，不能制造事实期限；未来接入真实事实时必须额外收敛validUntil及maxAge边界，本轮不宣称该采集链已实现。连接器validationExpiresAt是发布校验报告期限，不是已发布版本的运行时失效，不混入执行有效期。依据补真实policy/version/rule、候选供货版本／连接器／库存主键及原资格原因，不含冻结凭据快照、provider引用、配置、地址或商户号。reader收口不等于Task 2生命周期／AUTO商业发布完成，不新增Timer、广播、RPC或前端改动。
+
 ## 6. 页面、管理接口和读侧防陈旧
 
 新增 `POST /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}/acceptance-catalog/recalculate`，无业务请求 body，方法级复用 BUYER_UPDATE 权限。服务端核路径买家／BPD 归属，必要身份修复与请求在同一 worker 事务；保留既有身份竞争的整项回滚／事务外 probe 协议。不允许先独立提交身份、再另一事务追加请求。MANUAL 返回 `SKIPPED_MANUAL`，RETIRED 返回 `TERMINAL`；AUTO 返回 `REQUESTED`、真实请求编号及当前状态，不保证已经发布。跨买家一律原资源不存在错误，无新身份／事件残留。

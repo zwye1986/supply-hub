@@ -4,7 +4,13 @@ import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseCloc
 import com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort;
 import com.aifuli.module.supplychain.supplieradapter.metadata.*;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
+import com.aifuli.module.supplychain.tradecore.supply.domain.CredentialStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.FulfillmentStatus;
 import com.aifuli.module.supplychain.routing.domain.RoutingInput;
+import com.aifuli.module.supplychain.routing.domain.RoutingType;
+import com.aifuli.module.supplychain.routing.dal.mysql.SupplierRoutingPolicyMapper;
+import com.aifuli.module.supplychain.routing.dal.mysql.SupplierRoutingPolicyVersionMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.*;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.*;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus;
@@ -49,8 +55,8 @@ import java.util.Set;
 
 /**
  * 当前本地供给的独立只读视图；不加入目录写事务的旧 RR、不取行锁、不调用供应商。
- * <p>当前检查点交付主体／价格／项目、供货引用与配置／能力／注册核验，完整正向供给仍失败关闭，
- * 不可用于声称 AUTO 已可发布。设计见
+ * <p>核主体／价格／项目、供货与冻结执行身份，保留真实路由首选并收敛本地最小有效期；
+ * 该只读结果不代表AUTO生命周期已接通。设计见
  * docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#51-reader-分步实现与失败关闭检查点。</p>
  */
 @Service
@@ -86,6 +92,11 @@ public class CurrentSupplyEligibilityReader {
     private final AdapterMetadataRegistry metadataRegistry;
     private final ClosedJsonSchemaValidator schemaValidator;
     private final OperationExecutorPort executor;
+    private final CredentialSlotMapper credentialSlots;
+    private final CredentialSetMapper credentialSets;
+    private final CredentialItemMapper credentialItems;
+    private final SupplierRoutingPolicyMapper routingPolicies;
+    private final SupplierRoutingPolicyVersionMapper routingPolicyVersions;
     private final SupplyChainDatabaseClock clock;
     private final ObjectMapper json;
 
@@ -174,44 +185,123 @@ public class CurrentSupplyEligibilityReader {
         var projectBasis = basis.putArray("projects");
         List<Long> projectIds = activeProjects.isEmpty() ? java.util.Collections.singletonList(null)
                 : activeProjects.stream().map(BuyerProjectDO::getId).distinct().toList();
+        Boundary boundary = new Boundary(now);
+        collectPolicyBoundaries(boundary);
         String firstReason = null;
-        ListingAvailability negativeAvailability = ListingAvailability.UNAVAILABLE;
+        ListingAvailability aggregate = ListingAvailability.UNAVAILABLE;
         for (Long projectId : projectIds) {
             ObjectNode entry = projectBasis.addObject();
             if (projectId == null) entry.putNull("projectId"); else entry.put("projectId", projectId);
             try {
                 var snapshot = routing.route(new RoutingInput(buyerId, projectId, platformSkuId, sku.getFulfillmentType(),
                         STANDARD_QUANTITY, now, Map.of()));
-                var readiness = verifySupplyReferences(snapshot, platformSkuId, sku.getFulfillmentType(), now);
-                var selected = snapshot.decision().selectedCandidate();
-                if (selected != null && readiness.get(selected.supplierId()) != null) {
-                    var unavailable = readiness.get(selected.supplierId());
-                    entry.put("reasonCode", unavailable.name());
-                    if (firstReason == null) firstReason = unavailable.name();
-                    if (unavailable != Reason.EXECUTION_CAPABILITY_NOT_READY) negativeAvailability = ListingAvailability.UNKNOWN;
-                    continue;
+                entry.put("policyId", snapshot.policyId()).put("policyVersionId", snapshot.policyVersionId())
+                        .put("policyVersionNo", snapshot.policyVersionNo()).put("ruleId", snapshot.ruleId());
+                var readiness = verifySupplyReferences(snapshot, platformSkuId, sku.getFulfillmentType(), now, boundary);
+                var candidateBasis = entry.putArray("candidates");
+                for (var candidate : snapshot.decision().orderedCandidates()) {
+                    ObjectNode item = candidateBasis.addObject().put("supplierId", candidate.supplierId())
+                            .put("eligible", candidate.eligible()).put("availabilityClass", candidate.availabilityClass())
+                            .put("offerId", candidate.offerId()).put("offerVersionId", candidate.offerVersionId())
+                            .put("connectorVersionId", candidate.connectorVersionId())
+                            .put("inventorySourceId", candidate.inventorySourceId())
+                            .put("inventoryFactStatus", candidate.inventoryFactStatus())
+                            .put("balanceFactStatus", candidate.balanceFactStatus())
+                            .put("healthFactStatus", candidate.healthFactStatus());
+                    var rejected = item.putArray("rejectionReasons"); candidate.rejectionReasons().forEach(rejected::add);
                 }
-                // TODO 冻结凭据／执行身份、路由业务结果聚合和最小有效边界未完成，不得伪装AVAILABLE。
-                // docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#51-reader-分步实现与失败关闭检查点
-                // docs/superpowers/plans/2026-10-08-bc-01-automatic-catalog-publication.md#5-task-2真实供给读取与商业发布规则
-                throw new UnsupportedOperationException("Current supply positive qualification is not implemented");
+                var selected = snapshot.decision().selectedCandidate();
+                String reason;
+                ListingAvailability availability;
+                if (selected == null) {
+                    var rejected = snapshot.decision().orderedCandidates();
+                    boolean missingFacts = !rejected.isEmpty() && rejected.stream().allMatch(candidate ->
+                            candidate.rejectionReasons().stream().allMatch(CurrentSupplyEligibilityReader::missingRequiredFact));
+                    availability = missingFacts ? ListingAvailability.UNKNOWN : ListingAvailability.UNAVAILABLE;
+                    reason = rejected.stream().flatMap(candidate -> candidate.rejectionReasons().stream())
+                            .findFirst().orElse(snapshot.decision().reasonCode());
+                } else {
+                    entry.put("selectedSupplierId", selected.supplierId());
+                    Reason unavailable = readiness.get(selected.supplierId());
+                    if (unavailable != null) {
+                        availability = unavailable.unknown() ? ListingAvailability.UNKNOWN : ListingAvailability.UNAVAILABLE;
+                        reason = unavailable.name();
+                    } else if (!"CONFIRMED".equals(selected.availabilityClass())) {
+                        availability = ListingAvailability.UNKNOWN;
+                        reason = Reason.SELECTED_SUPPLY_UNKNOWN.name();
+                    } else {
+                        availability = ListingAvailability.AVAILABLE;
+                        reason = Reason.SUPPLY_CONFIRMED.name();
+                    }
+                }
+                entry.put("availability", availability.name()).put("reasonCode", reason);
+                if (firstReason == null || precedence(availability) > precedence(aggregate)) firstReason = reason;
+                if (precedence(availability) > precedence(aggregate)) aggregate = availability;
             } catch (SupplyQualificationUnavailableException absence) {
-                entry.put("reasonCode", absence.reason().name());
-                if (firstReason == null) firstReason = absence.reason().name();
-                negativeAvailability = ListingAvailability.UNKNOWN;
+                entry.put("availability", ListingAvailability.UNKNOWN.name()).put("reasonCode", absence.reason().name());
+                if (firstReason == null || aggregate == ListingAvailability.UNAVAILABLE) firstReason = absence.reason().name();
+                if (aggregate != ListingAvailability.AVAILABLE) aggregate = ListingAvailability.UNKNOWN;
             }
         }
-        return result(negativeAvailability, firstReason, basis, now);
+        return result(aggregate, firstReason, basis, now, boundary.until);
+    }
+
+    /** 管理UNKNOWN只解释缺REQUIRED事实，不改变原eligible、排序或已知不可用原因。 */
+    private static boolean missingRequiredFact(String reason) {
+        return REQUIRED_FACT_ABSENCES.contains(reason);
+    }
+
+    private static final Set<String> REQUIRED_FACT_ABSENCES = Set.of(
+            "INVENTORY_FACT_REQUIRED", "INVENTORY_FACT_STALE", "INVENTORY_FACT_UNKNOWN",
+            "BALANCE_FACT_REQUIRED", "BALANCE_FACT_STALE", "BALANCE_FACT_UNKNOWN",
+            "HEALTH_FACT_REQUIRED", "HEALTH_FACT_STALE", "HEALTH_FACT_UNKNOWN");
+
+    private static int precedence(ListingAvailability availability) {
+        return switch (availability) { case AVAILABLE -> 2; case UNKNOWN -> 1; case UNAVAILABLE -> 0; };
+    }
+
+    /**
+     * 新RR内读所有已引用ACTIVE策略的发布时间窗，负向结果也不能跨过下一生效点。
+     * 不读取草稿、不取锁、不把连接器发布校验报告期限当运行时期限。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#55-最小有效期与正向reader收口。
+     */
+    private void collectPolicyBoundaries(Boundary boundary) {
+        for (var policy : routingPolicies.selectActiveByType(RoutingType.STANDARD_PRODUCT.code())) {
+            for (var version : routingPolicyVersions.selectPublished(policy.getId())) {
+                if (!Objects.equals(version.getPolicyId(), policy.getId())) {
+                    throw new IllegalStateException("Current supply published policy version ownership is invalid");
+                }
+                if (version.getValidFrom() == null
+                        || (version.getValidTo() != null && !version.getValidTo().isAfter(version.getValidFrom()))) {
+                    throw new IllegalStateException("Current supply policy validity is invalid");
+                }
+                boundary.include(version.getValidFrom()); boundary.include(version.getValidTo());
+            }
+        }
+    }
+
+    /** 只接受严格未来边界；自然日截断为保守缓存期限，不是配额锁或自动调度承诺。 */
+    private static final class Boundary {
+        private final LocalDateTime now;
+        private LocalDateTime until;
+        private Boundary(LocalDateTime now) {
+            this.now = now;
+            until = now.plusSeconds(MAX_EVALUATION_INTERVAL_SECONDS);
+            include(now.toLocalDate().plusDays(1).atStartOfDay());
+        }
+        private void include(LocalDateTime point) {
+            if (point != null && point.isAfter(now) && point.isBefore(until)) until = point;
+        }
     }
 
     /**
      * 原route会过滤业务不适用报价；reader须额外核每条发布引用，不能把缺行／异归属当空供给。
      * 按真实候选顺序普通读，不重选供应商、不取锁，重复当前有效供给必须技术失败。
-     * 引用完整后追加配置／能力／代码注册核验；不代表冻结凭据和最小期限已经就绪。
+     * 引用完整后追加配置／能力／代码注册与冻结身份核验；未来报价时间窗参与保守期限。
      * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#52-正向供货引用完整性子步。
      */
     private Map<Long, Reason> verifySupplyReferences(SupplierRoutingApplicationService.RoutingSnapshot snapshot,
-                                        Long skuId, String fulfillmentType, LocalDateTime now) {
+                                         Long skuId, String fulfillmentType, LocalDateTime now, Boundary boundary) {
         Map<Long, Reason> readiness = new HashMap<>();
         for (var candidate : snapshot.decision().orderedCandidates()) {
             int effectiveOffers = 0;
@@ -227,6 +317,7 @@ public class CurrentSupplyEligibilityReader {
                     throw new IllegalStateException("Current supply offer version ownership is invalid");
                 }
                 verifyCommercialStructure(version);
+                boundary.include(version.getValidFrom()); boundary.include(version.getValidTo());
                 SupplierConnectorVersionDO connectorVersion = requireReference(connectorVersions.selectById(
                         requireReference(version.getConnectorVersionId(), "connector version ID")), "connector version");
                 SupplierConnectorDO connector = requireReference(connectors.selectById(
@@ -247,7 +338,7 @@ public class CurrentSupplyEligibilityReader {
                         || !Objects.equals(inventory.getPlatformSkuId(), skuId)) {
                     throw new IllegalStateException("Current supply inventory ownership is invalid");
                 }
-                configurations.add(new SupplyConfiguration(version, connectorVersion, connector));
+                configurations.add(new SupplyConfiguration(offer, version, connectorVersion, connector));
                 if (active(offer.getStatus(), OfferStatus.PUBLISHED.getCode())
                         && !version.getValidFrom().isAfter(now)
                         && (version.getValidTo() == null || version.getValidTo().isAfter(now))
@@ -328,6 +419,7 @@ public class CurrentSupplyEligibilityReader {
         var metadata = metadataRegistry.all().stream()
                 .filter(value -> Objects.equals(value.adapterType(), configuration.connector().getAdapterType()))
                 .findFirst().orElse(null);
+        Reason credentialReason = verifyCredentialIdentity(configuration, metadata);
         if (metadata == null) return Reason.ADAPTER_METADATA_NOT_READY;
         schemaValidator.validate(metadata.connectorSchemaResource(), connectorConfig);
         if (version.getAdapterConfigSchemaVersion() == null || offer.getFulfillmentConfigSchemaVersion() == null) {
@@ -347,10 +439,139 @@ public class CurrentSupplyEligibilityReader {
                 || !enabled.containsAll(required) || !metadata.capabilities().containsAll(enabled)) {
             return Reason.EXECUTION_CAPABILITY_NOT_READY;
         }
-        return executor.supports(configuration.connector().getAdapterType()) ? null : Reason.OPERATION_EXECUTOR_NOT_READY;
+        if (!executor.supports(configuration.connector().getAdapterType())) return Reason.OPERATION_EXECUTOR_NOT_READY;
+        if (credentialReason != null) return credentialReason;
+        return SupplierCooperativeProductService.computeFulfillmentStatus(configuration.identity(), offer)
+                == FulfillmentStatus.STALE ? Reason.EXECUTION_IDENTITY_STALE : null;
     }
 
-    /** 私有严格读取器不污染共享Mapper；重复键／尾随内容和语法错误保留原因，不降级为UNKNOWN。 */
+    /**
+     * 只读凭据身份与状态，不读取环境秘密、不解密。损坏引用先上抛，合法停用／身份漂移为业务未就绪。
+     * 单槽没有冻结版本字段，仅核既有引用；集按四个非秘密字段比较，不依赖JSON数组顺序。
+     * 设计见 docs/superpowers/specs/2026-10-08-bc-01-automatic-catalog-publication-design.md#54-冻结凭据与执行身份子步。
+     */
+    private Reason verifyCredentialIdentity(SupplyConfiguration configuration, AdapterMetadata metadata) {
+        var version = configuration.version();
+        boolean slot = version.getCredentialSlotId() != null;
+        boolean set = version.getCredentialSetId() != null;
+        if (slot == set || (metadata != null
+                && (metadata.credentialBindingMode() == CredentialBindingMode.SINGLE_SLOT) != slot)) {
+            throw new IllegalStateException("Current supply credential binding mode or exclusive reference is invalid");
+        }
+        if (slot) {
+            requirePositive(version.getCredentialSlotId(), "credential slot ID");
+            if (version.getCredentialItemSnapshot() != null) {
+                throw new IllegalStateException("Current supply credential snapshot is invalid for single slot");
+            }
+            var row = requireReference(credentialSlots.selectById(version.getCredentialSlotId()), "credential slot");
+            verifyCredentialStatus(row.getStatus());
+            verifyProvider(row.getProviderType());
+            if (row.getActiveSecretVersion() == null || row.getActiveSecretVersion().isBlank()) {
+                throw new IllegalStateException("Current supply credential slot version is invalid");
+            }
+            return active(row.getStatus(), CredentialStatus.ACTIVE.getCode()) ? null : Reason.CREDENTIAL_NOT_READY;
+        }
+        requirePositive(version.getCredentialSetId(), "credential set ID");
+        var row = requireReference(credentialSets.selectById(version.getCredentialSetId()), "credential set");
+        if (!Objects.equals(row.getSupplierId(), configuration.connector().getSupplierId())) {
+            throw new IllegalStateException("Current supply credential set ownership is invalid");
+        }
+        verifyCredentialStatus(row.getStatus());
+        Map<String, CredentialIdentity> frozen = parseCredentialSnapshot(version.getCredentialItemSnapshot());
+        if (metadata != null && !frozen.keySet().equals(metadata.credentialKeys())) {
+            throw new IllegalStateException("Current supply credential snapshot keys do not match adapter");
+        }
+        boolean unavailable = !active(row.getStatus(), CredentialStatus.ACTIVE.getCode());
+        for (var identity : frozen.values()) {
+            var item = requireReference(credentialItems.selectById(identity.itemId()), "credential item");
+            verifyCredentialItem(item, row.getId());
+            unavailable |= !active(item.getStatus(), CredentialStatus.ACTIVE.getCode());
+        }
+        Map<String, CredentialIdentity> current = new HashMap<>();
+        for (var item : credentialItems.selectListBySetId(row.getId())) {
+            verifyCredentialItem(item, row.getId());
+            if (active(item.getStatus(), CredentialStatus.ACTIVE.getCode())) {
+                var identity = new CredentialIdentity(item.getId(), item.getItemKey(), item.getProviderType(),
+                        item.getActiveSecretVersion());
+                if (current.put(item.getItemKey(), identity) != null) {
+                    throw new IllegalStateException("Current supply has duplicate credential item keys");
+                }
+            }
+        }
+        if (unavailable) return Reason.CREDENTIAL_NOT_READY;
+        return frozen.equals(current) ? null : Reason.CREDENTIAL_IDENTITY_STALE;
+    }
+
+    /** 封闭快照严格保留整数token／字段集和唯一身份，不接受秘密字段或解析后的数值强制转换。 */
+    private Map<String, CredentialIdentity> parseCredentialSnapshot(String text) {
+        if (text == null) throw new IllegalStateException("Current supply credential snapshot is missing");
+        try {
+            JsonNode array = json.copy().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(text);
+            if (array == null || !array.isArray() || array.isEmpty()) {
+                throw new IllegalStateException("Current supply credential snapshot must be a nonempty array");
+            }
+            Map<String, CredentialIdentity> result = new HashMap<>();
+            Set<Long> ids = new HashSet<>();
+            Set<String> fields = Set.of("itemId", "itemKey", "providerType", "activeSecretVersion");
+            for (JsonNode item : array) {
+                Set<String> names = new HashSet<>(); item.fieldNames().forEachRemaining(names::add);
+                if (!item.isObject() || !names.equals(fields)
+                        || !item.get("itemId").isIntegralNumber() || !item.get("itemId").canConvertToLong()
+                        || item.get("itemId").longValue() <= 0
+                        || !item.get("itemKey").isTextual() || item.get("itemKey").textValue().isBlank()
+                        || !item.get("providerType").isTextual()
+                        || !item.get("activeSecretVersion").isIntegralNumber()
+                        || !item.get("activeSecretVersion").canConvertToInt()
+                        || item.get("activeSecretVersion").intValue() <= 0) {
+                    throw new IllegalStateException("Current supply credential snapshot identity is invalid");
+                }
+                String provider = item.get("providerType").textValue(); verifyProvider(provider);
+                var identity = new CredentialIdentity(item.get("itemId").longValue(), item.get("itemKey").textValue(),
+                        provider, item.get("activeSecretVersion").intValue());
+                if (!ids.add(identity.itemId()) || result.put(identity.itemKey(), identity) != null) {
+                    throw new IllegalStateException("Current supply credential snapshot has duplicate identities");
+                }
+            }
+            return result;
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("Current supply credential snapshot is invalid JSON", failure);
+        }
+    }
+
+    private static void verifyCredentialItem(CredentialItemDO item, Long setId) {
+        if (!Objects.equals(item.getCredentialSetId(), setId)) {
+            throw new IllegalStateException("Current supply credential item ownership is invalid");
+        }
+        requirePositive(item.getId(), "credential item ID");
+        if (item.getItemKey() == null || item.getItemKey().isBlank()
+                || item.getActiveSecretVersion() == null || item.getActiveSecretVersion() <= 0) {
+            throw new IllegalStateException("Current supply credential item identity or version is invalid");
+        }
+        verifyProvider(item.getProviderType()); verifyCredentialStatus(item.getStatus());
+    }
+
+    private static void verifyCredentialStatus(Short status) {
+        if (status == null || Arrays.stream(CredentialStatus.values()).noneMatch(value -> value.getCode() == status)) {
+            throw new IllegalStateException("Current supply credential status is invalid");
+        }
+    }
+
+    /** 托管类型仅核声明，不代表本reader具备ENV／ENVELOPE／KMS秘密解析能力。 */
+    private static void verifyProvider(String provider) {
+        if (!CREDENTIAL_PROVIDERS.contains(provider == null ? "" : provider)) {
+            throw new IllegalStateException("Current supply credential provider is invalid");
+        }
+    }
+
+    private static void requirePositive(Long id, String name) {
+        if (id == null || id <= 0) throw new IllegalStateException("Current supply " + name + " is invalid");
+    }
+
+    private static final Set<String> CREDENTIAL_PROVIDERS = Set.of("ENV", "ENVELOPE", "KMS");
+    private record CredentialIdentity(Long itemId, String itemKey, String providerType, int activeSecretVersion) { }
+
+    /** 私有严格读取器不污染共享ObjectMapper；重复键／尾随内容和语法错误保留原因，不降级为UNKNOWN。 */
     private JsonNode parseConfiguration(String text, String description) {
         if (text == null) throw new IllegalStateException("Current supply " + description + " is missing");
         try {
@@ -365,7 +586,7 @@ public class CurrentSupplyEligibilityReader {
         }
     }
 
-    private record SupplyConfiguration(SupplierOfferVersionDO offer, SupplierConnectorVersionDO version,
+    private record SupplyConfiguration(SupplierOfferDO identity, SupplierOfferVersionDO offer, SupplierConnectorVersionDO version,
                                        SupplierConnectorDO connector) { }
 
     /** 已发布商业结构损坏与正常到期／数量不匹配分开处理；不放宽route的数量1规则。 */
@@ -392,11 +613,16 @@ public class CurrentSupplyEligibilityReader {
     }
 
     private Evaluation result(ListingAvailability availability, String reason, ObjectNode basis, LocalDateTime now) {
+        return result(availability, reason, basis, now, new Boundary(now).until);
+    }
+
+    private Evaluation result(ListingAvailability availability, String reason, ObjectNode basis, LocalDateTime now,
+                              LocalDateTime validUntil) {
         basis.put("availability", availability.name()).put("reasonCode", reason);
         String encoded = basis.toString();
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(encoded.getBytes(StandardCharsets.UTF_8));
-            return new Evaluation(availability, reason, digest, encoded, now, now.plusSeconds(MAX_EVALUATION_INTERVAL_SECONDS));
+            return new Evaluation(availability, reason, digest, encoded, now, validUntil);
         } catch (NoSuchAlgorithmException failure) {
             throw new IllegalStateException("SHA-256 is unavailable for supply basis", failure);
         }
@@ -404,7 +630,11 @@ public class CurrentSupplyEligibilityReader {
 
     private enum Reason {
         BUYER_NOT_ACTIVE, PRODUCT_NOT_ACTIVE, NO_BUYER_PRODUCT, BUYER_PRODUCT_NOT_ACTIVE, UNPRICED, PRICING_NOT_READY,
-        ADAPTER_METADATA_NOT_READY, EXECUTION_CAPABILITY_NOT_READY, OPERATION_EXECUTOR_NOT_READY
+        ADAPTER_METADATA_NOT_READY, EXECUTION_CAPABILITY_NOT_READY, OPERATION_EXECUTOR_NOT_READY,
+        CREDENTIAL_NOT_READY, CREDENTIAL_IDENTITY_STALE, EXECUTION_IDENTITY_STALE,
+        SELECTED_SUPPLY_UNKNOWN, SUPPLY_CONFIRMED;
+
+        boolean unknown() { return this == ADAPTER_METADATA_NOT_READY || this == OPERATION_EXECUTOR_NOT_READY; }
     }
 
     /** 不包含DAL的不可变评估快照；摘要不可被调用者变更。设计见上方§5.1。 */
