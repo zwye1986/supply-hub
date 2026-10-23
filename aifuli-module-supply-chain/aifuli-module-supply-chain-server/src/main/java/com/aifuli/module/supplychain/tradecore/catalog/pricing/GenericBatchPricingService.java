@@ -457,9 +457,9 @@ public class GenericBatchPricingService {
     }
 
     /**
-     * 项目商品创建后按分销商层同步生成全继承版本。上游尚未定价时保留 UNPRICED；已存在项目覆盖的复活场景
-     * 继续沿用原覆盖规则并生成新版本。
-     * 设计见 {@code docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#5-版本继承与可售状态}。
+     * 项目商品创建后按分销商层同步生成全继承版本。移除后留空重加时恢复五组继承；
+     * 其它初始化保留当前覆盖。上游尚未定价时保持 UNPRICED，全部历史版本保持不可变。
+     * 设计见 {@code docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#52-项目商品移除后重新添加的五组继承恢复2026-10-23}。
      * 先锁平台定价根再读取分销父版本，独立调用与关联批次使用同一RC事务契约。
      * 见 docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#34-闭环四同步重算的锁顺序与并发事务规范。
      */
@@ -474,8 +474,28 @@ public class GenericBatchPricingService {
         if (product == null || product.getStatus() != BuyerProductStatus.ACTIVE.getCode()) return;
         PlatformSkuDO sku = skuMapper.selectById(product.getPlatformSkuId());
         if (sku == null) return;
-        recalculatePlatformSku(new PricingDependencyChangedEvent(sku.getId()));
         platformPricingMapper.selectBySkuIdForUpdate(sku.getId());
+        if (event.restoreInheritance()) {
+            ProjectSkuPricingDO identity = projectPricingMapper.selectByListingIdForUpdate(listing.getId());
+            currentProjectVersion(identity);
+            if (identity != null) {
+                // 必须在依赖重算级联前清空当前覆盖，避免旧公式失效而阻断恢复；历史版本不动。
+                // updateById 忽略 NULL，显式更新指针并推进乐观锁版本，失败由原批次事务整体回滚。
+                int updated = projectPricingMapper.update(null,
+                        new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ProjectSkuPricingDO>()
+                                .eq(ProjectSkuPricingDO::getId, identity.getId())
+                                .eq(ProjectSkuPricingDO::getVersion, identity.getVersion())
+                                .set(ProjectSkuPricingDO::getCurrentVersionId, null)
+                                .set(ProjectSkuPricingDO::getPricingStatus, PricingStatus.UNPRICED.name())
+                                .set(ProjectSkuPricingDO::getUnavailableReason, null)
+                                .set(ProjectSkuPricingDO::getVersion, identity.getVersion() + 1)
+                                .set(ProjectSkuPricingDO::getUpdatedAt, clock.now()));
+                if (updated != 1) {
+                    throw new IllegalStateException("project pricing inheritance reset conflicted");
+                }
+            }
+        }
+        recalculatePlatformSku(new PricingDependencyChangedEvent(sku.getId()));
         sku = reloadPricingSku(sku.getId());
         BuyerSkuPricingDO buyerIdentity = buyerPricingMapper.selectByBuyerProductId(product.getId());
         if (buyerIdentity == null || buyerIdentity.getCurrentVersionId() == null) return;

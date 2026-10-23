@@ -196,12 +196,16 @@ public class ProjectListingCommandService {
         L3AdjustMode mode = line.l3AdjustMode() == null ? L3AdjustMode.FOLLOW_L2 : line.l3AdjustMode();
         ProjectListingDO existing = listingMapper.selectByProjectAndBuyerProduct(project.getId(), product.getId());
         if (existing != null) {
+            // 移除后留空重加须恢复全部五组继承；有效重复添加与显式行内定价保持原语义。
+            // 设计见 docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#52-项目商品移除后重新添加的五组继承恢复2026-10-23。
+            boolean restoreInheritance = existing.getStatus() == ProjectListingStatus.REMOVED.getCode()
+                    && line.pricingOverrides() == null;
             existing.setStatus(ProjectListingStatus.AVAILABLE.getCode());
             existing.setUpdatedBy(operatorId);
             existing.setUpdatedAt(now);
             publishVersion(existing, product, mode, line.percent(), line.amountCents(), operatorId, now);
             ensureUnpricedIdentity(existing.getId(), now);
-            eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(existing.getId(), operatorId));
+            eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(existing.getId(), operatorId, restoreInheritance));
             return existing.getListingCode();
         }
         String code = businessNoGenerator.next(BusinessNoPrefixes.PLT);
@@ -223,17 +227,19 @@ public class ProjectListingCommandService {
             if (raced == null) {
                 throw duplicate;
             }
+            boolean restoreInheritance = raced.getStatus() == ProjectListingStatus.REMOVED.getCode()
+                    && line.pricingOverrides() == null;
             raced.setStatus(ProjectListingStatus.AVAILABLE.getCode());
             raced.setUpdatedBy(operatorId);
             raced.setUpdatedAt(now);
             publishVersion(raced, product, mode, line.percent(), line.amountCents(), operatorId, now);
             ensureUnpricedIdentity(raced.getId(), now);
-            eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(raced.getId(), operatorId));
+            eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(raced.getId(), operatorId, restoreInheritance));
             return raced.getListingCode();
         }
         publishVersion(listing, product, mode, line.percent(), line.amountCents(), operatorId, now);
         ensureUnpricedIdentity(listing.getId(), now);
-        eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(listing.getId(), operatorId));
+        eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(listing.getId(), operatorId, false));
         return code;
     }
 

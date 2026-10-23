@@ -326,7 +326,7 @@ class SupplierOfferLifecycleIntegrationTest {
             Future<?> initialize = pool.submit(() -> {
                 Thread.currentThread().setName("independent-buyer-refresh");
                 if (buyerLevel) pricing.initializeBuyerProduct(new BuyerProductPricingInitializationEvent(1L, 1L));
-                else pricing.initializeProjectListing(new ProjectListingPricingInitializationEvent(1L, 1L));
+                else pricing.initializeProjectListing(new ProjectListingPricingInitializationEvent(1L, 1L, false));
             });
             change.get(20, TimeUnit.SECONDS); initialize.get(20, TimeUnit.SECONDS);
             String identity = buyerLevel ? "sc_buyer_sku_pricing" : "sc_project_sku_pricing";

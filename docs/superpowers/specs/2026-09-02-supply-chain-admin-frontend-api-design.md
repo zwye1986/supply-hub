@@ -568,6 +568,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 - 项目新增商品待选分页使用 `GET /supply-chain/buyers/{buyerCode}/products?projectCode={projectCode}`；由服务端按项目排除已加入商品并保持当前分销价等列表字段，不在前端用当前页项目商品过滤。
 - `POST /supply-chain/projects/{projectCode}/products` body `{ items: [...] }`：SKU 必须已是所属 Buyer 的未移除分销商品，否则 `PROJECT_SKU_NOT_IN_BUYER_CATALOG`。默认 `l3AdjustMode=FOLLOW_L2`（不写 L3）。批量配置可同时带 L3。
 - 每个 `items[]` 可选带 `pricing`，字段沿用新增分销商品的五组继承/覆盖请求，含 `distributionHideThresholdPercent` 与税务字段；省略时初始化全继承项目通用定价，传入时在新增 listing 的同一供应链事务内保存项目通用定价，任一行定价失败整批回滚。`pricing.distributionInherited=false` 且规则完整时，当前项目通用定价版本的 `distribution_price_cents` 是该 SKU 的项目专属价。旧 `l3AdjustMode` 与行内通用定价不得在同一行同时使用，避免两套 L3 来源冲突。
+- 2026-10-23 用户确认的恢复边界：上述省略 `pricing` 的全继承规则包含已移除商品的重新添加，分销价、销售价、服务费、利润隐藏、税务五组全部恢复继承，旧项目规则不再生效；listing、身份与历史版本保留。仍有效的商品重复添加不清除既有覆盖；重新添加显式传入 `pricing` 时以本次配置为准。重置与整批保存同事务，不修改历史订单或自动修复现有有效商品；事务与级联顺序见 `2026-09-15-generic-batch-pricing-design.md` §5.2。
 - `PATCH /supply-chain/projects/{projectCode}/products/{listingCode}` 改价（写/清 L3，发新 `ProjectListingVersion`）
 - `DELETE /supply-chain/projects/{projectCode}/products/{listingCode}` 逻辑移除（目录项不再可采购；历史订单仍读冻结版本）
 

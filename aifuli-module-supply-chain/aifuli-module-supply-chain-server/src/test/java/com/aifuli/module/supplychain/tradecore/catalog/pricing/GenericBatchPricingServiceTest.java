@@ -144,7 +144,7 @@ class GenericBatchPricingServiceTest {
         when(buyerProductMapper.selectById(6L)).thenReturn(BuyerProductDO.builder()
                 .id(6L).platformSkuId(4L).status(BuyerProductStatus.ACTIVE.getCode()).build());
         when(skuMapper.selectById(4L)).thenReturn(PlatformSkuDO.builder().id(4L).build());
-        service.initializeProjectListing(new ProjectListingPricingInitializationEvent(7L, 1L));
+        service.initializeProjectListing(new ProjectListingPricingInitializationEvent(7L, 1L, false));
         var order = org.mockito.Mockito.inOrder(platformPricingMapper, buyerPricingMapper);
         order.verify(platformPricingMapper, org.mockito.Mockito.atLeastOnce()).selectBySkuIdForUpdate(4L);
         order.verify(buyerPricingMapper).selectByBuyerProductId(6L);
