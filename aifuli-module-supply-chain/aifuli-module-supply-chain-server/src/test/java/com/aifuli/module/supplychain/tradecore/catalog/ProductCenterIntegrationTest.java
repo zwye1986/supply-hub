@@ -27,6 +27,19 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapp
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.BuyerListingStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.ProjectListingStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
+import com.aifuli.module.supplychain.interfaceapi.admin.ProductAdminController;
+import com.aifuli.framework.web.core.handler.GlobalExceptionHandler;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingConfig;
@@ -54,11 +67,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javax.sql.DataSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.*;
 
 /**
  * 商品中心核心链路真实 MySQL 回归。
@@ -450,7 +465,105 @@ class ProductCenterIntegrationTest {
             assertThatThrownBy(() -> brandService.changeStatus(
                     brandCode, CatalogEntityStatus.ARCHIVED, 1L))
                     .isInstanceOf(RuntimeException.class);
+
+            assertDeletionReferences(context, spuCode, skuMapper.selectByCode("SKU_001_100"));
         }
+    }
+
+    /**
+     * 真实 MySQL + Spring 事务 + HTTP 异常渲染：所有有效引用拒绝删除且状态/版本不变，解除后才归档。
+     * 档案暂停/归档以及分销商品已移除，均不能掩盖仍有效的关联；仅使用本测试独占数据库夹具。
+     * 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#32-删除强校验规则4-表物理主键与关联路径检查。
+     */
+    private void assertDeletionReferences(ConfigurableApplicationContext context, String spuCode, PlatformSkuDO sku) throws Exception {
+        JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+        ProductCatalogQueryService queries = context.getBean(ProductCatalogQueryService.class);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new ProductAdminController(queries,
+                        context.getBean(ProductCatalogCommandService.class), null))
+                .setControllerAdvice(new GlobalExceptionHandler("supply-chain-test", null)).build();
+        ObjectMapper json = context.getBean(ObjectMapper.class);
+        String path = "/supply-chain/products/skus/" + sku.getSkuCode();
+        jdbc.update("""
+                INSERT INTO sc_supplier(id,supplier_code,supplier_name,short_name,supplier_type,status,created_at,updated_at)
+                VALUES(8001,'SUP_DELETE','删除保护供应商','删除保护供应商','STANDARD_SUPPLIER',?,NOW(3),NOW(3))
+                """, SupplierStatus.SUSPENDED.getCode());
+        jdbc.update("""
+                INSERT INTO sc_buyer(id,buyer_code,buyer_name,short_name,buyer_type,status,created_at,updated_at)
+                VALUES(8001,'BYR_DELETE','删除保护分销商','删除保护分销商','SAAS_MALL',?,NOW(3),NOW(3))
+                """, com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus.ARCHIVED.getCode());
+        jdbc.update("""
+                INSERT INTO sc_buyer_project(id,project_code,project_name,buyer_id,catalog_mode,status,created_at,updated_at)
+                VALUES(8001,'PRJ_DELETE','删除保护项目',8001,'MANAGED',?,NOW(3),NOW(3))
+                """, BuyerProjectStatus.ARCHIVED.getCode());
+        jdbc.update("""
+                INSERT INTO sc_supplier_offer(id,offer_no,offer_code,supplier_id,platform_sku_id,status,created_at,updated_at)
+                VALUES(8001,'OFR_RETIRED','OFR_RETIRED',8001,?,?,NOW(3),NOW(3)),
+                      (8002,'OFR_DELETE','OFR_DELETE',8001,?,?,NOW(3),NOW(3))
+                """, sku.getId(), OfferStatus.RETIRED.getCode(), sku.getId(), OfferStatus.DRAFT.getCode());
+        for (OfferStatus status : List.of(OfferStatus.DRAFT, OfferStatus.PUBLISHED, OfferStatus.SUSPENDED)) {
+            jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE id=8002", status.getCode());
+            assertDeleteRejected(mvc, json, path, PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER.getCode(),
+                    sku, context, "删除保护供应商", "SUP_DELETE", "OFR_DELETE");
+        }
+        // 整个 SPU 删除也必须复用相同保护，并给出实际阻塞的子 SKU。
+        assertDeleteRejected(mvc, json, "/supply-chain/products/spus/" + spuCode,
+                PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER.getCode(), sku, context, "OFR_DELETE");
+        jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE id=8002", OfferStatus.RETIRED.getCode());
+        jdbc.update("""
+                INSERT INTO sc_buyer_listing(id,listing_no,buyer_id,platform_sku_id,buyer_sku_code,status,created_at,updated_at)
+                VALUES(8001,'LST_DELETE',8001,?,'SKU_DELETE',?,NOW(3),NOW(3))
+                """, sku.getId(), BuyerListingStatus.DRAFT.getCode());
+        for (BuyerListingStatus status : List.of(BuyerListingStatus.DRAFT, BuyerListingStatus.PUBLISHED, BuyerListingStatus.SUSPENDED)) {
+            jdbc.update("UPDATE sc_buyer_listing SET status=? WHERE id=8001", status.getCode());
+            assertDeleteRejected(mvc, json, path, PRODUCT_CANNOT_DELETE_HAS_BUYER_LISTING.getCode(),
+                    sku, context, "删除保护分销商", "BYR_DELETE", "LST_DELETE");
+        }
+        jdbc.update("UPDATE sc_buyer_listing SET status=? WHERE id=8001", BuyerListingStatus.RETIRED.getCode());
+        jdbc.update("""
+                INSERT INTO sc_buyer_product(id,buyer_product_code,buyer_id,platform_sku_id,status,created_at,updated_at)
+                VALUES(8001,'BPD_DELETE',8001,?,?,NOW(3),NOW(3))
+                """, sku.getId(), BuyerProductStatus.ACTIVE.getCode());
+        assertDeleteRejected(mvc, json, path, PRODUCT_CANNOT_DELETE_HAS_BUYER_PRODUCT.getCode(),
+                sku, context, "删除保护分销商", "BYR_DELETE", "BPD_DELETE");
+        jdbc.update("UPDATE sc_buyer_product SET status=? WHERE id=8001", BuyerProductStatus.REMOVED.getCode());
+        jdbc.update("""
+                INSERT INTO sc_project_listing(id,listing_code,project_id,buyer_product_id,status,created_at,updated_at)
+                VALUES(8001,'PL_DELETE',8001,8001,?,NOW(3),NOW(3))
+                """, ProjectListingStatus.AVAILABLE.getCode());
+        assertDeleteRejected(mvc, json, path, PRODUCT_CANNOT_DELETE_HAS_PROJECT_LISTING.getCode(),
+                sku, context, "删除保护项目", "PRJ_DELETE", "PL_DELETE");
+        jdbc.update("UPDATE sc_project_listing SET status=? WHERE id=8001", ProjectListingStatus.REMOVED.getCode());
+        mvc.perform(MockMvcRequestBuilders.delete(path))
+                .andExpect(MockMvcResultMatchers.status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0))
+                .andExpect(MockMvcResultMatchers.jsonPath("$.data").value(true));
+        assertThat(context.getBean(PlatformSkuMapper.class).selectById(sku.getId()).getStatus())
+                .isEqualTo(CatalogEntityStatus.ARCHIVED.getCode());
+        assertThat(queries.detail(spuCode).skus()).isEmpty();
+        var page = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                null, spuCode, null, null, null, null, null, null, null, null, null, null, null, null, null, 1, 20, null, null));
+        assertThat(page.getList()).flatExtracting(ProductCatalogQueryService.ProductManagementSpuItem::skus)
+                .extracting(ProductCatalogQueryService.ProductManagementSkuItem::skuCode).doesNotContain(sku.getSkuCode());
+    }
+
+    private void assertDeleteRejected(MockMvc mvc, ObjectMapper json, String path, int expectedCode,
+                                      PlatformSkuDO sku, ConfigurableApplicationContext context,
+                                      String... details) throws Exception {
+        var before = context.getBean(PlatformSkuMapper.class).selectById(sku.getId());
+        var parentMapper = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper.class);
+        var parentBefore = parentMapper.selectById(sku.getSpuId());
+        String response = mvc.perform(MockMvcRequestBuilders.delete(path))
+                .andExpect(MockMvcResultMatchers.status().isOk())
+                .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(expectedCode))
+                .andReturn().getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(json.readTree(response).path("msg").asText())
+                .contains(sku.getSkuCode(), sku.getSkuName(), "禁止删除").contains(details);
+        var after = context.getBean(PlatformSkuMapper.class).selectById(sku.getId());
+        assertThat(after.getStatus()).isEqualTo(before.getStatus());
+        assertThat(after.getVersion()).isEqualTo(before.getVersion());
+        var parentAfter = parentMapper.selectById(sku.getSpuId());
+        assertThat(parentAfter.getStatus()).isEqualTo(parentBefore.getStatus());
+        assertThat(parentAfter.getVersion()).isEqualTo(parentBefore.getVersion());
     }
 
     /**

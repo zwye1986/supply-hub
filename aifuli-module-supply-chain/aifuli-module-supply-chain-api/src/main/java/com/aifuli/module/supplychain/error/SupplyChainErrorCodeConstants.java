@@ -130,13 +130,13 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode CATEGORY_HAS_PRODUCTS = error(1_050_001_089, "无法删除分类「{}」（{}）：自身或后代分类「{}」（{}）仍关联平台商品，请先调整商品分类或归档相关商品");
     ErrorCode CATEGORY_PARENT_INVALID = error(1_050_001_090, "分类父级无效或形成循环");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER =
-            error(1_050_001_091, "商品仍有关联供应商报价，禁止删除");
+            error(1_050_001_091, "SKU{}仍被供应商「{}」（{}）的未退役报价「{}」引用，禁止删除；请先退役关联供应商品");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_BUYER_LISTING =
-            error(1_050_001_092, "商品仍有关联采购商上架单，禁止删除");
+            error(1_050_001_092, "SKU{}仍被分销商「{}」（{}）的未退役上架单「{}」引用，禁止删除；请先退役关联上架单");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_BUYER_PRODUCT =
-            error(1_050_001_093, "商品仍有关联分销商品，禁止删除");
+            error(1_050_001_093, "SKU{}仍被分销商「{}」（{}）的有效分销商品「{}」引用，禁止删除；请先移除关联分销商品");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_PROJECT_LISTING =
-            error(1_050_001_094, "商品仍有关联项目商品，禁止删除");
+            error(1_050_001_094, "SKU{}仍被项目「{}」（{}）的有效项目商品「{}」引用，禁止删除；请先移除关联项目商品");
     ErrorCode PRODUCT_SCHEMA_INVALID = error(1_050_001_095, "商品履约 Schema 配置不合法");
     ErrorCode PRODUCT_STATUS_INVALID = error(1_050_001_096, "商品状态不合法或不支持当前流转");
     ErrorCode PRODUCT_CONCURRENT_UPDATE = error(1_050_001_097, "商品中心实体已被并发修改");

@@ -361,7 +361,9 @@ public class ProductAdminController {
 
     @DeleteMapping("/skus/{skuCode}")
     @PreAuthorize(PRODUCT_DELETE_EXPRESSION)
-    @Operation(summary = "逻辑删除单个 SKU", description = "先执行四类有效业务引用校验。")
+    @Operation(summary = "逻辑删除单个 SKU", description = "先校验未退役供应商报价、未退役分销商上架单、有效分销商品和有效项目商品。"
+            + "任一有效引用均禁止删除，code 保持对应业务错误码，msg 返回阻塞 SKU、关联方名称/编码、引用记录编码及处理建议；"
+            + "按既有优先级返回一条阻塞示例，已移除分销商品下的有效项目商品仍阻止删除。")
     public CommonResult<Boolean> deleteSku(
             @Parameter(description = "平台SKU永久业务编码", example = "SKU_01ABC") @PathVariable String skuCode) {
         commandService.deleteSku(skuCode, getLoginUserId());

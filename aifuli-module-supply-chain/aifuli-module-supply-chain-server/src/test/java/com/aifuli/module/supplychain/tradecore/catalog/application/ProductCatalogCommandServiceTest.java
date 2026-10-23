@@ -187,7 +187,7 @@ class ProductCatalogCommandServiceTest {
     @Test
     void omittedSkuStillReferencedIsKeptActive() {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
-        doThrow(exception(PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER))
+        doThrow(exception(PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER, "SKU_OMITTED", "供应商", "SUP_1", "OFR_1"))
                 .when(deletionValidator).validateSku(omitted.getId());
 
         service.updateProduct(SPU_CODE, saveCommand());
