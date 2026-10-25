@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "zentao": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@wudidada/zentao-mcp-server"
+      ],
+      "env": {
+        "ZENTAO_BASE_URL": "http://106.14.116.120:8080/api.php/v1",
+        "ZENTAO_ACCOUNT": "zhangwenyun",
+        "ZENTAO_PASSWORD": "Aa123456",
+        "ZENTAO_HTTP_BACKEND": "curl",
+        "LOG_LEVEL": "warn"
+      }
+    }
+  }
+}
