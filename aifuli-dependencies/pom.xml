@@ -80,6 +80,7 @@
         <j2mod.version>3.3.0</j2mod.version>
         <!-- 三方云服务相关 -->
         <awssdk.version>2.44.0</awssdk.version>
+        <aliyun-oss.version>3.18.3</aliyun-oss.version>
         <justauth.version>1.16.7</justauth.version>
         <justauth-starter.version>1.4.0</justauth-starter.version>
         <weixin-java.version>4.8.2-20260501.180637</weixin-java.version>
@@ -655,6 +656,11 @@
 
 
             <!-- 三方云服务相关 -->
+            <dependency>
+                <groupId>com.aliyun.oss</groupId>
+                <artifactId>aliyun-sdk-oss</artifactId>
+                <version>${aliyun-oss.version}</version>
+            </dependency>
             <dependency>
                 <groupId>software.amazon.awssdk</groupId>
                 <artifactId>s3</artifactId>

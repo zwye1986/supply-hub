@@ -6,6 +6,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.http.HttpUtil;
 import com.aifuli.framework.common.util.http.HttpUtils;
 import com.aifuli.module.infra.framework.file.core.client.AbstractFileClient;
+import com.aifuli.module.infra.framework.file.core.client.oss.AliyunOssFileClient;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -36,12 +37,20 @@ public class S3FileClient extends AbstractFileClient<S3FileClientConfig> {
     private S3Client client;
     private S3Presigner presigner;
 
+    private volatile AliyunOssFileClient ossClient;
+
     public S3FileClient(Long id, S3FileClientConfig config) {
         super(id, config);
     }
 
     @Override
     protected void doInit() {
+        // 保留历史配置类型及ID，阿里云节点改用原生协议，其它供应商继续S3。
+        // 设计：docs/superpowers/specs/2026-10-26-aliyun-oss-native-upload-design.md#2-客户端分派与兼容契约。
+        if (AliyunOssFileClient.supportsEndpoint(config.getEndpoint())) {
+            ossClient = new AliyunOssFileClient(getId(), config);
+            return;
+        }
         // 补全 domain
         if (StrUtil.isEmpty(config.getDomain())) {
             config.setDomain(buildDomain());
@@ -70,10 +79,16 @@ public class S3FileClient extends AbstractFileClient<S3FileClientConfig> {
                 .endpointOverride(presignerEndpoint)
                 .serviceConfiguration(serviceConfiguration)
                 .build();
+        // 完成S3初始化后再切换，避免从OSS配置刷新时暴露尚未建立的S3客户端。
+        ossClient = null;
     }
 
     @Override
     public String upload(byte[] content, String path, String type) {
+        AliyunOssFileClient nativeClient = ossClient;
+        if (nativeClient != null) {
+            return nativeClient.upload(content, path, type);
+        }
         // 构造 PutObjectRequest
         PutObjectRequest putRequest = PutObjectRequest.builder()
                 .bucket(config.getBucket())
@@ -89,6 +104,11 @@ public class S3FileClient extends AbstractFileClient<S3FileClientConfig> {
 
     @Override
     public void delete(String path) {
+        AliyunOssFileClient nativeClient = ossClient;
+        if (nativeClient != null) {
+            nativeClient.delete(path);
+            return;
+        }
         DeleteObjectRequest deleteRequest = DeleteObjectRequest.builder()
                 .bucket(config.getBucket())
                 .key(path)
@@ -98,6 +118,10 @@ public class S3FileClient extends AbstractFileClient<S3FileClientConfig> {
 
     @Override
     public byte[] getContent(String path) {
+        AliyunOssFileClient nativeClient = ossClient;
+        if (nativeClient != null) {
+            return nativeClient.getContent(path);
+        }
         GetObjectRequest getRequest = GetObjectRequest.builder()
                 .bucket(config.getBucket())
                 .key(path)
@@ -107,6 +131,10 @@ public class S3FileClient extends AbstractFileClient<S3FileClientConfig> {
 
     @Override
     public String presignPutUrl(String path) {
+        AliyunOssFileClient nativeClient = ossClient;
+        if (nativeClient != null) {
+            return nativeClient.presignPutUrl(path);
+        }
         return presigner.presignPutObject(PutObjectPresignRequest.builder()
                 .signatureDuration(EXPIRATION_DEFAULT)
                 .putObjectRequest(b -> b.bucket(config.getBucket()).key(path)).build())
@@ -115,6 +143,10 @@ public class S3FileClient extends AbstractFileClient<S3FileClientConfig> {
 
     @Override
     public String presignGetUrl(String url, Integer expirationSeconds) {
+        AliyunOssFileClient nativeClient = ossClient;
+        if (nativeClient != null) {
+            return nativeClient.presignGetUrl(url, expirationSeconds);
+        }
         // 1. 将 url 转换为 path
         String path = StrUtil.removePrefix(url, config.getDomain() + "/");
         path = HttpUtils.decodeUrlPath(HttpUtils.removeUrlQuery(path));
