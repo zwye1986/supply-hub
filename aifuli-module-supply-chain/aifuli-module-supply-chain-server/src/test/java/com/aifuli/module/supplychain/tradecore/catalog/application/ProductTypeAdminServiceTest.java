@@ -1,8 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
 import com.aifuli.framework.common.exception.ServiceException;
-import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
-import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
+import com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
@@ -43,7 +42,7 @@ class ProductTypeAdminServiceTest {
     private final ProductTypeMapper typeMapper = mock(ProductTypeMapper.class);
     private final PlatformSpuMapper spuMapper = mock(PlatformSpuMapper.class);
     private final PlatformSkuMapper skuMapper = mock(PlatformSkuMapper.class);
-    private final BusinessNoGenerator generator = mock(BusinessNoGenerator.class);
+    private final ScopedBusinessCodeService generator = mock(ScopedBusinessCodeService.class);
     private final SupplyChainDatabaseClock clock = mock(SupplyChainDatabaseClock.class);
 
     private final ProductTypeAdminService service = new ProductTypeAdminService(
@@ -60,7 +59,8 @@ class ProductTypeAdminServiceTest {
     @Test
     void createGeneratesCodeWhenMissingAndDisallowsDuplicateName() {
         when(clock.now()).thenReturn(LocalDateTime.now());
-        when(generator.next(BusinessNoPrefixes.PT)).thenReturn("PT_123");
+        when(generator.allocateRoot(ScopedBusinessCodeService.Kind.PT, null, 1L))
+                .thenReturn(new ScopedBusinessCodeService.Allocation("PT_001", 1));
         when(typeMapper.insert(any(ProductTypeDO.class))).thenThrow(new DuplicateKeyException("duplicate"));
 
         ProductTypeAdminService.CreateCommand cmd = new ProductTypeAdminService.CreateCommand(
@@ -75,6 +75,8 @@ class ProductTypeAdminServiceTest {
 
     @Test
     void createValidatesInitialStatus() {
+        when(generator.allocateRoot(ScopedBusinessCodeService.Kind.PT, null, 1L))
+                .thenReturn(new ScopedBusinessCodeService.Allocation("PT_001", 1));
         ProductTypeAdminService.CreateCommand cmd = new ProductTypeAdminService.CreateCommand(
                 null, "虚拟类型", "https://example.com/icon.png", 10, CatalogEntityStatus.ARCHIVED.getCode(),
                 "虚拟卡密描述", "测试", 1L);

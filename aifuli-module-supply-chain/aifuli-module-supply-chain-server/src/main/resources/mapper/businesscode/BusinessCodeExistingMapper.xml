@@ -11,6 +11,7 @@
                 SELECT category_code FROM sc_product_category WHERE category_code IN
             </when>
             <when test="kind == 'BRD'">SELECT brand_code FROM sc_brand WHERE brand_code IN</when>
+            <when test="kind == 'PT'">SELECT type_code FROM sc_product_type WHERE type_code IN</when>
             <when test="kind == 'SPL'">SELECT supplier_code FROM sc_supplier WHERE supplier_code IN</when>
             <when test="kind == 'BYR'">SELECT buyer_code FROM sc_buyer WHERE buyer_code IN</when>
             <when test="kind == 'PRJ'">SELECT project_code FROM sc_buyer_project WHERE project_code IN</when>

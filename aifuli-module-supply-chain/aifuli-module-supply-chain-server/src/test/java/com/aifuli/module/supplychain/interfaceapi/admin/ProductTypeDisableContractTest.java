@@ -2,7 +2,7 @@ package com.aifuli.module.supplychain.interfaceapi.admin;
 
 import com.aifuli.framework.tracer.core.filter.TraceFilter;
 import com.aifuli.framework.web.core.handler.GlobalExceptionHandler;
-import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
+import com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductTypeAdminService;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
@@ -42,7 +42,7 @@ class ProductTypeDisableContractTest {
                 .id(1L).typeCode("PT_USED").status(CatalogEntityStatus.ACTIVE.getCode()).build());
         when(spus.selectCount(any())).thenReturn(1L);
         var service = new ProductTypeAdminService(types, spus, mock(PlatformSkuMapper.class),
-                mock(BusinessNoGenerator.class), mock(SupplyChainDatabaseClock.class));
+                mock(ScopedBusinessCodeService.class), mock(SupplyChainDatabaseClock.class));
         var mvc = MockMvcBuilders.standaloneSetup(new ProductTypeAdminController(service))
                 .setControllerAdvice(new GlobalExceptionHandler("supply-chain-server", null))
                 .addFilters(new TraceFilter()).build();

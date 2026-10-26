@@ -20,7 +20,7 @@
 | **d8** | **跨模块 Mapper 依赖与验证收敛** | 新增/抽取独立商品删除校验器 `ProductDeletionValidator`，明确注入跨模块 Mapper：`SupplierOfferMapper`（属于 `tradecore.supply`）、`BuyerProductMapper` 与 `ProjectListingMapper`（属于 `tradecore.buyer`）、`BuyerListingMapper`（属于 `tradecore.catalog`），保持单向数据所有权并收敛强校验规则。 | 明确跨包依赖边界 |
 | **d9** | **存量主数据写接口统一收口** | `M1MasterDataAdminController` 的品牌、分类、SPU、SKU 创建及状态变更端点全部委托到新的统一领域服务；旧契约可保留兼容，但不得保留独立写实现。新旧入口必须共享动态类型、分类防重、Schema 成对校验、状态机与删除引用规则。 | 堵塞全部旧写接口旁路 |
 | **d10** | **SPU 与 SKU 状态解耦及全链路有效可售校验** | SPU 与 SKU 维持独立物理状态；SKU 的**有效可售状态（Effective Sellable State）**定义为双亲有效：`SPU.status == ACTIVE (10) && SKU.status == ACTIVE (10)`。新增 `ProductSellabilityService` 作为统一判断入口，商品池查询、供应商报价创建/发布、分销商品加入、采购商上架发布及履约受理均必须调用该校验。单 SPU 状态操作不自动恢复独立下架 SKU；2026-10-11 用户明确商品列表“批量上架”应同步选中 SPU 与其 SKU，该显式同步模式已完成本地实现与自动化验证，见 §4.1.10.1，尚未部署。 | 保留独立状态，并补齐用户明确的整商品同步上架行为 |
-| **d11** | **复合表单契约、品牌唯一约束与 Schema 安全防线** | SPU+SKU 复合创建/编辑接口采用事务内原子保存；`sc_brand` 在 `028` DDL 中追加 `uk_sc_brand_name` 唯一索引；商品类型 `PT_` 保持原生成规则。新建 `SPU_`、`SKU_`、`BRD_`、`CAT_` 从 2026-09-27 起使用三位流水与父段规则，仍支持前端传入或缺省自动生成，见业务编码规范化设计。全部管理端 SKU 写请求只暴露业务字段 `fulfillmentType`，不得要求管理前端传递内部 `targetSchemaCode/targetSchemaVersion/resultSchemaCode/resultSchemaVersion`；应用层通过 `PlatformSkuSchemaRegistry` 将封闭履约类型映射为固定的目标与结果 Schema 编码、版本并持久化，避免产生任意组合。详情响应保留四个字段作为只读诊断信息。已废弃的 `M1MasterDataAdminController` 兼容写入口也必须复用同一派生规则，不得保留旁路。 | 防止前端误配内部协议导致商品创建成功但无法履约 |
+| **d11** | **复合表单契约、品牌唯一约束与 Schema 安全防线** | SPU+SKU 复合创建/编辑接口采用事务内原子保存；`sc_brand` 在 `028` DDL 中追加 `uk_sc_brand_name` 唯一索引；商品类型缺省编号自 2026-10-25 起生成 `PT_001`～`PT_999`，历史编码与手填契约保持兼容，见商品类型自动编号缩短设计。新建 `SPU_`、`SKU_`、`BRD_`、`CAT_` 从 2026-09-27 起使用三位流水与父段规则，仍支持前端传入或缺省自动生成，见业务编码规范化设计。全部管理端 SKU 写请求只暴露业务字段 `fulfillmentType`，不得要求管理前端传递内部 `targetSchemaCode/targetSchemaVersion/resultSchemaCode/resultSchemaVersion`；应用层通过 `PlatformSkuSchemaRegistry` 将封闭履约类型映射为固定的目标与结果 Schema 编码、版本并持久化，避免产生任意组合。详情响应保留四个字段作为只读诊断信息。已废弃的 `M1MasterDataAdminController` 兼容写入口也必须复用同一派生规则，不得保留旁路。 | 防止前端误配内部协议导致商品创建成功但无法履约 |
 | **d12** | **详细 Swagger/OpenAPI 文档标准** | 所有管理端 Controller、方法、Query/Path 参数、Request/Response VO 必须提供完整的 OpenAPI/Swagger 3 注解（`@Tag`、`@Operation`、`@Parameter`、`@Schema`）。VO 字段描述必须与 DDL `COMMENT` 严格一致，参数注明枚举取值、单位（CNY分）、示例值与必填约束，并在操作描述中注明前置条件与错误码映射。 | 严格落实规范 |
 | **d13** | **权限兼容与菜单授权闭环** | 新增细粒度权限必须集中定义在 `SupplyChainAdminPermissions`，方法表达式统一使用 `hasAnyPermissions('supply-chain:admin', '<细权限>')`，保持旧管理员权限为超集；同步维护供应链菜单 SQL 与权限契约测试，使细权限可实际分配。 | 防止旧管理员升级后 403 |
 | **d14** | **类目选项接口向后兼容与管理树筛选** | 保留 `GET /supply-chain/categories` 只返回启用类目树的既有契约；新增 `GET /supply-chain/categories/management-tree` 返回包含草稿、停用节点及管理字段的管理树，支持状态 `status` 与关键字 `keyword` 筛选并采用树枝保留模式（保留命中节点及其祖先链路，剪除无关分支）。避免存量下拉组件把不可用类目重新选入业务表单。 | 防止类目选项接口行为回归 |
@@ -414,7 +414,7 @@ ALTER TABLE sc_platform_sku
 ### 3.2 删除强校验规则（4 表物理主键与关联路径检查）
 2026-10-23 补充：专用 SKU/SPU 删除接口命中下述任一有效引用，必须抛出对应业务异常，禁止写入归档状态。保留现有四个错误码和有效状态口径；供应商、分销商或项目档案自身暂停/归档不豁免仍有效的商品引用。响应沿用 `CommonResult.code/msg`，`msg` 包含被阻止的 SKU 名称/编码、关联供应商或分销商或项目名称/编码、引用记录业务编码，以及先退役/移除关联商品再删除的处理建议。供应商报价、分销商上架单、项目商品、分销商品依次短路，按引用主键升序给出一条阻塞示例，不宣称穷举全部引用；解除后重新删除仍执行完整校验。
 
-查询与展示只访问供应链库，使用 MyBatis Plus Lambda 条件，不新增表或错误码。引用已命中但关联档案缺失时仍拒绝删除，名称显示“档案缺失”，编码缺失时用相应记录主键定位，不能因提示组装失败绕过保护。项目查询仍必须沿全部历史分销商品（包括已移除）检查有效项目商品。前端现有 Axios 业务异常处理已展示服务端 `msg`，不需要修改全局异常处理或新增响应结构。本次完善专用 DELETE 的诊断信息；复合更新省略 SKU 的既有停用/保留语义不在本次变更范围，不能据此声称编辑页删除已接通专用接口。
+查询与展示只访问供应链库，使用 MyBatis Plus Lambda 条件，不新增表或错误码。引用已命中但关联档案缺失时仍拒绝删除，名称显示“档案缺失”，编码缺失时用相应记录主键定位，不能因提示组装失败绕过保护。项目查询仍必须沿全部历史分销商品（包括已移除）检查有效项目商品。前端现有 Axios 业务异常处理展示服务端 `msg`，不需要修改全局异常处理或新增响应结构。本次完善专用 DELETE 的诊断信息；复合更新省略 SKU 的既有停用/保留语义保持不变。前端编辑弹窗已按 [商品编辑弹窗 SKU 删除接入设计](2026-10-24-product-sku-delete-frontend-design.md) 让已有 SKU 的“删除”调用专用 DELETE，不再依赖保存时省略 SKU。
 
 删除平台 SPU 或 SKU 前，通过其主键 `platform_sku_id`（对于 SPU 则是其包含的全部 SKU 的主键集）由 `ProductDeletionValidator` 执行联合扫描：
 1. **供应商货源报价** (`sc_supplier_offer`)：
@@ -861,7 +861,7 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 
 * `GET /supply-chain/product-types`：商品类型卡片列表查询（返回类型编码、名称、图标地址 `iconUrl`、描述 `description`、内部备注 `remark`、排序、状态、关联的未归档 SPU 数量 `spuCount`、关联的未归档 SKU 数量 `skuCount`、创建/更新时间）。通过整页一次加载 SPU 并批量拉取关联 SKU，在内存分组聚合输出 `spuCount` 与 `skuCount`，无 N+1 查询，完全支撑原型卡片双指标展示及商品列表 Tab 动态渲染。
 * `GET /supply-chain/product-types/{typeCode}`：类型详情。
-* `POST /supply-chain/product-types`：新增商品类型（支持自动生成 `PT_`+ULID 或前端指定，名称唯一性校验，图标 `iconUrl` 必填，描述 `description`，初始状态 `status` 允许指定 10 启用或 20 停用，缺省为 10，排序，内部备注）。
+* `POST /supply-chain/product-types`：新增商品类型（支持自动生成 `PT_001`～`PT_999` 或前端指定；短编号分配及历史兼容见 `2026-10-25-product-type-short-code-design.md`，名称唯一性校验，图标 `iconUrl` 必填，描述 `description`，初始状态 `status` 允许指定 10 启用或 20 停用，缺省为 10，排序，内部备注）。
 * `PUT /supply-chain/product-types/{typeCode}`：更新商品类型（名称、图标 `iconUrl` 必填、描述 `description`、排序、备注、状态 `status`，名称防重校验；`status` 可选传入，传入非空值时联动变更启用/停用状态，仅允许 10 启用或 20 停用，90 归档必须走删除端点以触发引用强校验）。
 * `PUT /supply-chain/product-types/{typeCode}/status`：启用/停用商品类型；与编辑接口共用下述禁用校验。
 * `DELETE /supply-chain/product-types/{typeCode}`：删除商品类型（强校验：若有未归档 SPU 引用该类型，禁止删除，抛出 `PRODUCT_TYPE_HAS_PRODUCTS`）。

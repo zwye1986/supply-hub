@@ -2,8 +2,7 @@ package com.aifuli.module.supplychain.tradecore.catalog.application;
 
 import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
-import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
-import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
+import com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
@@ -53,7 +52,7 @@ public class ProductTypeAdminService {
     private final ProductTypeMapper typeMapper;
     private final PlatformSpuMapper spuMapper;
     private final PlatformSkuMapper skuMapper;
-    private final BusinessNoGenerator businessNoGenerator;
+    private final ScopedBusinessCodeService businessCodeService;
     private final SupplyChainDatabaseClock databaseClock;
 
     public PageResult<ProductTypeView> page(String keyword, Short status, Integer pageNo, Integer pageSize) {
@@ -112,11 +111,16 @@ public class ProductTypeAdminService {
         return result;
     }
 
+    /**
+     * 创建商品类型；未指定编码时在 PT 全局作用域分配最小可用三位号。
+     * 占号与类型插入同事务，失败回滚，成功号码永久保留；历史编码和手填规范化行为保持兼容。
+     * 设计见 {@code docs/superpowers/specs/2026-10-25-product-type-short-code-design.md#2-分配与事务}。
+     */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public String create(CreateCommand command) {
         String code = hasText(command.typeCode())
                 ? command.typeCode().trim().toUpperCase(Locale.ROOT)
-                : businessNoGenerator.next(BusinessNoPrefixes.PT);
+                : businessCodeService.allocateRoot(ScopedBusinessCodeService.Kind.PT, null, command.operatorId()).code();
         LocalDateTime now = databaseClock.now();
         Short status = command.status() == null ? CatalogEntityStatus.ACTIVE.getCode() : command.status();
         if (status != CatalogEntityStatus.ACTIVE.getCode() && status != CatalogEntityStatus.INACTIVE.getCode()) {

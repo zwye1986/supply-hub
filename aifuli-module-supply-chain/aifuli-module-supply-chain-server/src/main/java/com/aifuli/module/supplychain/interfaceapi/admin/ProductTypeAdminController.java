@@ -48,13 +48,13 @@ public class ProductTypeAdminController {
     @PreAuthorize(PRODUCT_TYPE_QUERY_EXPRESSION)
     @Operation(summary = "查询商品类型详情")
     public CommonResult<ProductTypeView> detail(
-            @Parameter(description = "商品类型永久业务编码", example = "PT_01ABC") @PathVariable String typeCode) {
+            @Parameter(description = "商品类型永久业务编码", example = "PT_001") @PathVariable String typeCode) {
         return success(service.detail(typeCode));
     }
 
     @PostMapping
     @PreAuthorize(PRODUCT_TYPE_CREATE_EXPRESSION)
-    @Operation(summary = "创建商品类型", description = "typeCode 为空时生成 PT_+ULID；初始状态默认启用。")
+    @Operation(summary = "创建商品类型", description = "typeCode 为空时生成 PT_001～PT_999，成功编号不复用；初始状态默认启用。")
     public CommonResult<String> create(@Valid @RequestBody ProductTypeSaveReqVO request) {
         return success(service.create(new ProductTypeAdminService.CreateCommand(request.typeCode, request.typeName,
                 request.iconUrl, request.sort, request.status, request.description, request.remark, getLoginUserId())));
@@ -64,7 +64,7 @@ public class ProductTypeAdminController {
     @PreAuthorize(PRODUCT_TYPE_UPDATE_EXPRESSION)
     @Operation(summary = "更新商品类型", description = "存在未归档平台 SPU 时禁止变更为禁用，整次编辑不保存。")
     public CommonResult<Boolean> update(
-            @Parameter(description = "商品类型永久业务编码", example = "PT_01ABC") @PathVariable String typeCode,
+            @Parameter(description = "商品类型永久业务编码", example = "PT_001") @PathVariable String typeCode,
             @Valid @RequestBody ProductTypeSaveReqVO request) {
         service.update(typeCode, new ProductTypeAdminService.UpdateCommand(request.typeName, request.iconUrl,
                 request.sort, request.status, request.description, request.remark, getLoginUserId()));
@@ -75,7 +75,7 @@ public class ProductTypeAdminController {
     @PreAuthorize(PRODUCT_TYPE_UPDATE_STATUS_EXPRESSION)
     @Operation(summary = "启用或停用商品类型", description = "存在未归档平台 SPU 时禁止变更为禁用；草稿、上架、下架商品均计入。")
     public CommonResult<Boolean> status(
-            @Parameter(description = "商品类型永久业务编码", example = "PT_01ABC") @PathVariable String typeCode,
+            @Parameter(description = "商品类型永久业务编码", example = "PT_001") @PathVariable String typeCode,
             @Valid @RequestBody CatalogStatusSwitchReqVO request) {
         service.changeStatus(typeCode, request.requireSwitchTarget(), getLoginUserId());
         return success(true);
@@ -85,7 +85,7 @@ public class ProductTypeAdminController {
     @PreAuthorize(PRODUCT_TYPE_DELETE_EXPRESSION)
     @Operation(summary = "删除商品类型", description = "存在未归档 SPU 引用时拒绝删除。")
     public CommonResult<Boolean> delete(
-            @Parameter(description = "商品类型永久业务编码", example = "PT_01ABC") @PathVariable String typeCode) {
+            @Parameter(description = "商品类型永久业务编码", example = "PT_001") @PathVariable String typeCode) {
         service.delete(typeCode, getLoginUserId());
         return success(true);
     }
