@@ -2,6 +2,8 @@ package com.aifuli.module.supplychain.interfaceapi.admin;
 
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminCommandService.UpdateBuyerCommand;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminCommandService;
+import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminQueryService;
+import com.aifuli.framework.jackson.config.AifuliJacksonAutoConfiguration;
 import com.aifuli.framework.common.enums.UserTypeEnum;
 import com.aifuli.framework.security.core.LoginUser;
 import com.aifuli.framework.security.core.util.SecurityFrameworkUtils;
@@ -11,6 +13,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
 import org.mockito.ArgumentCaptor;
 import com.aifuli.module.supplychain.interfaceapi.admin.BuyerAdminController.BuyerPageResponse;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminQueryService.BuyerChildItem;
@@ -42,6 +45,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -226,6 +231,34 @@ class BuyerAdminRestContractTest {
         assertThat(propertyNames).contains(
                 "legalPersonMobile", "bankAccount", "contacts", "primaryContactMobile");
         assertThat(propertyNames).doesNotContain("legalPersonMobileMasked", "bankAccountMasked");
+    }
+
+    /**
+     * 详情新增名称不替换编码，真实 HTTP 序列化仍返回毫秒时间戳。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @Test
+    void detailHttpReturnsParentNameAndPreservesCodeAndEpochMillis() throws Exception {
+        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules()
+                .registerModule(new AifuliJacksonAutoConfiguration().timestampSupportModuleBean());
+        BuyerDetail detail = mapper.convertValue(Map.of(
+                "buyerCode", "BYR_CHILD", "parentBuyerCode", "BYR_PARENT",
+                "parentBuyerName", "直属上级名称", "cooperationStartedAt", 1792488521812L), BuyerDetail.class);
+        var queries = mock(BuyerAdminQueryService.class);
+        when(queries.get("BYR_CHILD")).thenReturn(detail);
+        var controller = new BuyerAdminController(null, queries, null, null, null, null, null);
+        var mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper)).build();
+
+        mvc.perform(get("/supply-chain/buyers/BYR_CHILD"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.parentBuyerName").value("直属上级名称"))
+                .andExpect(jsonPath("$.data.parentBuyerCode").value("BYR_PARENT"))
+                .andExpect(jsonPath("$.data.cooperationStartedAt").value(1792488521812L));
+        Schema<?> schema = ModelConverters.getInstance().readAll(BuyerDetail.class).get("BuyerDetail");
+        Schema<?> parentName = schema.getProperties().get("parentBuyerName");
+        assertThat(parentName.getType()).isEqualTo("string");
+        assertThat(parentName.getReadOnly()).isTrue();
     }
 
     @Test

@@ -29,6 +29,8 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -264,6 +266,38 @@ class BuyerAdminQueryServiceTest {
         assertThat(recent.getList().getFirst().children().getFirst().children())
                 .extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A", "BYR_L3_B");
+    }
+
+    /**
+     * 直属名称与编码独立回显；三级不得误取一级，缺失上级不能伪造名称。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @ParameterizedTest
+    @CsvSource(value = {
+            "1,false,NULL,NULL",
+            "2,true,BYR_ROOT,直属一级",
+            "3,true,BYR_MIDDLE,直属二级",
+            "2,false,NULL,NULL"
+    }, nullValues = "NULL")
+    void detailReturnsDirectParentNameWithoutReplacingCode(
+            short level, boolean parentExists, String expectedCode, String expectedName) {
+        BuyerDO buyer = BuyerDO.builder().id(21L).buyerCode("BYR_CHILD").buyerName("当前分销商")
+                .distributionLevel(level).parentBuyerId(level == 1 ? null : 11L)
+                .status(BuyerStatus.ACTIVE.getCode()).build();
+        when(buyerMapper.selectByBuyerCode("BYR_CHILD")).thenReturn(buyer);
+        if (parentExists) {
+            when(buyerMapper.selectById(11L)).thenReturn(BuyerDO.builder()
+                    .id(11L).buyerCode(expectedCode).buyerName(expectedName)
+                    .parentBuyerId(level == 3 ? 1L : null).build());
+            when(buyerMapper.selectById(1L)).thenReturn(BuyerDO.builder()
+                    .id(1L).buyerCode("BYR_ANCESTOR").buyerName("非直属祖先").build());
+        }
+
+        JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_CHILD"));
+        assertThat(detail.has("parentBuyerName")).isTrue();
+        assertThat(detail.path("parentBuyerName").asText(null)).isEqualTo(expectedName);
+        assertThat(detail.path("parentBuyerCode").asText(null)).isEqualTo(expectedCode);
+        assertThat(detail.path("buyerName").asText()).isEqualTo("当前分销商");
     }
 
     @Test

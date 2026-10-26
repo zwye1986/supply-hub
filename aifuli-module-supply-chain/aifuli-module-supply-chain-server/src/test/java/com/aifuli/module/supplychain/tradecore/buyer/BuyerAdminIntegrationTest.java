@@ -502,6 +502,43 @@ class BuyerAdminIntegrationTest {
     }
 
     /**
+     * 真实组织树按直属关系读取当前名称；改名后立即回显，不缓存旧名称，也不把祖先当上级。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @Test
+    void detailReturnsCurrentDirectParentNameFromRealHierarchy() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            BuyerAdminCommandService command = context.getBean(BuyerAdminCommandService.class);
+            BuyerAdminQueryService query = context.getBean(BuyerAdminQueryService.class);
+            BuyerMapper buyers = context.getBean(BuyerMapper.class);
+            String root = command.create(createCommand(
+                    "名称一级", "名称一级公司", "91110000000000211X", 1, null, 0L));
+            String middle = command.create(createCommand(
+                    "名称二级", "名称二级公司", "91110000000000212X", 2, root, 0L));
+            String child = command.create(createCommand(
+                    "名称三级", "名称三级公司", "91110000000000213X", 3, middle, 0L));
+
+            assertThat(query.get(root)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(null, null);
+            assertThat(query.get(middle)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(root, "名称一级");
+            assertThat(query.get(child)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(middle, "名称二级");
+            command.update(updateCommand(middle, "二级改名后", "名称二级公司",
+                    "91110000000000212X", 2, root, null));
+            assertThat(query.get(child)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(middle, "二级改名后");
+
+            // 仅在独占测试库构造缺失上级，验证无物理外键的历史数据不会阻止详情读取。
+            BuyerDO childRow = buyers.selectByBuyerCode(child);
+            childRow.setParentBuyerId(Long.MAX_VALUE);
+            buyers.updateById(childRow);
+            assertThat(query.get(child)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(null, null);
+        }
+    }
+
+    /**
      * 详情数量只属于当前分销商：归档项目、移除商品、下级及其它分销商数据均不混入；
      * 独立结算方不改变项目的关联归属。使用真实 MySQL COUNT 与完整迁移验证过滤条件。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。

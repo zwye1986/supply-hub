@@ -437,6 +437,13 @@ SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购�
 - Swagger / Knife4j 的详情响应 schema 必须展开 `BuyerDetail.projectCount` / `skuCount`，标记只读并说明当前分销商范围、状态排除规则及无记录返回 `0`；详情操作说明同步注明与列表子树汇总的区别。本次只修改后端与接口文档，不修改前端，不新增 DDL。
 - 自动化门禁覆盖详情空关联、项目归档排除、商品移除排除、上下级及其它分销商隔离、关联方与结算方区分，以及 JSON 字段与生成 OpenAPI 类型/只读说明；真实数据库场景使用独占 MySQL、完整 Liquibase 和 Mapper，人工验收维护 `docs/集成测试.md`。
 
+详情上级名称与时间展示（2026-10-25，禅道 169）：
+
+- `GET /supply-chain/buyers/{buyerCode}` 新增只读 `parentBuyerName`，表示直属上级的采购商标准名称。复用已有 `parent_buyer_id → sc_buyer.id` 查询同时读取名称和编码，不新增查询、不遍历祖先；三级必须返回直属二级名称，不能返回一级名称。无上级或上级记录不存在时名称为 `null`，原 `parentBuyerCode` 的返回与编辑提交语义不变。名称不加入创建/编辑请求，不新增 DDL。
+- 前端仓库 `/Users/mac/codespace/supplychainhubweb` 的分销商详情顶部摘要与基础信息都展示 `parentBuyerName`，为空显示 `-`，不得用编码冒充名称；不另发下拉或上级详情请求。
+- `cooperationStartedAt` 保留现有毫秒时间戳响应、历史空值回落创建时间的规则和表单日期字符串提交契约，不改全局 Jackson 或日期工具。前端详情两处统一使用现有 `formatNullableDate` 显示 `YYYY-MM-DD HH:mm:ss`，兼容数值时间戳、数字字符串、日期字符串，空值或无效值显示 `-`。沿用现有工具的浏览器本地时区口径，联调在 Asia/Shanghai 验证，不能再手动加八小时；不将本次修复扩大为全站跨时区改造。前端详情响应类型同步允许 `number | string | null`。
+- 门禁覆盖直属上级名称/编码、无上级和缺失上级、真实 MySQL/Liquibase/Mapper 的组织树读取、HTTP JSON 与 OpenAPI 只读字段，以及前端两处名称/时间一致、空值与切换后无旧数据残留；实际浏览器渲染和发布后联调分别记录，不以组件测试代替实机验收。
+
 详情响应中的 `productTypes[]` 为对象数组，字段固定为 `{ id, name }`：按已保存的 `scope_kind=PRODUCT_TYPE` 范围编码关联 `sc_product_type.type_code`，`id` 取商品类型业务编码，`name` 取商品类型名称，不暴露商品类型表内部自增主键。创建/编辑请求的 `productTypes[]` 仍提交商品类型业务编码；列表响应继续返回编码数组，避免改变列表筛选与既有投影契约。
 
 分页列表行除基础档案字段外，还返回以下只读字段。数量和集合按**本次响应里可见的子树**汇总，不把被筛选掉的同级算进去：

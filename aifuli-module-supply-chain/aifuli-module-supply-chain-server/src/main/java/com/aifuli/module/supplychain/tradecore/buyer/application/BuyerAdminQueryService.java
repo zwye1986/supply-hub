@@ -206,7 +206,8 @@ public class BuyerAdminQueryService {
     /**
      * 查询当前分销商档案及本级数量，不遍历下级。项目按关联归属而非结算方计数，排除归档；
      * 分销商品仅计有效关联，不受平台 SKU 的发布或供给状态影响。两项分别由数据库 COUNT 返回，
-     * 无关联时为 0，避免为详情加载全部项目或商品。
+     * 无关联时为 0，避免为详情加载全部项目或商品。直属上级名称与编码复用同一次上级查询，
+     * 名称仅用于展示，不替代编辑提交的编码；无上级或上级缺失时均不伪造名称。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
     public BuyerDetail get(String buyerCode) {
@@ -236,9 +237,11 @@ public class BuyerAdminQueryService {
         BuyerAccountDO account = accountMapper.selectByBuyerId(buyer.getId());
         BuyerContactDO primary = contacts.isEmpty() ? null : contacts.getFirst();
         String parentBuyerCode = null;
+        String parentBuyerName = null;
         if (buyer.getParentBuyerId() != null) {
             BuyerDO parent = buyerMapper.selectById(buyer.getParentBuyerId());
             parentBuyerCode = parent == null ? null : parent.getBuyerCode();
+            parentBuyerName = parent == null ? null : parent.getBuyerName();
         }
         long projectCount = projectMapper.selectCount(new LambdaQueryWrapper<BuyerProjectDO>()
                 .eq(BuyerProjectDO::getBuyerId, buyer.getId())
@@ -252,6 +255,7 @@ public class BuyerAdminQueryService {
                 buyer.getBuyerName(),
                 BuyerStatus.fromCode(buyer.getStatus()).name(),
                 parentBuyerCode,
+                parentBuyerName,
                 buyer.getDistributionLevel() == null ? null : buyer.getDistributionLevel().intValue(),
                 buyer.getDistributorType(),
                 buyer.getSupplyPreference(),
@@ -806,6 +810,8 @@ public class BuyerAdminQueryService {
             @Schema(description = "采购商标准名称") String buyerName,
             @Schema(description = "管理状态：ACTIVE / SUSPENDED / BLACKLIST") String status,
             @Schema(description = "上级分销商编码，一级为空") String parentBuyerCode,
+            @Schema(description = "直属上级采购商标准名称，无上级或上级记录不存在时为空，仅展示",
+                    accessMode = Schema.AccessMode.READ_ONLY) String parentBuyerName,
             @Schema(description = "组织等级：1一级 2二级 3三级") Integer distributionLevel,
             @Schema(description = "分销商类型：ENTERPRISE企业 PERSONAL个人 PLATFORM平台") String distributorType,
             @Schema(description = "供货择优倾向，不改变路由引擎") String supplyPreference,
