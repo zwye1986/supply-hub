@@ -358,7 +358,9 @@ GET /admin-api/supply-chain/suppliers?pageNo=1&pageSize=20&supplierCode=008&sell
 - `GET /supply-chain/suppliers/{supplierCode}/supply-scopes`
 - `PUT /supply-chain/suppliers/{supplierCode}/supply-scopes` 全量替换
 
-行：`sellableCategory`、`productType`、`productClassification`、`categoryId`、`supplyModes[]`、`maxQuantity`、`minQuantity`。三码与模式、数量缺一拦截；`maxQuantity`、`minQuantity` 分别只校验正整数，不建立大小关系。`minQuantity` 是允许最低起订量预留字段，仅存储、回显，不参与当前业务判断。改配置不改已发布 Offer；收窄只阻止新关联。命中规则见字典专文。
+行：`id`、`sellableCategory`、`productType`、`productClassification`、`categoryId`、`supplyModes[]`、`maxQuantity`、`minQuantity`。已有行编辑须透传查询返回的 `id`，新行可省略；后端校验行身份属于当前供应商且请求内不重复，带 `id` 重建保留原主键。旧客户端无 `id` 仅兼容完整三元组不变的旧行；无法识别编辑来源时拒绝保存，返回 `SUPPLIER_SCOPE_CONFLICT`。三码与模式、数量缺一拦截；`maxQuantity`、`minQuantity` 分别只校验正整数，不建立大小关系。`minQuantity` 是允许最低起订量预留字段，仅存储、回显，不参与当前业务判断。
+
+已有行的商品类型或商品分类任一编码与保存前不同，保存前由前端二次确认，后端将原配置对应的全部未退役 Offer 置为 `RETIRED`；即使新分类或其它配置仍覆盖商品，也不保留或转移原关联。之后切回原配置不会自动恢复，需重新选品；历史报价、履约版本与订单冻结数据保留。退役、配置替换与同步定价重算在同一供应链事务中完成，失败全部回滚。仅可售品类、供货模式、数量改变，或同一次编辑中切换后未保存又切回原类型与分类，不触发退役；纯删除配置的历史行为不在本次修订范围。原关联判定、悬空引用兼容及并发规则以[供货配置类型或分类变更移除合作商品](2026-10-20-supply-scope-change-retirement-design.md)为准，替代原“改配置不改已发布 Offer”的约定。供货范围命中以[供应商供货范围按类型与分类匹配设计](2026-10-20-supplier-supply-scope-matching-design.md)为准。
 
 `categoryId` 是查询接口的回显增强字段（2026-09-21 新增，只读）：`productClassification` 为未归档类目编码（`sc_product_category.category_code`）时回填其内部主键，供前端类目树级联组件回显；为封闭枚举名（`ELECTRONICS`/`VIRTUAL_CARD`/`MOVIE_TICKET`）、类目编码已删除或类目已归档时为 `null`（归档即视为不可回显，前端兜底展示编码原样）。批量解析一次查库，不引入 N+1。`PUT` 保存接口不接收该字段，写入口径仍按 `productClassification` 编码提交。
 
@@ -653,7 +655,7 @@ O2O / INSTORE 仍 `buyerSettlementAmount = channelPayAmount`，不读三级价�
 `*IntegrationTest`：
 
 - 供应商创建期初、编辑再带余额被拒。
-- 供货配置收窄不改已发布 Offer，阻止新关联。
+- 供货配置类型或分类变更保存时，原配置对应的全部未退役 Offer 置为 `RETIRED`，改回不恢复；即使新分类或其它配置仍覆盖也移除，重新选品产生新 Offer。原样保存及仅模式、数量、可售品类变化不误退役；配置或定价失败整笔回滚，保留历史履约版本与订单冻结数据。
 - 合作商品 `POST .../offers` 后状态为 `PUBLISHED`。
 - 分销商品改价写 L2 覆盖；项目 listing 冻结后改 L2 不影响在途单。
 - 项目 batch SKU 无 BuyerProduct 时失败。
