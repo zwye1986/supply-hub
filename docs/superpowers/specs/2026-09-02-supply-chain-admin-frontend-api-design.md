@@ -431,6 +431,13 @@ SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购�
 
 `GET /supply-chain/buyers/{buyerCode}`、`POST /supply-chain/buyers`、`PUT /supply-chain/buyers/{buyerCode}` 档案字段对齐前端分销商表单：名称、联系人、分销品类/类型（`sellableCategories[]` / `productTypes[]` 枚举名，不是类目 id）、合作模式、类型、择优倾向、结算方式/周期、对接方式、合作开始日、说明、公司/信用代码/法人/地址/银行/证件、余额 `openingBalanceCents`（创建为期初；编辑为目标总余额，允许 0，省略或 null 不动账）。详情中的 `legalPersonMobile`、`bankAccount`、`contacts[].mobile`、`primaryContactMobile` 及证件 fileKey 均按原值回显，不提供 `legalPersonMobileMasked` / `bankAccountMasked` 字段。字典见专文 §3。
 
+详情身份证图片回显补齐（2026-10-27，仅后端）：
+
+- `BuyerDetail` 显式返回 `idFrontFileKey`（法人身份证正面fileKey）、`idBackFileKey`（法人身份证反面fileKey），均为可空字符串，不转换为临时 URL。
+- 分别从 `sc_buyer.id_front_cipher`、`id_back_cipher` 解密，使用 `document_key_version` 和保存时的 AAD `buyer:{buyerId}:idFront` / `buyer:{buyerId}:idBack`，不得误用银行密钥版本或交换正反面。
+- 未保存的一面返回 `null`；沿用现有解密方法的空密文、空版本处理及解密失败传播规则，不新增异常吞掉或敏感日志。查询权限与库内加密不变。
+- 不新增 DDL，不修改保存链路、前端或其它接口。自动化覆盖双面、仅正面、仅反面、均未保存、银行与证件版本不同，以及详情 HTTP JSON 和 Swagger 字符串字段。
+
 详情响应增加只读数量字段（2026-10-23，用户确认仅统计当前分销商）：
 
 - `projectCount`：当前分销商未归档关联项目数，按 `sc_buyer_project.buyer_id` 归属统计，排除 `ARCHIVED`，包含草稿、启用、暂停和已结束项目；不按独立结算方统计，不包含下级分销商项目。

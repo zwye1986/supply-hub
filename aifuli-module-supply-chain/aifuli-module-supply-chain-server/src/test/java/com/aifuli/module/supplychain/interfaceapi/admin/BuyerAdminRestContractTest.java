@@ -243,7 +243,8 @@ class BuyerAdminRestContractTest {
                 .registerModule(new AifuliJacksonAutoConfiguration().timestampSupportModuleBean());
         BuyerDetail detail = mapper.convertValue(Map.of(
                 "buyerCode", "BYR_CHILD", "parentBuyerCode", "BYR_PARENT",
-                "parentBuyerName", "直属上级名称", "cooperationStartedAt", 1792488521812L), BuyerDetail.class);
+                "parentBuyerName", "直属上级名称", "cooperationStartedAt", 1792488521812L,
+                "idFrontFileKey", "identity/front-a.png", "idBackFileKey", "identity/back-b.jpg"), BuyerDetail.class);
         var queries = mock(BuyerAdminQueryService.class);
         when(queries.get("BYR_CHILD")).thenReturn(detail);
         var controller = new BuyerAdminController(null, queries, null, null, null, null, null);
@@ -254,11 +255,15 @@ class BuyerAdminRestContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.parentBuyerName").value("直属上级名称"))
                 .andExpect(jsonPath("$.data.parentBuyerCode").value("BYR_PARENT"))
+                .andExpect(jsonPath("$.data.idFrontFileKey").value("identity/front-a.png"))
+                .andExpect(jsonPath("$.data.idBackFileKey").value("identity/back-b.jpg"))
                 .andExpect(jsonPath("$.data.cooperationStartedAt").value(1792488521812L));
         Schema<?> schema = ModelConverters.getInstance().readAll(BuyerDetail.class).get("BuyerDetail");
         Schema<?> parentName = schema.getProperties().get("parentBuyerName");
         assertThat(parentName.getType()).isEqualTo("string");
         assertThat(parentName.getReadOnly()).isTrue();
+        assertThat(schema.getProperties().get("idFrontFileKey").getType()).isEqualTo("string");
+        assertThat(schema.getProperties().get("idBackFileKey").getType()).isEqualTo("string");
     }
 
     @Test

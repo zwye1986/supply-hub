@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.buyer.application;
 
+import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
 import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
 import com.aifuli.module.supplychain.tradecore.account.dal.mysql.BuyerAccountMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerCategoryScopeDO;
@@ -34,6 +35,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.Base64;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -349,6 +351,42 @@ class BuyerAdminQueryServiceTest {
         JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_EMPTY"));
         assertThat(detail.path("projectCount").asLong(-1L)).isZero();
         assertThat(detail.path("skuCount").asLong(-1L)).isZero();
+    }
+
+    /**
+     * 真实 AES-GCM 验证正反面独立回显、证件版本及 AAD；空的一面必须保留空值字段。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @ParameterizedTest
+    @CsvSource(value = {
+            "identity/front-a.png,identity/back-b.jpg",
+            "identity/front-only.png,NULL",
+            "NULL,identity/back-only.jpg",
+            "NULL,NULL"
+    }, nullValues = "NULL")
+    void detailReturnsIdentityFileKeysUsingDocumentKeyVersion(String front, String back) {
+        String key = Base64.getEncoder().encodeToString(new byte[32]);
+        var crypto = new AesGcmEnvelopeCrypto("document-v2", key, key);
+        BuyerDO buyer = BuyerDO.builder().id(27L).buyerCode("BYR_IDENTITY")
+                .status(BuyerStatus.ACTIVE.getCode())
+                .bankAccountKeyVersion("bank-v1").documentKeyVersion("document-v2").build();
+        if (front != null) {
+            buyer.setIdFrontCipher(crypto.encrypt(front.getBytes(StandardCharsets.UTF_8),
+                    "buyer:27:idFront".getBytes(StandardCharsets.UTF_8)).ciphertext());
+        }
+        if (back != null) {
+            buyer.setIdBackCipher(crypto.encrypt(back.getBytes(StandardCharsets.UTF_8),
+                    "buyer:27:idBack".getBytes(StandardCharsets.UTF_8)).ciphertext());
+        }
+        when(buyerMapper.selectByBuyerCode("BYR_IDENTITY")).thenReturn(buyer);
+        when(envelopeCrypto.decrypt(any(), any(), any())).thenAnswer(invocation -> crypto.decrypt(
+                invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)));
+
+        JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_IDENTITY"));
+        assertThat(detail.has("idFrontFileKey")).isTrue();
+        assertThat(detail.has("idBackFileKey")).isTrue();
+        assertThat(detail.path("idFrontFileKey").asText(null)).isEqualTo(front);
+        assertThat(detail.path("idBackFileKey").asText(null)).isEqualTo(back);
     }
 
     @Test

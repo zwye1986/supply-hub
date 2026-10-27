@@ -274,6 +274,8 @@ public class BuyerAdminQueryService {
                         firstVersion(buyer)),
                 licenseFileKeys,
                 qualificationFileKeys,
+                decrypt(buyer.getIdFrontCipher(), buyer.getId(), "idFront", buyer.getDocumentKeyVersion()),
+                decrypt(buyer.getIdBackCipher(), buyer.getId(), "idBack", buyer.getDocumentKeyVersion()),
                 integrationModes,
                 cooperationModes,
                 sellableCategories,
@@ -801,6 +803,7 @@ public class BuyerAdminQueryService {
     /**
      * 分销商详情。档案敏感字段在管理端查询权限内按原值回显，下级不嵌套；
      * {@code accountBalanceCents}、本级未归档项目数和有效分销商品 SKU 数只读，数量均不含下级。
+     * 身份证正反面使用证件密钥版本及各自 AAD 解密为 fileKey，未保存的一面返回 null。
      * 库内信封加密与日志脱敏规则不变。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
@@ -828,6 +831,8 @@ public class BuyerAdminQueryService {
             @Schema(description = "开户账号") String bankAccount,
             @Schema(description = "执照文件fileKey") List<String> licenseFileKeys,
             @Schema(description = "资质文件fileKey") List<String> qualificationFileKeys,
+            @Schema(description = "法人身份证正面fileKey") String idFrontFileKey,
+            @Schema(description = "法人身份证反面fileKey") String idBackFileKey,
             @Schema(description = "对接方式：API、H5、MANUAL") List<String> integrationModes,
             @Schema(description = "合作模式") List<String> cooperationModes,
             @Schema(description = "可售品类") List<String> sellableCategories,
