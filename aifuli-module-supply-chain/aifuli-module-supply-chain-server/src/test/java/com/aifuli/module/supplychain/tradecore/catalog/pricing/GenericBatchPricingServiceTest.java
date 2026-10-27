@@ -327,9 +327,38 @@ class GenericBatchPricingServiceTest {
     }
 
     @ParameterizedTest
-    @EnumSource(value = CatalogEntityStatus.class, names = "ACTIVE", mode = EnumSource.Mode.EXCLUDE)
-    void rejectsNonActiveSpuWithoutPublishing(CatalogEntityStatus status) {
+    @EnumSource(value = CatalogEntityStatus.class, names = "ARCHIVED")
+    void rejectsArchivedSpuWithoutPublishing(CatalogEntityStatus status) {
         assertManualPricingRejected(CatalogEntityStatus.ACTIVE, status);
+    }
+
+    @Test
+    void inactiveParentDoesNotPreventPricingOfActiveSku() {
+        stubTwoSkusForPricing();
+        when(spuMapper.selectById(10L)).thenReturn(PlatformSpuDO.builder().id(10L)
+                .status(CatalogEntityStatus.INACTIVE.getCode()).build());
+        when(taxDictionary.requireEnabled(false, PricingTaxRateCodes.NON_TAXABLE)).thenReturn(config().taxMetadata());
+        assertThat(service.previewPlatform(List.of("SKU_1"), config())).hasSize(1);
+    }
+
+    @Test
+    void saveReturnsActualNegativeMarginResultWithoutRejectingRisk() {
+        stubTwoSkusForPricing();
+        when(taxDictionary.requireEnabled(false, PricingTaxRateCodes.NON_TAXABLE)).thenReturn(config().taxMetadata());
+        var eligibility = mock(com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "eligibilityService", eligibility);
+        when(eligibility.resolveMinimumSupplyPrices(any(), any())).thenReturn(java.util.Map.of(1L, 12_000L));
+        when(platformVersionMapper.insert(any(PlatformSkuPricingVersionDO.class))).thenAnswer(inv -> {
+            inv.<PlatformSkuPricingVersionDO>getArgument(0).setId(91L);
+            return 1;
+        });
+        var riskConfig = new PricingConfig(config().distributionRule(), config().salesRule(), config().serviceFeeRule(),
+                new HideRule(new BigDecimal("5"), null), config().taxMetadata());
+        var saved = service.savePlatform(List.of("SKU_1"), riskConfig, 1L).getFirst();
+        assertThat(saved.supplyPriceCents()).isEqualTo(12_000L);
+        assertThat(saved.distributionPriceCents()).isEqualTo(10_000L);
+        assertThat(saved.distributionMarginPercent()).isNegative();
+        assertThat(saved.status()).isEqualTo(PricingStatus.MARGIN_HIDDEN);
     }
 
     private void assertManualPricingRejected(CatalogEntityStatus skuStatus, CatalogEntityStatus spuStatus) {

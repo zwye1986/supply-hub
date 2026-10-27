@@ -14,19 +14,33 @@ import java.util.Map;
  */
 public record RoutingInput(Long buyerId, Long projectId, Long platformSkuId, String fulfillmentType,
                            long quantity, LocalDateTime businessTime,
-                           Map<String, CandidateFacts> factsBySupplierCode, String deliveryAdcode) {
+                           Map<String, CandidateFacts> factsBySupplierCode, String deliveryAdcode,
+                           Long distributionUnitPriceCents) {
 
-    /** 兼容现有无收货地区的标准虚拟商品受理输入。 */
+    /**
+     * 兼容未携带价格的目录请求；null 只能由只读 Reader 解析本范围当前定价，直接路由时失败关闭。
+     * 实际订单必须显式携带首次冻结分销单价，不能通过兼容构造跳过防亏损。
+     * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     */
     public RoutingInput(Long buyerId, Long projectId, Long platformSkuId, String fulfillmentType,
                         long quantity, LocalDateTime businessTime,
                         Map<String, CandidateFacts> factsBySupplierCode) {
         this(buyerId, projectId, platformSkuId, fulfillmentType, quantity,
-                businessTime, factsBySupplierCode, null);
+                businessTime, factsBySupplierCode, null, null);
+    }
+
+    /** 兼容已有地区输入；缺价格不表示允许亏损，语义与无地区兼容构造相同。 */
+    public RoutingInput(Long buyerId, Long projectId, Long platformSkuId, String fulfillmentType,
+                        long quantity, LocalDateTime businessTime,
+                        Map<String, CandidateFacts> factsBySupplierCode, String deliveryAdcode) {
+        this(buyerId, projectId, platformSkuId, fulfillmentType, quantity,
+                businessTime, factsBySupplierCode, deliveryAdcode, null);
     }
 
     public RoutingInput {
         if (buyerId == null || platformSkuId == null || fulfillmentType == null
-                || fulfillmentType.isBlank() || quantity <= 0 || businessTime == null) {
+                || fulfillmentType.isBlank() || quantity <= 0 || businessTime == null
+                || (distributionUnitPriceCents != null && distributionUnitPriceCents < 0)) {
             throw new IllegalArgumentException("Routing input is incomplete");
         }
         factsBySupplierCode = factsBySupplierCode == null

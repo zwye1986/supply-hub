@@ -34,6 +34,7 @@ import com.aifuli.module.supplychain.tradecore.catalog.domain.ListingAvailabilit
 import com.aifuli.module.supplychain.tradecore.catalog.domain.PurchaseLimitPeriod;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceCalculator;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.SkuUnshelveReason;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.UnshelveMode;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingDependencyChangedEvent;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PlatformSkuPricingInitializationEvent;
@@ -93,6 +94,9 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 public class ProductCatalogCommandService {
     @jakarta.annotation.Resource
     private com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver suggestedPriceResolver;
+
+    @jakarta.annotation.Resource
+    private com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService supplyEligibilityService;
 
     private final SupplyChainDatabaseClock databaseClock;
     private final ApplicationEventPublisher eventPublisher;
@@ -277,7 +281,7 @@ public class ProductCatalogCommandService {
         }
         SaveSkuLine line = new SaveSkuLine(skuCode, command.skuName(), fulfillmentType,
                 command.faceValue(), null, null, null, null, CatalogEntityStatus.DRAFT.getCode());
-        insertSku(spu, skuCode, line, CatalogEntityStatus.DRAFT, command.operatorId(), now());
+        insertSku(spu, skuCode, line, command.operatorId(), now());
         return skuCode;
     }
 
@@ -430,7 +434,7 @@ public class ProductCatalogCommandService {
                 // 模板已完成提交，才把整组计入成功回执。
                 succeeded.add(plan.spuCode());
                 groups.add(new BatchStatusGroup(plan.spuCode(), memberCodes, true, null, null));
-                log.info("[商品同步上架组提交][父商品与全部规格已上架] spuCode={}, skuCodes={}, skuCount={}, operatorId={}",
+                log.info("[商品同步上架组提交][全部规格上架事务已提交] spuCode={}, skuCodes={}, skuCount={}, operatorId={}",
                         plan.spuCode(), memberCodes, memberCodes.size(), operatorId);
             } catch (ServiceException rejected) {
                 failed.add(new BatchStatusFailedItem(CatalogEntityType.SPU, plan.spuCode(), rejected.getCode(),
@@ -477,9 +481,6 @@ public class ProductCatalogCommandService {
         if (members.isEmpty()) {
             throw exception(PRODUCT_SKU_REQUIRED);
         }
-        // 与复合编辑保持类型锁先于SKU锁；跨父人工定价可能同时连接两个商品，不能形成Type→SKU / SKU→Type环。
-        checkTransition(spu.getStatus(), CatalogEntityStatus.ACTIVE, spu.getSpuCode(), spu.getSpuName());
-        productTypeValidationService.requireActiveForUpdate(spu.getProductType());
         Map<String, PlatformSkuDO> lockedMembers = PlatformSkuBatchLock.lockExistingRows(skuMapper, members);
         members = List.copyOf(lockedMembers.values());
         lockedScope = members.stream().filter(row -> row.getStatus() != CatalogEntityStatus.ARCHIVED.getCode())
@@ -487,27 +488,14 @@ public class ProductCatalogCommandService {
         if (!lockedScope.equals(plan.members())) throw exception(PRODUCT_CONCURRENT_UPDATE);
         for (PlatformSkuDO sku : members) {
             locator.locate(CatalogEntityType.SKU, sku.getSkuCode());
-            checkTransition(sku.getStatus(), CatalogEntityStatus.ACTIVE, sku.getSkuCode(), sku.getSkuName());
-            validateSchema(sku.getTargetSchemaCode(), sku.getTargetSchemaVersion(), sku.getResultSchemaCode(),
-                    sku.getResultSchemaVersion(), true);
+            validateSkuStatusChange(sku, CatalogEntityStatus.ACTIVE);
         }
         LocalDateTime timestamp = now();
-        locator.locate(CatalogEntityType.SPU, spu.getSpuCode());
-        // 仅在同步模式显式写NULL；默认NOT_NULL的updateById会漏掉下架方式清理。
-        // 局部更新同时保留版本条件/版本递增，避免把DO全局策略改为ALWAYS影响其它部分更新。
-        // 设计见 docs/superpowers/specs/2026-10-11-platform-product-batch-shelf-sync-design.md#41-复审修正显式-null-与相交多-sku-批次锁顺序。
-        requireUpdated(spuMapper.update(null, new LambdaUpdateWrapper<PlatformSpuDO>()
-                .eq(PlatformSpuDO::getId, spu.getId()).eq(PlatformSpuDO::getVersion, spu.getVersion())
-                .set(PlatformSpuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
-                .set(PlatformSpuDO::getUnshelveMode, null)
-                .set(PlatformSpuDO::getUpdatedBy, operatorId).set(PlatformSpuDO::getUpdatedAt, timestamp)
-                .set(PlatformSpuDO::getVersion, spu.getVersion() + 1)));
+        // 兼容SPU分组命令仍整组提交，但只写SKU，不能持久化第二个销售开关。
+        // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#44-批量与删除粒度。
         for (PlatformSkuDO sku : members) {
             locator.locate(CatalogEntityType.SKU, sku.getSkuCode());
-            sku.setStatus(CatalogEntityStatus.ACTIVE.getCode());
-            sku.setUpdatedBy(operatorId);
-            sku.setUpdatedAt(timestamp);
-            requireUpdated(skuMapper.updateById(sku));
+            writeSkuStatus(sku, CatalogEntityStatus.ACTIVE, operatorId, timestamp);
         }
         refreshPriceDependencies(members.stream().map(PlatformSkuDO::getId).toList());
     }
@@ -605,23 +593,28 @@ public class ProductCatalogCommandService {
 
     private void applySpuStatus(String code, CatalogEntityStatus target, String unshelveMode, Long operatorId) {
         com.aifuli.module.supplychain.tradecore.supply.application.SupplierLifecycleTransactions.requireReadCommitted();
-        log.info("变更平台 SPU 状态 spuCode={} targetStatus={} unshelveMode={} operatorId={}", code, target, unshelveMode, operatorId);
+        log.info("[productGroupStatus][接收商品组状态命令] spuCode={}, targetStatus={}, operatorId={}", code, target, operatorId);
         PlatformSpuDO entity = requireSpuForUpdate(code);
-        checkTransition(entity.getStatus(), target, entity.getSpuCode(), entity.getSpuName());
-        if (target == CatalogEntityStatus.ACTIVE) {
-            productTypeValidationService.requireActiveForUpdate(entity.getProductType());
-            entity.setUnshelveMode(null);
-        } else if (target == CatalogEntityStatus.INACTIVE) {
-            entity.setUnshelveMode(hasText(unshelveMode) ? unshelveMode.trim() : UnshelveMode.MANUAL_UNSHELVE.getCode());
-        } else if (target == CatalogEntityStatus.ARCHIVED) {
+        List<PlatformSkuDO> members = skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
+                .eq(PlatformSkuDO::getSpuId, entity.getId())
+                .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode()));
+        members = List.copyOf(PlatformSkuBatchLock.lockExistingRows(skuMapper, members).values());
+        if (target == CatalogEntityStatus.ARCHIVED) {
+            if (members.stream().anyMatch(sku -> sku.getStatus() != CatalogEntityStatus.DRAFT.getCode())) {
+                throw exception(PRODUCT_STATUS_INVALID);
+            }
             deletionValidator.validateSpu(entity.getId());
+            entity.setStatus(target.getCode());
+            entity.setUpdatedBy(operatorId);
+            entity.setUpdatedAt(now());
+            requireUpdated(spuMapper.updateById(entity));
+        } else {
+            if (members.isEmpty()) throw exception(PRODUCT_SKU_REQUIRED);
+            for (PlatformSkuDO sku : members) validateSkuStatusChange(sku, target);
+            LocalDateTime at = now();
+            for (PlatformSkuDO sku : members) writeSkuStatus(sku, target, operatorId, at);
         }
-        entity.setStatus(target.getCode());
-        entity.setUpdatedBy(operatorId);
-        entity.setUpdatedAt(now());
-        requireUpdated(spuMapper.updateById(entity));
-        refreshPriceDependencies(skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
-                .eq(PlatformSkuDO::getSpuId, entity.getId())).stream().map(PlatformSkuDO::getId).toList());
+        refreshPriceDependencies(members.stream().map(PlatformSkuDO::getId).toList());
     }
 
     /** SKU 状态迁移，事务边界约束同 {@link #applySpuStatus}。 */
@@ -639,18 +632,48 @@ public class ProductCatalogCommandService {
         if (snapshot != null && !java.util.Objects.equals(snapshot.getSpuId(), entity.getSpuId())) {
             throw exception(PRODUCT_CONCURRENT_UPDATE);
         }
-        checkTransition(entity.getStatus(), target, entity.getSkuCode(), entity.getSkuName());
-        if (target == CatalogEntityStatus.ACTIVE) {
-            validateSchema(entity.getTargetSchemaCode(), entity.getTargetSchemaVersion(), entity.getResultSchemaCode(),
-                    entity.getResultSchemaVersion(), true);
-        } else if (target == CatalogEntityStatus.ARCHIVED) {
+        validateSkuStatusChange(entity, target);
+        if (target == CatalogEntityStatus.ARCHIVED) {
             deletionValidator.validateSku(entity.getId());
         }
-        entity.setStatus(target.getCode());
-        entity.setUpdatedBy(operatorId);
-        entity.setUpdatedAt(now());
-        requireUpdated(skuMapper.updateById(entity));
+        writeSkuStatus(entity, target, operatorId, now());
         refreshPriceDependencies(List.of(entity.getId()));
+    }
+
+    /**
+     * 人工入口不得激活草稿；恢复上架只检查正常商业供给，技术配置和项目利润不是全局开关。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#42-手动上下架。
+     */
+    private void validateSkuStatusChange(PlatformSkuDO sku, CatalogEntityStatus target) {
+        if ((sku.getStatus() == CatalogEntityStatus.DRAFT.getCode() && target == CatalogEntityStatus.ACTIVE)
+                || (target == CatalogEntityStatus.ARCHIVED && sku.getStatus() != CatalogEntityStatus.DRAFT.getCode())) {
+            throw exception(PRODUCT_STATUS_TRANSITION_NOT_ALLOWED, sku.getSkuName(), sku.getSkuCode(),
+                    CatalogEntityStatus.fromCode(sku.getStatus()).getChineseName(), target.getChineseName());
+        }
+        checkTransition(sku.getStatus(), target, sku.getSkuCode(), sku.getSkuName());
+        if (target == CatalogEntityStatus.ACTIVE) {
+            PlatformSpuDO parent = spuMapper.selectById(sku.getSpuId());
+            if (parent == null || parent.getStatus() == CatalogEntityStatus.ARCHIVED.getCode()) {
+                throw exception(PLATFORM_SPU_NOT_FOUND);
+            }
+            if (!supplyEligibilityService.hasNormalSupply(sku.getId(), now())) {
+                throw exception(PRODUCT_STATUS_TRANSITION_NOT_ALLOWED, sku.getSkuName(), sku.getSkuCode(),
+                        CatalogEntityStatus.fromCode(sku.getStatus()).getChineseName(), "上架（请先添加正常合作供应商）");
+            }
+        }
+    }
+
+    /** 显式清理上架后的下架原因，避免 NOT_NULL 策略漏清；不改变其它资料更新的字段策略。 */
+    private void writeSkuStatus(PlatformSkuDO sku, CatalogEntityStatus target, Long operatorId, LocalDateTime at) {
+        sku.setStatus(target.getCode());
+        sku.setUnshelveMode(target == CatalogEntityStatus.INACTIVE ? UnshelveMode.MANUAL_UNSHELVE.getCode() : null);
+        sku.setUnshelveReason(target == CatalogEntityStatus.INACTIVE ? SkuUnshelveReason.MANUAL.name() : null);
+        sku.setUpdatedBy(operatorId);
+        sku.setUpdatedAt(at);
+        requireUpdated(skuMapper.update(sku, new LambdaUpdateWrapper<PlatformSkuDO>()
+                .eq(PlatformSkuDO::getId, sku.getId())
+                .set(PlatformSkuDO::getUnshelveMode, sku.getUnshelveMode())
+                .set(PlatformSkuDO::getUnshelveReason, sku.getUnshelveReason())));
     }
 
     /**
@@ -672,7 +695,6 @@ public class ProductCatalogCommandService {
             throw exception(PRODUCT_SKU_REQUIRED);
         }
         PlatformSpuDO spu = insertSpu(command);
-        CatalogEntityStatus spuStatus = CatalogEntityStatus.fromCode(spu.getStatus());
         Set<String> requestCodes = new HashSet<>();
         List<String> defaultPricingInitializationSkuCodes = new ArrayList<>();
         for (SaveSkuLine line : command.skus()) {
@@ -685,7 +707,7 @@ public class ProductCatalogCommandService {
                 throw exception(PRODUCT_SKU_FIELD_INVALID);
             }
             SaveSkuLine inheritedLine = line.withFulfillmentType(spu.getFulfillmentType());
-            insertSku(spu, skuCode, inheritedLine, spuStatus, command.operatorId(), spu.getCreatedAt());
+            insertSku(spu, skuCode, inheritedLine, command.operatorId(), spu.getCreatedAt());
             defaultPricingInitializationSkuCodes.add(skuCode);
         }
         eventPublisher.publishEvent(new PlatformSkuPricingInitializationEvent(
@@ -704,8 +726,8 @@ public class ProductCatalogCommandService {
         ScopedBusinessCodeService.Allocation allocation = scopedBusinessCodeService.allocateRoot(
                 ScopedBusinessCodeService.Kind.SPU, command.spuCode(), command.operatorId());
         String spuCode = allocation.code();
-        CatalogEntityStatus spuStatus = writableStatus(command.status(), CatalogEntityStatus.ACTIVE);
-        boolean activeRequired = spuStatus == CatalogEntityStatus.ACTIVE;
+        CatalogEntityStatus spuStatus = CatalogEntityStatus.DRAFT;
+        boolean activeRequired = false;
         BrandDO brand = resolveBrand(command.brandId(), command.brandCode(), activeRequired);
         ProductCategoryDO primary = requireCategoryById(command.primaryCategoryId(), activeRequired);
         List<Long> secondary = validateSecondaryCategories(command.secondaryCategoryIds(), activeRequired);
@@ -748,8 +770,8 @@ public class ProductCatalogCommandService {
             throw exception(PRODUCT_SKU_REQUIRED);
         }
         PlatformSpuDO spu = requireSpuForUpdate(spuCode);
-        boolean spuStatusChanged = command.status() != null && command.status() != spu.getStatus();
-        CatalogEntityStatus spuStatus = writableStatus(command.status(), CatalogEntityStatus.fromCode(spu.getStatus()));
+        // 兼容字段不再承载销售意图，资料保存保留父记录状态；SKU状态只能由专用命令改变。
+        CatalogEntityStatus spuStatus = CatalogEntityStatus.fromCode(spu.getStatus());
         BrandDO brand = resolveBrand(command.brandId(), command.brandCode(), spuStatus == CatalogEntityStatus.ACTIVE);
         ProductCategoryDO primary = requireCategoryById(command.primaryCategoryId(), spuStatus == CatalogEntityStatus.ACTIVE);
         String productType = productTypeValidationService.requireActiveForUpdate(command.productType()).getTypeCode();
@@ -770,18 +792,25 @@ public class ProductCatalogCommandService {
         spu.setUseInstruction(command.useInstruction());
         spu.setDescription(command.description());
         spu.setDeliveryType(DeliveryType.parseOrDefault(command.deliveryType()).code());
+        List<PlatformSkuDO> snapshots = skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
+                .eq(PlatformSkuDO::getSpuId, spu.getId())
+                .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode()));
+        Map<String, PlatformSkuDO> lockedSkus = PlatformSkuBatchLock.lockExistingRows(skuMapper, snapshots);
+        if (lockedSkus.size() != snapshots.size()) throw exception(PRODUCT_CONCURRENT_UPDATE);
+        List<PlatformSkuDO> existing = List.copyOf(lockedSkus.values());
         String targetFulfillmentType = hasText(command.fulfillmentType())
                 ? FulfillmentType.fromCode(command.fulfillmentType().trim()).code()
                 : (hasText(spu.getFulfillmentType())
                         ? spu.getFulfillmentType()
                         : inferFulfillmentTypeFromSkus(command.skus()));
         if (spu.getFulfillmentType() != null && !spu.getFulfillmentType().equals(targetFulfillmentType)) {
-            if (spu.getStatus() != CatalogEntityStatus.DRAFT.getCode()) {
+            if (existing.stream().anyMatch(sku -> sku.getStatus() != CatalogEntityStatus.DRAFT.getCode())) {
                 throw exception(PRODUCT_FULFILLMENT_TYPE_IMMUTABLE);
             }
             try {
                 deletionValidator.validateSpu(spu.getId());
-            } catch (Exception ex) {
+            } catch (ServiceException ex) {
+                if (!REFERENCE_ERROR_CODES.contains(ex.getCode())) throw ex;
                 throw exception(PRODUCT_FULFILLMENT_TYPE_IMMUTABLE);
             }
             spu.setFulfillmentType(targetFulfillmentType);
@@ -795,14 +824,6 @@ public class ProductCatalogCommandService {
         spu.setUpdatedAt(now());
         requireUpdated(spuMapper.updateById(spu));
 
-        List<PlatformSkuDO> snapshots = skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
-                .eq(PlatformSkuDO::getSpuId, spu.getId())
-                .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode()));
-        // 人工批量定价仅读取父商品，因此本入口也要在任何子更新前按主键升序预锁，不能等初始化监听器才排序。
-        // 设计见 docs/superpowers/specs/2026-10-11-platform-product-batch-shelf-sync-design.md#41-复审修正显式-null-与相交多-sku-批次锁顺序。
-        Map<String, PlatformSkuDO> lockedSkus = PlatformSkuBatchLock.lockExistingRows(skuMapper, snapshots);
-        if (lockedSkus.size() != snapshots.size()) throw exception(PRODUCT_CONCURRENT_UPDATE);
-        List<PlatformSkuDO> existing = List.copyOf(lockedSkus.values());
         Map<String, PlatformSkuDO> byCode = new HashMap<>();
         existing.forEach(sku -> byCode.put(sku.getSkuCode(), sku));
         Set<String> requested = new HashSet<>();
@@ -817,10 +838,11 @@ public class ProductCatalogCommandService {
                     : line.skuCode();
             if (!requested.add(code)) throw exception(PRODUCT_SKU_CODE_DUPLICATE);
             PlatformSkuDO sku = byCode.get(code);
-            // 存量规格保持独立状态；只有新增规格的缺省状态继承父商品。
-            // 设计见 docs/superpowers/specs/2026-10-11-platform-product-batch-shelf-sync-design.md#5-结果与页面交互。
-            CatalogEntityStatus skuStatus = writableStatus(line.status(), sku == null ? spuStatus
-                    : CatalogEntityStatus.fromCode(sku.getStatus()));
+            CatalogEntityStatus skuStatus = sku == null ? CatalogEntityStatus.DRAFT
+                    : CatalogEntityStatus.fromCode(sku.getStatus());
+            if (line.status() != null && line.status() != skuStatus.getCode()) {
+                throw exception(PRODUCT_STATUS_INVALID);
+            }
             if (hasText(line.fulfillmentType()) && !line.fulfillmentType().trim().equals(spu.getFulfillmentType())) {
                 throw exception(PRODUCT_SKU_FIELD_INVALID);
             }
@@ -845,7 +867,7 @@ public class ProductCatalogCommandService {
                 if (pricing == null || pricing.getCurrentVersionId() == null) {
                     defaultPricingInitializationSkuCodes.add(code);
                     defaultPricingInitializationSkuIds.add(sku.getId());
-                } else if (spuStatusChanged || !java.util.Objects.equals(previousSkuStatus, sku.getStatus())
+                } else if (!java.util.Objects.equals(previousSkuStatus, sku.getStatus())
                         || (sku.getSuggestedSalePriceRuleJson() != null && sku.getSuggestedSalePriceRuleJson().usesSupplyPrice())
                         || (previousSuggestedRule != null && previousSuggestedRule.usesSupplyPrice())
                         || !java.util.Objects.equals(previousMarketPrice, sku.getMarketPrice())
@@ -857,14 +879,10 @@ public class ProductCatalogCommandService {
         for (PlatformSkuDO sku : existing) {
             if (!requested.contains(sku.getSkuCode()) && sku.getStatus() != CatalogEntityStatus.INACTIVE.getCode()) {
                 if (!hasExternalReference(spuCode, sku)) {
-                    sku.setStatus(CatalogEntityStatus.INACTIVE.getCode());
-                    sku.setUpdatedBy(command.operatorId());
-                    sku.setUpdatedAt(now);
-                    requireUpdated(skuMapper.updateById(sku));
+                    writeSkuStatus(sku, CatalogEntityStatus.INACTIVE, command.operatorId(), now);
                     priceDependencyChangedSkuIds.add(sku.getId());
                 }
             }
-            if (spuStatusChanged) priceDependencyChangedSkuIds.add(sku.getId());
         }
         priceDependencyChangedSkuIds.removeAll(defaultPricingInitializationSkuIds);
         // 初始化与重算的合并目标先统一锁定，避免高ID初始化后低ID重算与供给批次形成锁环。
@@ -931,9 +949,12 @@ public class ProductCatalogCommandService {
     }
 
     private PlatformSkuDO insertSku(PlatformSpuDO spu, String skuCode, SaveSkuLine line,
-                                    CatalogEntityStatus defaultStatus, Long operatorId, LocalDateTime now) {
-        CatalogEntityStatus status = writableStatus(line.status(), defaultStatus);
-        SchemaDefinition schema = validateSkuLine(line, status == CatalogEntityStatus.ACTIVE);
+                                    Long operatorId, LocalDateTime now) {
+        if (line.status() != null && line.status() != CatalogEntityStatus.DRAFT.getCode()) {
+            throw exception(PRODUCT_STATUS_INVALID);
+        }
+        CatalogEntityStatus status = CatalogEntityStatus.DRAFT;
+        SchemaDefinition schema = validateSkuLine(line, false);
         return insertValidatedSku(spu, skuCode, line, status, schema, operatorId, now);
     }
 
@@ -1207,12 +1228,6 @@ public class ProductCatalogCommandService {
         List<Long> distinct = categoryIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
         for (Long categoryId : distinct) requireCategoryById(categoryId, activeRequired);
         return distinct;
-    }
-
-    private static CatalogEntityStatus writableStatus(Short code, CatalogEntityStatus defaultStatus) {
-        CatalogEntityStatus status = code == null ? defaultStatus : CatalogEntityStatus.fromCode(code);
-        if (status == CatalogEntityStatus.ARCHIVED) throw exception(PRODUCT_STATUS_INVALID);
-        return status;
     }
 
     private static void validateQuantity(Long minQuantity, Long maxQuantity) {

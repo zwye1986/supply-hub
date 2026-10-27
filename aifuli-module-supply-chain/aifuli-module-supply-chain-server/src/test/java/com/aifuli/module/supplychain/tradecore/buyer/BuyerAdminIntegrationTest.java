@@ -579,7 +579,8 @@ class BuyerAdminIntegrationTest {
      */
     private static void addsProductAndIgnoresLegacyTemplatePrice(
             ConfigurableApplicationContext context, String buyerCode) {
-        seedCatalog(context.getBean(ProductCatalogCommandService.class), context.getBean(CategoryCommandService.class));
+        seedCatalog(context.getBean(ProductCatalogCommandService.class), context.getBean(CategoryCommandService.class),
+                new JdbcTemplate(context.getBean("supplyChainDataSource", javax.sql.DataSource.class)));
         PlatformSkuMapper skuMapper = context.getBean(PlatformSkuMapper.class);
         PlatformSettlementPriceMapper l1Mapper = context.getBean(PlatformSettlementPriceMapper.class);
         PlatformSettlementPriceVersionMapper l1VersionMapper =
@@ -692,7 +693,7 @@ class BuyerAdminIntegrationTest {
                 .isEqualTo(legacyTemplateVersion.getId());
     }
 
-    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories, JdbcTemplate jdbc) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
@@ -711,11 +712,11 @@ class BuyerAdminIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
+        // 买家定价回归的存量SKU夹具；首次合作自动上架由供给生命周期测试覆盖。
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_001_100'");
     }
 
     private static CreateBuyerCommand levelOne(String name, Long opening) {

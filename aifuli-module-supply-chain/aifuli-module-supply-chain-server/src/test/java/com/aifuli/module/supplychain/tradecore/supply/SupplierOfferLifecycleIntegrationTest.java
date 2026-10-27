@@ -6,7 +6,10 @@ import com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventRepository
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.infrastructure.timer.*;
 import com.aifuli.module.supplychain.infrastructure.ledger.DefaultAppendScheduleIdentityLedgerService;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.SkuUnshelveReason;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.UnshelveMode;
 import com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter;
 import com.aifuli.module.supplychain.supplieradapter.metadata.*;
 import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
@@ -39,7 +42,7 @@ import static org.mockito.Mockito.*;
 
 /**
  * 专用MySQL验证真实生命周期、同步定价新视图、历史冻结与RC锁等待；不mock供给成本。
- * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#4-门禁与验证。
+ * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#10-验收与门禁。
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SupplierOfferLifecycleIntegrationTest {
@@ -79,6 +82,7 @@ class SupplierOfferLifecycleIntegrationTest {
                 "sc_buyer_sku_pricing_version", "sc_buyer_sku_pricing", "sc_buyer_product", "sc_buyer_project", "sc_buyer",
                 "sc_outbox_event", "sc_supplier_config_publish_record", "sc_supplier_external_sku_binding",
                 "sc_supplier_offer_version", "sc_supplier_offer", "sc_inventory_source", "sc_supplier_connector_capability",
+                "sc_status_mapping_definition", "sc_supplier_error_code_map", "sc_supplier_supply_scope_mode",
                 "sc_supplier_connector_version", "sc_supplier_connector", "sc_credential_slot", "sc_supplier_supply_scope",
                 "sc_supplier", "sc_platform_sku_pricing_version", "sc_platform_sku_pricing", "sc_platform_sku", "sc_platform_spu")) {
             jdbc.execute("DELETE FROM " + table);
@@ -110,7 +114,9 @@ class SupplierOfferLifecycleIntegrationTest {
     }
     SupplierOfferDO offer() { return offers.selectByNo(offerNo); }
     Long cost() { return eligibility.resolveMinimumSupplyPrices(List.of(1L),context.getBean(SupplyChainDatabaseClock.class).now()).get(1L); }
-    void connector(int versionNo) {
+    /** 真实发布后显式消费已提交的任务；技术缺口用例保留任务，恢复后再消费。 */
+    void connector(int versionNo) { connector(versionNo, true); }
+    void connector(int versionNo, boolean capabilityEnabled) {
         if (versionNo == 1) {
             context.getBean(CredentialSlotMapper.class).insert(CredentialSlotDO.builder().id(1L).slotNo("CRD_1").providerType("ENV")
                     .secretRef("env:TEST").maskedHint("test").activeSecretVersion("v1").status((short)10).version(0L).createdAt(now).updatedAt(now).build());
@@ -120,47 +126,507 @@ class SupplierOfferLifecycleIntegrationTest {
         context.getBean(SupplierConnectorVersionMapper.class).insert(SupplierConnectorVersionDO.builder().id((long)versionNo).connectorId(1L)
                 .versionNo(versionNo).baseUrl("https://fixture.invalid").merchantAccount("test").credentialSlotId(1L).protocolVersion("V1")
                 .callbackPath("/callback").connectTimeoutMs(1000).readTimeoutMs(1000).rateLimit(10).concurrencyLimit(2)
-                .adapterConfigSchemaVersion(1).adapterConfigJson("{}").validationStatus((short)10).configDigest(new byte[32])
-                .status((short)10).version(0L).createdAt(now).updatedAt(now).build());
+                .adapterConfigSchemaVersion(1).adapterConfigJson("{}").validationStatus((short)10)
+                .validationExpiresAt(now.plusDays(1)).configDigest(new byte[32])
+                .status(ConnectorVersionStatus.VALIDATED.getCode()).version(0L).createdAt(now).updatedAt(now).build());
         for(String code:List.of("ISSUE_ASSET","QUERY_ORDER","RECEIVE_CALLBACK")) {
             context.getBean(SupplierConnectorCapabilityMapper.class).insert(SupplierConnectorCapabilityDO.builder()
-                    .connectorVersionId((long)versionNo).capabilityCode(code).enabled((short)1).metadataVersion(1).createdAt(now).build());
+                    .connectorVersionId((long)versionNo).capabilityCode(code).enabled((short)(capabilityEnabled ? 1 : 0))
+                    .metadataVersion(1).createdAt(now).build());
         }
-        jdbc.update("UPDATE sc_supplier_connector SET current_version_id=?,status=10,version=version+1 WHERE id=1",versionNo);
+        context.getBean(StatusMappingDefinitionMapper.class).insert(StatusMappingDefinitionDO.builder()
+                .connectorVersionId((long)versionNo).mappingVersion(1).externalStatus("SUCCESS").externalSubStatus("")
+                .businessPhase("DELIVERY").factType("SUCCEEDED").terminalFlag((short)1).priority(1)
+                .status((short)0).createdAt(now).build());
+        long expected = context.getBean(SupplierConnectorMapper.class).selectById(1L).getVersion();
+        context.getBean(ConnectorPublicationService.class).publish(new ConnectorPublicationService.PublishConnectorCommand(
+                "CON_1", (long)versionNo, expected, 1L, "测试技术恢复", "trace", "corr", "cause"));
+        if (capabilityEnabled) consumeDueTasks();
     }
 
-    @Test void completeLifecycleRetainsHistoryAndUsesOnlyPublishedPrice() {
-        assertThat(offer().getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
-        assertThat(cost()).isNull();
-        assertThatThrownBy(() -> cooperative.changeOfferStatus("SUP_1",offerNo,OfferStatus.PUBLISHED,1L)).isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class);
+    /** 使用真实持久领取／处理器／完成与重试边界，不直接调用私有物化方法。 */
+    Map<Long, Throwable> consumeDueTasks() {
+        var claims = context.getBean(TimerClaimService.class);
+        var registry = context.getBean(PersistentTimerHandlerRegistry.class);
+        var clock = context.getBean(SupplyChainDatabaseClock.class);
+        Map<Long, Throwable> failures = new LinkedHashMap<>();
+        for (var task : claims.claimBatch("fixture-consumer", 100, java.time.Duration.ofSeconds(30))) {
+            assertThat(claims.startExecution(task, "fixture-consumer")).isTrue();
+            var started = clock.now();
+            try {
+                String result = registry.require(task.taskType()).handle(new TimerTaskContext(task.taskNo(), task.taskId(),
+                        task.attemptNo(), task.fencingToken(), "fixture-consumer"),
+                        context.getBean(ObjectMapper.class).readTree(task.payloadJson()));
+                assertThat(claims.complete(task, "fixture-consumer", started, result, null)).isTrue();
+            } catch (Exception failure) {
+                failures.put(task.taskId(), failure);
+                assertThat(claims.fail(task, "fixture-consumer", started, failure.getClass().getSimpleName(), null,
+                        java.time.Duration.ofSeconds(5), task.attemptNo() >= registry.maxAttempts(task.taskType()))).isTrue();
+            }
+        }
+        return failures;
+    }
+
+    void supplierStatus(SupplierStatus status) {
+        context.getBean(SupplierProfileCommandService.class).changeStatus("SUP_1", status, 1L);
+    }
+
+    void assertShelf(CatalogEntityStatus status, String mode, String reason) {
+        PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectById(1L);
+        assertThat(sku.getStatus()).isEqualTo(status.getCode());
+        assertThat(sku.getUnshelveMode()).isEqualTo(mode);
+        assertThat(sku.getUnshelveReason()).isEqualTo(reason);
+    }
+
+    /** 只构造迁移前真实有效记录，用于保留旧版本到期门禁，不将新商业事实伪装成执行期限。 */
+    void legacyPublishedFixture() {
+        discardNewModelPreparationHistory();
+        jdbc.update("UPDATE sc_supplier_offer SET commercial_revision=NULL WHERE offer_no=?", offerNo);
+        jdbc.update("UPDATE sc_supplier_offer_version SET commercial_revision=NULL WHERE id=?", offer().getCurrentVersionId());
+    }
+
+    /** 迁移前不存在新商业模型的任务身份；清掉夹具建数产生的虚假时间线，避免修订1假冲突。 */
+    void discardNewModelPreparationHistory() {
+        String key = "offer:" + offerNo + ":1";
+        jdbc.update("DELETE FROM sc_timer_execution WHERE task_id IN (SELECT id FROM sc_timer_task WHERE task_type=? AND idempotency_key=?)",
+                SupplierOfferMaterializationTimerHandler.TASK_TYPE, key);
+        jdbc.update("DELETE FROM sc_timer_schedule_identity WHERE task_type=? AND idempotency_key=?",
+                SupplierOfferMaterializationTimerHandler.TASK_TYPE, key);
+        jdbc.update("DELETE FROM sc_timer_task WHERE task_type=? AND idempotency_key=?",
+                SupplierOfferMaterializationTimerHandler.TASK_TYPE, key);
+    }
+
+    void secondSupplier() {
+        var supplier = context.getBean(SupplierMapper.class).selectById(1L);
+        supplier.setId(2L); supplier.setSupplierCode("SUP_2");
+        context.getBean(SupplierMapper.class).insert(supplier);
+        var scope = context.getBean(SupplierSupplyScopeMapper.class).selectById(1L);
+        scope.setId(2L); scope.setSupplierId(2L);
+        context.getBean(SupplierSupplyScopeMapper.class).insert(scope);
+    }
+
+    @Test void noTechnologySaveActivatesOnlySelectedDraftSkuAndNotItsSibling() {
+        cooperative.retire("SUP_1", offerNo, 1L);
+        jdbc.update("UPDATE sc_platform_sku SET status=?,unshelve_mode=NULL,unshelve_reason=NULL WHERE id=1", CatalogEntityStatus.DRAFT.getCode());
+        var sibling = context.getBean(PlatformSkuMapper.class).selectById(1L);
+        sibling.setId(2L); sibling.setSkuCode("SKU_2");
+        context.getBean(PlatformSkuMapper.class).insert(sibling);
+        offerNo = cooperative.createPublished("SUP_1", List.of(line(8000L)), 1L).getFirst();
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        assertThat(context.getBean(PlatformSkuMapper.class).selectById(2L).getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode());
+        assertThat(cost()).isEqualTo(8000L);
+        assertThat(eligibility.hasNormalSupply(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isTrue();
         assertThat(offer().getCurrentVersionId()).isNull();
+        cooperative.updateCommercial("SUP_1", offerNo, line(8100L), 1L);
+        assertThat(cost()).isEqualTo(8100L);
+        assertThat(offer().getCommercialRevision()).isEqualTo(2L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version", Long.class)).isZero();
+    }
+
+    /** 技术引用损坏只影响执行准备，不能变成商业保存／平台上架的隐含门禁。设计见权威设计§5.2。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void corruptedConnectorDoesNotBlockCommercialSaveOrSkuShelf(boolean newCooperation) {
         connector(1);
-        cooperative.changeOfferStatus("SUP_1",offerNo,OfferStatus.PUBLISHED,1L);
+        var frozen = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version");
+        jdbc.update("UPDATE sc_supplier_connector SET current_version_id=999999 WHERE id=1");
+        if (newCooperation) {
+            cooperative.retire("SUP_1", offerNo, 1L);
+            jdbc.update("UPDATE sc_platform_sku SET status=?,unshelve_mode=NULL,unshelve_reason=NULL WHERE id=1", CatalogEntityStatus.DRAFT.getCode());
+            offerNo = cooperative.createPublished("SUP_1", List.of(line(8100L)), 1L).getFirst();
+        } else {
+            cooperative.updateCommercial("SUP_1", offerNo, line(8100L), 1L);
+        }
+        assertThat(cost()).isEqualTo(8100L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        var products = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService.class);
+        products.changeSkuStatus("SKU_1", CatalogEntityStatus.INACTIVE, 1L);
+        supplierStatus(SupplierStatus.SUSPENDED);
+        supplierStatus(SupplierStatus.ACTIVE);
+        assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.MANUAL_UNSHELVE.getCode(), SkuUnshelveReason.MANUAL.name());
+        products.changeSkuStatus("SKU_1", CatalogEntityStatus.ACTIVE, 1L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version")).isEqualTo(frozen);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void commercialRollbackLeavesNeitherPreparationTaskNorScheduleIdentity(boolean queueFailure) {
+        var before = offer();
+        var tasks = jdbc.queryForList("SELECT * FROM sc_timer_task ORDER BY id");
+        var identities = jdbc.queryForList("SELECT * FROM sc_timer_schedule_identity ORDER BY id");
+        if (queueFailure) {
+            jdbc.execute("ALTER TABLE sc_timer_task ADD CONSTRAINT fixture_queue_failure CHECK (idempotency_key NOT LIKE '%:2')");
+        } else {
+            failScopePricing = true;
+        }
+        try {
+            assertThatThrownBy(() -> cooperative.updateCommercial("SUP_1", offerNo, line(8100L), 1L))
+                    .hasStackTraceContaining("fixture");
+        } finally {
+            failScopePricing = false;
+            if (queueFailure) jdbc.execute("ALTER TABLE sc_timer_task DROP CHECK fixture_queue_failure");
+        }
+        assertThat(offer()).isEqualTo(before);
+        assertThat(cost()).isEqualTo(9500L);
+        assertThat(jdbc.queryForList("SELECT * FROM sc_timer_task ORDER BY id")).isEqualTo(tasks);
+        assertThat(jdbc.queryForList("SELECT * FROM sc_timer_schedule_identity ORDER BY id")).usingRecursiveComparison().isEqualTo(identities);
+    }
+
+    @Test void persistedPreparationRetriesOnNewEngineAndUsesLatestRevisionWithoutChangingHistory() throws Exception {
+        connector(1);
+        var frozenVersions = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id");
+        Long oldVersion = offer().getCurrentVersionId();
+        jdbc.update("UPDATE sc_supplier_connector SET current_version_id=999999 WHERE id=1");
+        cooperative.updateCommercial("SUP_1", offerNo, line(8100L), 1L);
+        cooperative.updateCommercial("SUP_1", offerNo, line(8200L), 1L);
+        assertThat(consumeDueTasks()).hasSize(2);
+        assertThat(cost()).isEqualTo(8200L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        assertThat(offer().getCurrentVersionId()).isEqualTo(oldVersion);
+        assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id")).isEqualTo(frozenVersions);
+        // 修复技术事实但不再保存商业报价；新引擎只能从数据库接续已有重试，不能靠内存通知。
+        jdbc.update("UPDATE sc_supplier_connector SET current_version_id=1 WHERE id=1");
+        assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isEmpty();
+        jdbc.update("UPDATE sc_timer_task SET next_fire_at=NOW(3) WHERE task_type=? AND status=?",
+                SupplierOfferMaterializationTimerHandler.TASK_TYPE,
+                com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_RETRY);
+        var properties = new TimerEngineProperties();
+        properties.setScanInterval(java.time.Duration.ofMillis(20));
+        var restarted = new TimerEngineLifecycle(context.getBean(TimerClaimService.class),
+                context.getBean(PersistentTimerHandlerRegistry.class), context.getBean(ObjectMapper.class),
+                properties, context.getBean(SupplyChainDatabaseClock.class));
+        restarted.start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task WHERE task_type=? AND status<>?", Long.class,
+                    SupplierOfferMaterializationTimerHandler.TASK_TYPE,
+                    com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_COMPLETED) > 0
+                    && System.nanoTime() < deadline) Thread.sleep(30);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task WHERE task_type=? AND status<>?", Long.class,
+                    SupplierOfferMaterializationTimerHandler.TASK_TYPE,
+                    com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_COMPLETED)).isZero();
+        } finally { restarted.stop(); }
+        var current = context.getBean(SupplierOfferVersionMapper.class).selectById(offer().getCurrentVersionId());
+        assertThat(current.getCommercialRevision()).isEqualTo(3L);
+        assertThat(current.getSupplierSettlementUnitPrice()).isEqualTo(8200L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version", Long.class)).isEqualTo(2L);
+        assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE id=?", oldVersion)).isEqualTo(frozenVersions);
+        assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now())).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_execution WHERE status=?", Long.class,
+                com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_RETRY)).isEqualTo(2L);
+        Long taskCount = jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task", Long.class);
+        publication.requestOfferMaterialization(offer(), 1L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task", Long.class)).isEqualTo(taskCount);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+    }
+
+    @Test void missingConnectorPreparationExhaustsDurableBudgetWithoutChangingCommercialShelf() throws Exception {
+        var properties = new TimerEngineProperties();
+        properties.setScanInterval(java.time.Duration.ofMillis(20));
+        properties.setBackoffBase(java.time.Duration.ofMillis(10));
+        properties.setBackoffMax(java.time.Duration.ofMillis(10));
+        var engine = new TimerEngineLifecycle(context.getBean(TimerClaimService.class),
+                context.getBean(PersistentTimerHandlerRegistry.class), context.getBean(ObjectMapper.class),
+                properties, context.getBean(SupplyChainDatabaseClock.class));
+        engine.start();
+        try {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (jdbc.queryForObject("SELECT status FROM sc_timer_task WHERE task_type=?", Short.class,
+                    SupplierOfferMaterializationTimerHandler.TASK_TYPE)
+                    != com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_DEAD
+                    && System.nanoTime() < deadline) Thread.sleep(30);
+            assertThat(jdbc.queryForObject("SELECT status FROM sc_timer_task WHERE task_type=?", Short.class,
+                    SupplierOfferMaterializationTimerHandler.TASK_TYPE))
+                    .isEqualTo(com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_DEAD);
+        } finally { engine.stop(); }
+        int maxAttempts = context.getBean(PersistentTimerHandlerRegistry.class).maxAttempts(SupplierOfferMaterializationTimerHandler.TASK_TYPE);
+        assertThat(jdbc.queryForObject("SELECT attempt_count FROM sc_timer_task WHERE task_type=?", Integer.class,
+                SupplierOfferMaterializationTimerHandler.TASK_TYPE)).isEqualTo(maxAttempts);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_execution", Integer.class)).isEqualTo(maxAttempts);
+        assertThat(offer().getCurrentVersionId()).isNull();
+        assertThat(cost()).isEqualTo(9500L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void disconnectedExternalCodeTransferRecoversButLegacyUnpublishedDraftCannotReleaseBinding(boolean legacyOwner) {
+        connector(1);
+        var secondSku = context.getBean(PlatformSkuMapper.class).selectById(1L);
+        secondSku.setId(2L); secondSku.setSkuCode("SKU_2");
+        context.getBean(PlatformSkuMapper.class).insert(secondSku);
+        String second = cooperative.createPublished("SUP_1", List.of(new SupplierCooperativeProductService.DraftLine(
+                "SKU_2", "FIXED", 9000L, null, null, "API_DIRECT", 100L, 1L, "Y")), 1L).getFirst();
+        assertThat(consumeDueTasks()).isEmpty();
+        var frozen = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id");
+        Long secondId = offers.selectByNo(second).getId();
+        context.getBean(ConnectorPublicationService.class).retire(new ConnectorPublicationService.RetireConnectorVersionCommand(
+                "CON_1", 1L, 1L, "测试断连改码", "trace", null, null));
+        if (legacyOwner) {
+            // NULL历史的身份Z只是未发布草稿，真实商业权威仍是版本Y，不能被技术回收。
+            jdbc.update("UPDATE sc_supplier_offer SET external_sku_code='Z',commercial_revision=NULL WHERE offer_no=?", second);
+            jdbc.update("UPDATE sc_supplier_offer_version SET commercial_revision=NULL WHERE id=?", offers.selectByNo(second).getCurrentVersionId());
+            frozen = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id");
+        } else {
+            cooperative.updateCommercial("SUP_1", second, new SupplierCooperativeProductService.DraftLine(
+                    "SKU_2", "FIXED", 9100L, null, null, "API_DIRECT", 100L, 1L, "Z"), 1L);
+        }
+        cooperative.updateCommercial("SUP_1", offerNo, new SupplierCooperativeProductService.DraftLine(
+                "SKU_1", "FIXED", 8200L, null, null, "API_DIRECT", 100L, 1L, "Y"), 1L);
+        assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding WHERE external_sku_code='Y'", Long.class)).isEqualTo(secondId);
+        // 延迟旧商业触发，强制较小ID的A先消费连接器恢复任务，不能依赖B先执行释放编码。
+        jdbc.update("UPDATE sc_timer_task SET next_fire_at=NOW(3)+INTERVAL 1 HOUR WHERE status=?",
+                com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_PENDING);
+        connector(2);
+        if (legacyOwner) {
+            assertThatThrownBy(() -> publication.materializeOffer(1L, offerNo, 1L)).hasMessageContaining("already bound");
+            assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding WHERE external_sku_code='Y'", Long.class)).isEqualTo(secondId);
+        } else {
+            assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding WHERE external_sku_code='Y'", Long.class)).isEqualTo(offer().getId());
+            assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding WHERE external_sku_code='Z'", Long.class)).isEqualTo(secondId);
+        }
+        for (var row : frozen) assertThat(jdbc.queryForMap("SELECT * FROM sc_supplier_offer_version WHERE id=?", row.get("id"))).isEqualTo(row);
+        assertThat(offer().getDraftUnitPrice()).isEqualTo(8200L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+    }
+
+    @Test void missingCapabilitiesDoNotBlockCommercialSaveAndNewConnectorRestoresExecutionAutomatically() {
+        connector(1, false);
+        cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L);
+        assertThat(cost()).isEqualTo(8000L);
+        assertThat(offer().getCurrentVersionId()).isNull();
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        connector(2);
+        var snapshot = context.getBean(SupplierOfferVersionMapper.class).selectById(offer().getCurrentVersionId());
+        assertThat(snapshot.getCommercialRevision()).isEqualTo(2L);
+        assertThat(snapshot.getSupplierSettlementUnitPrice()).isEqualTo(8000L);
+        assertThat(snapshot.getConnectorVersionId()).isEqualTo(2L);
+        assertThat(snapshot.getInventorySourceId()).isNotNull();
+    }
+
+    @Test void inventoryActivationMaterializesMissingSnapshotAndReusesAlreadyMatchingSnapshot() {
+        connector(1, false);
+        String sourceNo = publication.createRemoteOnDemandInventory(new SupplierOfferPublicationService.CreateInventorySourceCommand(
+                "SUP_1", "SKU_1", "EXT_1", 1L));
+        connector(2, false);
+        // 独占测试库构造已恢复的能力事实，实际触发入口仍为库存激活；不调用私有物化器。
+        jdbc.update("UPDATE sc_supplier_connector_capability SET enabled=1 WHERE connector_version_id=2");
+        var source = context.getBean(InventorySourceMapper.class).selectByNo(sourceNo);
+        publication.activateInventorySource(sourceNo, source.getVersion(), 1L);
+        assertThat(consumeDueTasks()).isEmpty();
+        Long snapshot = offer().getCurrentVersionId();
+        assertThat(snapshot).isNotNull();
+        assertThat(context.getBean(SupplierOfferVersionMapper.class).selectById(snapshot).getInventorySourceId()).isEqualTo(source.getId());
+        String another = publication.createRemoteOnDemandInventory(new SupplierOfferPublicationService.CreateInventorySourceCommand(
+                "SUP_1", "SKU_1", "UNUSED", 1L));
+        publication.activateInventorySource(another, 0L, 1L);
+        assertThat(consumeDueTasks()).isEmpty();
+        assertThat(offer().getCurrentVersionId()).isEqualTo(snapshot);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version", Long.class)).isEqualTo(1L);
+        assertThat(offer().getCommercialRevision()).isEqualTo(1L);
+    }
+
+    @Test void lastNormalSupplierExitUnshelvesButRecoveryAndNewSupplyNeverRestoreInactiveSku() {
+        secondSupplier();
+        String second = cooperative.createPublished("SUP_2", List.of(line(9000L)), 1L).getFirst();
+        cooperative.retire("SUP_1", offerNo, 1L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        assertThat(cost()).isEqualTo(9000L);
+        context.getBean(SupplierProfileCommandService.class).changeStatus("SUP_2", SupplierStatus.SUSPENDED, 1L);
+        assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.SYSTEM_UNSHELVE.getCode(), SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
+        assertThat(cost()).isNull();
+        context.getBean(SupplierProfileCommandService.class).changeStatus("SUP_2", SupplierStatus.ACTIVE, 1L);
+        cooperative.updateCommercial("SUP_2", second, line(8500L), 1L);
+        cooperative.createPublished("SUP_1", List.of(line(8000L)), 1L);
+        assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.SYSTEM_UNSHELVE.getCode(), SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
+        assertThat(cost()).isEqualTo(8000L);
+    }
+
+    @Test void manualInactiveReasonSurvivesCommercialSaveAndSupplierTechnicalRecovery() {
+        context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService.class)
+                .changeSkuStatus("SKU_1", CatalogEntityStatus.INACTIVE, 1L);
+        cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L);
+        secondSupplier(); cooperative.createPublished("SUP_2", List.of(line(8500L)), 1L);
+        supplierStatus(SupplierStatus.SUSPENDED); supplierStatus(SupplierStatus.ACTIVE);
+        connector(1);
+        assertThat(offer().getCurrentVersionId()).isNotNull();
+        assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.MANUAL_UNSHELVE.getCode(), SkuUnshelveReason.MANUAL.name());
+    }
+
+    @Test void legacyUnpublishedIdentityNeverActivatesOnTechnicalRecoveryAndRequiresExplicitSave() {
+        discardNewModelPreparationHistory();
+        jdbc.update("UPDATE sc_supplier_offer SET commercial_revision=NULL,status=? WHERE offer_no=?", OfferStatus.SUSPENDED.getCode(), offerNo);
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=1", CatalogEntityStatus.DRAFT.getCode());
+        connector(1);
+        assertThat(cost()).isNull();
+        assertThat(offer().getCommercialRevision()).isNull();
+        assertThat(offer().getCurrentVersionId()).isNull();
+        assertShelf(CatalogEntityStatus.DRAFT, null, null);
+        cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L);
+        assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+        assertThat(cost()).isEqualTo(8000L);
+        assertThat(offer().getCommercialRevision()).isEqualTo(1L);
+        assertThat(consumeDueTasks()).isEmpty();
+        assertThat(offer().getCurrentVersionId()).isNotNull();
+    }
+
+    @Test void legacyPublishedIdentityUsesRealVersionNotUnpublishedDraftUntilExplicitSave() {
+        connector(1); legacyPublishedFixture();
+        Long oldVersion = offer().getCurrentVersionId();
+        var frozen = jdbc.queryForMap("SELECT * FROM sc_supplier_offer_version WHERE id=?", oldVersion);
+        jdbc.update("UPDATE sc_supplier_offer SET draft_unit_price=1000 WHERE offer_no=?", offerNo);
+        assertThat(cost()).isEqualTo(9500L);
+        connector(2);
+        assertThat(offer().getCurrentVersionId()).isEqualTo(oldVersion);
+        assertThat(cost()).isEqualTo(9500L);
+        cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L);
+        assertThat(cost()).isEqualTo(8000L);
+        assertThat(offer().getCommercialRevision()).isEqualTo(1L);
+        assertThat(jdbc.queryForMap("SELECT * FROM sc_supplier_offer_version WHERE id=?", oldVersion)).isEqualTo(frozen);
+    }
+
+    private static volatile CountDownLatch supplyWriterReachedSku;
+
+    /** 等待者先读旧正常供给，再经真实SKU锁等待，专门覆盖RC与MyBatis一级缓存重读。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void differentSupplierConcurrentExitsSerializeAtSkuAndLastCommitUnshelves(boolean suspend) throws Exception {
+        secondSupplier();
+        String second = cooperative.createPublished("SUP_2", List.of(line(9000L)), 1L).getFirst();
+        var held = new CountDownLatch(1); var waiting = new CountDownLatch(1);
+        supplyWriterReachedSku = waiting;
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(tx -> {
+                if (suspend) supplierStatus(SupplierStatus.SUSPENDED); else cooperative.retire("SUP_1", offerNo, 1L);
+                held.countDown(); await(waiting);
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            var last = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(tx -> {
+                assertThat(eligibility.hasNormalSupply(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isTrue();
+                Thread.currentThread().setName("waiting-supply-writer");
+                if (suspend) context.getBean(SupplierProfileCommandService.class).changeStatus("SUP_2", SupplierStatus.SUSPENDED, 1L);
+                else cooperative.retire("SUP_2", second, 1L);
+            }));
+            first.get(20, TimeUnit.SECONDS); last.get(20, TimeUnit.SECONDS);
+            assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.SYSTEM_UNSHELVE.getCode(), SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
+            assertThat(eligibility.hasNormalSupply(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isFalse();
+            assertThat(cost()).isNull();
+        } finally { waiting.countDown(); supplyWriterReachedSku = null; pool.shutdownNow(); }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void concurrentExitAndAdditionFollowSkuLockCommitOrderWithoutRestoringInactive(boolean addFirst) throws Exception {
+        secondSupplier();
+        var held = new CountDownLatch(1); var waiting = new CountDownLatch(1);
+        supplyWriterReachedSku = waiting;
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(tx -> {
+                if (addFirst) cooperative.createPublished("SUP_2", List.of(line(9000L)), 1L);
+                else cooperative.retire("SUP_1", offerNo, 1L);
+                held.countDown(); await(waiting);
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            var last = pool.submit(() -> {
+                Thread.currentThread().setName("waiting-supply-writer");
+                if (addFirst) cooperative.retire("SUP_1", offerNo, 1L);
+                else cooperative.createPublished("SUP_2", List.of(line(9000L)), 1L);
+            });
+            first.get(20, TimeUnit.SECONDS); last.get(20, TimeUnit.SECONDS);
+            if (addFirst) assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+            else assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.SYSTEM_UNSHELVE.getCode(), SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
+            assertThat(cost()).isEqualTo(9000L);
+        } finally { waiting.countDown(); supplyWriterReachedSku = null; pool.shutdownNow(); }
+    }
+
+    /**
+     * 人工恢复与最后供给退出必须由同一SKU锁决定先后；等待者的锁前商业查询不能覆盖提交后事实。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#8-事务并发与所有权。
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void concurrentLastExitAndManualActivationNeverLeaveActiveSkuWithoutSupply(boolean activateFirst) throws Exception {
+        var catalog = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService.class);
+        catalog.changeSkuStatus("SKU_1", CatalogEntityStatus.INACTIVE, 1L);
+        var held = new CountDownLatch(1); var waiting = new CountDownLatch(1);
+        supplyWriterReachedSku = waiting;
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(tx -> {
+                if (activateFirst) catalog.changeSkuStatus("SKU_1", CatalogEntityStatus.ACTIVE, 1L);
+                else cooperative.retire("SUP_1", offerNo, 1L);
+                held.countDown(); await(waiting);
+            }));
+            assertThat(held.await(10, TimeUnit.SECONDS)).isTrue();
+            var last = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(tx -> {
+                assertThat(eligibility.hasNormalSupply(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isTrue();
+                Thread.currentThread().setName("waiting-supply-writer");
+                if (activateFirst) cooperative.retire("SUP_1", offerNo, 1L);
+                else {
+                    assertThatThrownBy(() -> catalog.changeSkuStatus("SKU_1", CatalogEntityStatus.ACTIVE, 1L))
+                            .isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class)
+                            .hasMessageContaining("正常合作供应商");
+                    // 真实业务拒绝会标记参与事务回滚；测试外层同样回滚，不将其误报为提交失败。
+                    tx.setRollbackOnly();
+                }
+            }));
+            first.get(20, TimeUnit.SECONDS); last.get(20, TimeUnit.SECONDS);
+            assertShelf(CatalogEntityStatus.INACTIVE,
+                    activateFirst ? UnshelveMode.SYSTEM_UNSHELVE.getCode() : UnshelveMode.MANUAL_UNSHELVE.getCode(),
+                    activateFirst ? SkuUnshelveReason.NO_NORMAL_SUPPLIER.name() : SkuUnshelveReason.MANUAL.name());
+            assertThat(eligibility.hasNormalSupply(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isFalse();
+            assertThat(cost()).isNull();
+        } finally { waiting.countDown(); supplyWriterReachedSku = null; pool.shutdownNow(); }
+    }
+
+    @Test void commercialSaveWithoutTechnologyIsEffectiveAndRetainsFrozenHistoryAfterRecovery() throws Exception {
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+        assertThat(offer().getCommercialRevision()).isEqualTo(1L);
+        assertThat(cost()).isEqualTo(9500L);
+        assertThat(offer().getCurrentVersionId()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_inventory_source", Long.class)).isZero();
+        seedBuyerAndProjectPricing();
+        var quotes = context.getBean(StandardPricingQuoteService.class);
+        var frozen = quotes.freezeForProject(new ProjectQuoteKeyContext(1L,1L,1L,"FROZEN",1));
+        var frozenRows = jdbc.queryForList("SELECT * FROM sc_standard_pricing_quote");
+        connector(1);
         Long first = offer().getCurrentVersionId();
-        assertThat(cost()).isEqualTo(9500L);
-        Long firstPricing = jdbc.queryForObject("SELECT current_version_id FROM sc_platform_sku_pricing", Long.class);
-        Long priceVersions = jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class);
+        assertThat(first).isNotNull();
+        var firstSnapshot = jdbc.queryForMap("SELECT * FROM sc_supplier_offer_version WHERE id=?", first);
         cooperative.updateCommercial("SUP_1",offerNo,line(9600L),1L);
-        assertThat(cost()).isEqualTo(9500L);
-        assertThat(offer().getCurrentVersionId()).isEqualTo(first);
-        assertThat(jdbc.queryForObject("SELECT current_version_id FROM sc_platform_sku_pricing", Long.class)).isEqualTo(firstPricing);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class)).isEqualTo(priceVersions);
-        publication.listOnShelf(command());
         assertThat(cost()).isEqualTo(9600L);
-        assertThat(jdbc.queryForObject("SELECT supplier_settlement_unit_price FROM sc_supplier_offer_version WHERE id=?",Long.class,first)).isEqualTo(9500L);
+        assertThat(offer().getCommercialRevision()).isEqualTo(2L);
+        assertThat(offer().getCurrentVersionId()).isEqualTo(first);
+        assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isEmpty();
+        assertThat(consumeDueTasks()).isEmpty();
+        assertThat(offer().getCurrentVersionId()).isNotEqualTo(first);
+        var current = context.getBean(SupplierOfferVersionMapper.class).selectById(offer().getCurrentVersionId());
+        assertThat(current.getCommercialRevision()).isEqualTo(2L);
+        assertThat(current.getSupplierSettlementUnitPrice()).isEqualTo(9600L);
+        assertThat(jdbc.queryForMap("SELECT * FROM sc_supplier_offer_version WHERE id=?", first)).isEqualTo(firstSnapshot);
+        assertThat(jdbc.queryForList("SELECT * FROM sc_standard_pricing_quote")).isEqualTo(frozenRows);
+        var replay = quotes.freezeForProject(new ProjectQuoteKeyContext(1L,1L,1L,"FROZEN",1));
+        assertThat(replay).usingRecursiveComparison().ignoringFields("taxMetadataJson").isEqualTo(frozen);
+        // MySQL JSON回读会规范化空白；冻结税务事实逐字段比较，不能要求序列化空白不变。
+        var json = context.getBean(ObjectMapper.class);
+        assertThat(json.readTree(replay.taxMetadataJson())).isEqualTo(json.readTree(frozen.taxMetadataJson()));
         Long published = offer().getCurrentVersionId();
         Long binding = jdbc.queryForObject("SELECT offer_version_id FROM sc_supplier_external_sku_binding WHERE offer_id=?",Long.class,offer().getId());
-        cooperative.changeOfferStatus("SUP_1",offerNo,OfferStatus.SUSPENDED,1L);
+        cooperative.retire("SUP_1",offerNo,1L);
         assertThat(cost()).isNull();
         assertThat(offer().getCurrentVersionId()).isEqualTo(published);
         assertThat(jdbc.queryForObject("SELECT offer_version_id FROM sc_supplier_external_sku_binding WHERE offer_id=?",Long.class,offer().getId())).isEqualTo(binding);
-        publication.listOnShelf(command());
+        offerNo = cooperative.createPublished("SUP_1",List.of(line(9600L)),1L).getFirst();
         assertThat(cost()).isEqualTo(9600L);
         assertThat(jdbc.queryForObject("SELECT unavailable_reason FROM sc_platform_sku_pricing WHERE platform_sku_id=1",String.class)).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_inventory_source",Long.class)).isEqualTo(1L);
+        assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.SYSTEM_UNSHELVE.getCode(), SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
     }
     @Test void scopeTypeEditRetiresPublishedOfferAndInvalidatesCostWithoutChangingFrozenVersion() {
-        connector(1); publication.listOnShelf(command());
+        connector(1);
         var frozen = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", offer().getId());
         Long version = offer().getCurrentVersionId();
         Long pricingBefore = jdbc.queryForObject("SELECT current_version_id FROM sc_platform_sku_pricing WHERE platform_sku_id=1", Long.class);
@@ -169,13 +635,14 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
         assertThat(offer().getCurrentVersionId()).isEqualTo(version);
         assertThat(cost()).isNull();
+        assertShelf(CatalogEntityStatus.INACTIVE, UnshelveMode.SYSTEM_UNSHELVE.getCode(), SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
         assertThat(jdbc.queryForObject("SELECT current_version_id FROM sc_platform_sku_pricing WHERE platform_sku_id=1", Long.class)).isNotEqualTo(pricingBefore);
         assertThat(jdbc.queryForObject("SELECT v.supply_price_cents FROM sc_platform_sku_pricing p JOIN sc_platform_sku_pricing_version v ON p.current_version_id=v.id WHERE p.platform_sku_id=1", Long.class)).isNull();
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", offer().getId())).isEqualTo(frozen);
     }
 
     @Test void scopeSaveRollsBackConfigurationOffersAndPricingWhenSynchronousRecalculationFails() {
-        connector(1); publication.listOnShelf(command());
+        connector(1);
         var before = jdbc.queryForList("SELECT * FROM sc_supplier_offer");
         var scopeBefore = jdbc.queryForList("SELECT * FROM sc_supplier_supply_scope");
         var pricingBefore = jdbc.queryForList("SELECT * FROM sc_platform_sku_pricing");
@@ -191,7 +658,7 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void failingScopeInsertAfterRetirementRestoresDeletedModesAndPricingHistory() {
-        connector(1); publication.listOnShelf(command());
+        connector(1);
         context.getBean(SupplierSupplyScopeService.class).replaceAll("SUP_1", List.of(new SupplierSupplyScopeService.ScopeLine(
                 1L, "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", List.of("API_DIRECT"), 100L, 1L)), 1L);
         var before = jdbc.queryForList("SELECT * FROM sc_supplier_offer");
@@ -216,7 +683,7 @@ class SupplierOfferLifecycleIntegrationTest {
             assertThatThrownBy(this::editScopeType).isInstanceOf(IllegalStateException.class).hasMessageContaining("READ_COMMITTED");
             status.setRollbackOnly();
         });
-        assertThat(offer().getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
     }
 
     @Test void concurrentCreateWaitsForScopeEditAndCannotCreateAgainstOldType() throws Exception {
@@ -249,26 +716,30 @@ class SupplierOfferLifecycleIntegrationTest {
 
     private static volatile boolean failScopePricing;
 
-    @Test void invalidValidityWindowRollsBackInventoryAndVersionPublication() {
-        connector(1);
-        assertThatThrownBy(() -> publication.listOnShelf(new SupplierOfferPublicationService.ListOnShelfCommand(
-                "SUP_1",offerNo,now.minusDays(1),1L,"trace","corr","cause"))).isInstanceOf(IllegalArgumentException.class);
-        assertThat(offer().getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
+    @Test void oldShelfEndpointsRejectWithMigrationMessageWithoutWriting() {
+        var before = jdbc.queryForList("SELECT * FROM sc_supplier_offer");
+        for (OfferStatus target : List.of(OfferStatus.PUBLISHED, OfferStatus.SUSPENDED)) {
+            assertThatThrownBy(() -> cooperative.changeOfferStatus("SUP_1",offerNo,target,1L))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("SKU");
+        }
+        assertThatThrownBy(() -> publication.listOnShelf(command()))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("合作保存");
+        assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer")).isEqualTo(before);
         assertThat(offer().getCurrentVersionId()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_inventory_source",Long.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version",Long.class)).isZero();
     }
-    @Test void connectorUpgradeRequiresPublishingNewOfferAndRecalculationSeesNewVersion() {
-        connector(1); publication.listOnShelf(command());
+    @Test void connectorUpgradeAutomaticallyMaterializesNewOfferAndPreservesCommercialRevision() {
+        connector(1);
         Long first = offer().getCurrentVersionId(); connector(2);
-        assertThat(cost()).isNull();
-        publication.listOnShelf(command());
         assertThat(cost()).isEqualTo(9500L);
+        assertThat(offer().getCurrentVersionId()).isNotEqualTo(first);
+        assertThat(offer().getCommercialRevision()).isEqualTo(1L);
+        assertThat(context.getBean(SupplierOfferVersionMapper.class).selectById(offer().getCurrentVersionId()).getConnectorVersionId()).isEqualTo(2L);
         assertThat(jdbc.queryForObject("SELECT connector_version_id FROM sc_supplier_offer_version WHERE id=?",Long.class,first)).isEqualTo(1L);
         assertThat(jdbc.queryForObject("SELECT v.supply_price_cents FROM sc_platform_sku_pricing p JOIN sc_platform_sku_pricing_version v ON p.current_version_id=v.id WHERE p.platform_sku_id=1",Long.class)).isEqualTo(9500L);
     }
     @Test void actualOuterRepeatableReadIsRejectedBeforeAnyLifecycleWrite() {
-        connector(1);
         var tx = transaction(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         tx.executeWithoutResult(status -> {
             jdbc.queryForObject("SELECT version FROM sc_supplier_offer WHERE offer_no=?",Long.class,offerNo);
@@ -278,8 +749,8 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(offer().getCurrentVersionId()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_inventory_source",Long.class)).isZero();
     }
-    @Test void waitingReadCommittedPublisherObservesCommittedConnectorRetirement() throws Exception {
-        connector(1); publication.listOnShelf(command());
+    @Test void waitingReadCommittedSaveSeesRetiredConnectorAndStillCommitsCommercialPrice() throws Exception {
+        connector(1);
         Long oldVersion = offer().getCurrentVersionId();
         var locked = new CountDownLatch(1); var preRead = new CountDownLatch(1); var release = new CountDownLatch(1);
         var pool = Executors.newFixedThreadPool(2);
@@ -293,16 +764,15 @@ class SupplierOfferLifecycleIntegrationTest {
             assertThat(locked.await(10,TimeUnit.SECONDS)).isTrue();
             Future<Throwable> publish = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).execute(status -> {
                 jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector WHERE id=1",Long.class); preRead.countDown();
-                Throwable failure = catchThrowable(() -> publication.listOnShelf(command()));
-                status.setRollbackOnly();
-                return failure;
+                return catchThrowable(() -> cooperative.updateCommercial("SUP_1",offerNo,line(9600L),1L));
             }));
             assertThat(preRead.await(10,TimeUnit.SECONDS)).isTrue(); release.countDown();
             retire.get(20,TimeUnit.SECONDS);
-            assertThat(publish.get(20,TimeUnit.SECONDS)).isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class);
+            assertThat(publish.get(20,TimeUnit.SECONDS)).isNull();
             assertThat(offer().getCurrentVersionId()).isEqualTo(oldVersion);
             assertThat(offer().getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
-            assertThat(cost()).isNull();
+            assertThat(cost()).isEqualTo(9600L);
+            assertThat(offer().getCommercialRevision()).isEqualTo(2L);
         } finally { release.countDown(); preRead.countDown(); pool.shutdownNow(); }
     }
     private static volatile CountDownLatch reverseBatchReachedFirstRoot;
@@ -311,7 +781,7 @@ class SupplierOfferLifecycleIntegrationTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
     void independentInitializationReloadsSkuPricesAfterWaitingRoot(boolean buyerLevel) throws Exception {
-        connector(1); publication.listOnShelf(command()); seedBuyerAndProjectPricing();
+        connector(1); seedBuyerAndProjectPricing();
         var priceChanged = new CountDownLatch(1); var initializerWaiting = new CountDownLatch(1);
         independentInitializerReachedRoot = initializerWaiting;
         var pool = Executors.newFixedThreadPool(2);
@@ -338,13 +808,13 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void independentBuyerRefreshWaitsForLifecycleAndUsesCommittedParent() throws Exception {
-        connector(1); publication.listOnShelf(command()); seedBuyerAndProjectPricing();
+        connector(1); seedBuyerAndProjectPricing();
         var downCompleted = new CountDownLatch(1); var initializerWaiting = new CountDownLatch(1);
         independentInitializerReachedRoot = initializerWaiting;
         var pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> down = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(status -> {
-                cooperative.changeOfferStatus("SUP_1", offerNo, OfferStatus.SUSPENDED, 1L);
+                cooperative.retire("SUP_1", offerNo, 1L);
                 downCompleted.countDown();
                 await(initializerWaiting);
             }));
@@ -388,13 +858,13 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void restoresAllThreePricingLevelsAndRollsBackPublicationAfterChildFailure() {
-        connector(1); publication.listOnShelf(command());
+        connector(1);
         seedBuyerAndProjectPricing();
-        cooperative.changeOfferStatus("SUP_1", offerNo, OfferStatus.SUSPENDED, 1L);
+        supplierStatus(SupplierStatus.SUSPENDED);
         for (String table : List.of("sc_platform_sku_pricing", "sc_buyer_sku_pricing", "sc_project_sku_pricing")) {
             assertThat(jdbc.queryForObject("SELECT pricing_status FROM " + table, String.class)).isEqualTo("DEPENDENCY_MISSING");
         }
-        publication.listOnShelf(command());
+        supplierStatus(SupplierStatus.ACTIVE);
         for (String table : List.of("sc_platform_sku_pricing", "sc_buyer_sku_pricing", "sc_project_sku_pricing")) {
             assertThat(jdbc.queryForObject("SELECT pricing_status FROM " + table, String.class)).isEqualTo("READY");
             assertThat(jdbc.queryForObject("SELECT unavailable_reason FROM " + table, String.class)).isNull();
@@ -409,9 +879,9 @@ class SupplierOfferLifecycleIntegrationTest {
         Long priceCount = jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class);
         // 合法JSON但非法覆盖结构：失败发生在平台及分销新版本写入之后，验证整次发布回滚。
         jdbc.update("UPDATE sc_project_sku_pricing_version SET override_json='\"broken\"' WHERE id=?", versions.get("sc_project_sku_pricing"));
-        assertThatThrownBy(() -> publication.listOnShelf(command())).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> cooperative.updateCommercial("SUP_1", offerNo, line(9800L), 1L)).isInstanceOf(RuntimeException.class);
         assertThat(offer().getCurrentVersionId()).isEqualTo(offerVersion);
-        assertThat(cost()).isEqualTo(9500L);
+        assertThat(cost()).isEqualTo(9700L);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version", Long.class)).isEqualTo(offerCount);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class)).isEqualTo(priceCount);
         versions.forEach((table, version) -> assertThat(jdbc.queryForObject("SELECT current_version_id FROM " + table, Long.class)).isEqualTo(version));
@@ -447,19 +917,15 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(resolved.status().name()).isEqualTo(status);
     }
 
-    @Test void supplySuggestedPricePendingPublishDraftNoopInvalidateAndRecoverAllThreeLevels() {
+    @Test void commercialSaveImmediatelyRefreshesSuggestedPriceAndAllThreeLevelsWithoutTechnology() {
         supplyRule("110", SuggestedSalePriceRule.Operator.ADD, "1");
-        assertSuggested("DEPENDENCY_MISSING", null);
+        assertSuggested("READY", 10550L);
         assertThat(jdbc.queryForObject("SELECT suggested_sale_price FROM sc_platform_sku WHERE id=1", Long.class)).isEqualTo(10000L);
-        connector(1);
         cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L);
-        publication.listOnShelf(command());
         assertSuggested("READY", 8900L);
         pricing.savePlatform(List.of("SKU_1"), suggestedConfig(), 1L);
         seedBuyerAndProjectPricing();
         cooperative.updateCommercial("SUP_1", offerNo, line(9000L), 1L);
-        assertSuggested("READY", 8900L);
-        publication.listOnShelf(command());
         assertSuggested("READY", 10000L);
         for (String table : List.of("sc_platform_sku_pricing_version", "sc_buyer_sku_pricing_version", "sc_project_sku_pricing_version")) {
             String root = table.substring(0, table.length() - "_version".length());
@@ -468,17 +934,17 @@ class SupplierOfferLifecycleIntegrationTest {
         }
         Long count = jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class);
         Long revision = ((Number)suggestedState().get("revision")).longValue();
-        publication.listOnShelf(command());
+        pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(1L));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class)).isEqualTo(count);
         assertThat(((Number)suggestedState().get("revision")).longValue()).isEqualTo(revision);
-        cooperative.changeOfferStatus("SUP_1", offerNo, OfferStatus.SUSPENDED, 1L);
+        supplierStatus(SupplierStatus.SUSPENDED);
         assertSuggested("DEPENDENCY_MISSING", null);
         assertThat(suggestedState().get("last_valid_price_cents")).isEqualTo(10000L);
         for (String table : List.of("sc_platform_sku_pricing", "sc_buyer_sku_pricing", "sc_project_sku_pricing")) {
             assertThat(jdbc.queryForObject("SELECT pricing_status FROM " + table, String.class)).isEqualTo("DEPENDENCY_MISSING");
             assertThat(jdbc.queryForObject("SELECT suggested_sale_price_cents FROM " + table + "_version WHERE id=(SELECT current_version_id FROM " + table + ")", Long.class)).isNull();
         }
-        publication.listOnShelf(command());
+        supplierStatus(SupplierStatus.ACTIVE);
         assertSuggested("READY", 10000L);
         assertThat(suggestedState().get("unavailable_reason")).isNull();
         for (String table : List.of("sc_platform_sku_pricing", "sc_buyer_sku_pricing", "sc_project_sku_pricing")) {
@@ -487,21 +953,22 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void changedSupplyCausingNegativeResultIsFailureAndDoesNotBlockDownOrRecovery() {
-        connector(1); cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L); publication.listOnShelf(command());
+        cooperative.updateCommercial("SUP_1", offerNo, line(8000L), 1L);
         supplyRule("100", SuggestedSalePriceRule.Operator.SUBTRACT, "50");
         assertSuggested("READY", 3000L);
         pricing.savePlatform(List.of("SKU_1"), suggestedConfig(), 1L);
-        cooperative.updateCommercial("SUP_1", offerNo, line(4000L), 1L); publication.listOnShelf(command());
+        cooperative.updateCommercial("SUP_1", offerNo, line(4000L), 1L);
         assertSuggested("CALCULATION_FAILED", null);
         assertThat(suggestedState().get("last_valid_price_cents")).isEqualTo(3000L);
-        cooperative.changeOfferStatus("SUP_1", offerNo, OfferStatus.SUSPENDED, 1L);
+        supplierStatus(SupplierStatus.SUSPENDED);
         assertSuggested("DEPENDENCY_MISSING", null);
-        cooperative.updateCommercial("SUP_1", offerNo, line(9000L), 1L); publication.listOnShelf(command());
+        supplierStatus(SupplierStatus.ACTIVE);
+        cooperative.updateCommercial("SUP_1", offerNo, line(9000L), 1L);
         assertSuggested("READY", 4000L);
     }
 
     @Test void delayedBoundaryReadsArePureAndFirstQuoteRefreshesAllLevelsButFrozenQuoteReplays() throws Exception {
-        connector(1); publication.listOnShelf(command());
+        connector(1); legacyPublishedFixture();
         supplyRule("110", SuggestedSalePriceRule.Operator.ADD, "1");
         pricing.savePlatform(List.of("SKU_1"), suggestedConfig(), 1L); seedBuyerAndProjectPricing();
         var quotes = context.getBean(StandardPricingQuoteService.class);
@@ -524,9 +991,10 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void persistedBoundarySurvivesEngineStopAndDuplicateSchedulesThenRecoversAfterRestart() throws Exception {
-        connector(1); supplyRule("110", SuggestedSalePriceRule.Operator.ADD, "1");
+        connector(1); legacyPublishedFixture();
         LocalDateTime expireAt = context.getBean(SupplyChainDatabaseClock.class).now().plusSeconds(2);
-        publication.listOnShelf(new SupplierOfferPublicationService.ListOnShelfCommand("SUP_1",offerNo,expireAt,1L,"trace","corr","cause"));
+        jdbc.update("UPDATE sc_supplier_offer_version SET valid_to=? WHERE id=?", expireAt, offer().getCurrentVersionId());
+        supplyRule("110", SuggestedSalePriceRule.Operator.ADD, "1");
         assertSuggested("READY",10550L);
         pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(1L));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task WHERE task_type=?",Long.class,SuggestedPriceBoundaryTimerHandler.TASK_TYPE)).isEqualTo(1L);
@@ -542,8 +1010,8 @@ class SupplierOfferLifecycleIntegrationTest {
             while (!"DEPENDENCY_MISSING".equals(suggestedState().get("calculation_status")) && System.nanoTime()<deadline) Thread.sleep(40);
             assertSuggested("DEPENDENCY_MISSING",null);
             deadline = System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
-            while (jdbc.queryForObject("SELECT status FROM sc_timer_task",Integer.class)!=com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_COMPLETED && System.nanoTime()<deadline) Thread.sleep(40);
-            assertThat(jdbc.queryForObject("SELECT status FROM sc_timer_task",Integer.class)).isEqualTo((int)com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_COMPLETED);
+            while (jdbc.queryForObject("SELECT status FROM sc_timer_task WHERE task_type=?",Integer.class,SuggestedPriceBoundaryTimerHandler.TASK_TYPE)!=com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_COMPLETED && System.nanoTime()<deadline) Thread.sleep(40);
+            assertThat(jdbc.queryForObject("SELECT status FROM sc_timer_task WHERE task_type=?",Integer.class,SuggestedPriceBoundaryTimerHandler.TASK_TYPE)).isEqualTo((int)com.aifuli.module.supplychain.infrastructure.timer.dal.mysql.TimerTaskMapper.STATUS_COMPLETED);
         } finally { engine.stop(); }
     }
     private void assertSuggestedStateOnly(String status,Long amount) {
@@ -552,10 +1020,10 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void waitingSupplyChangeReReadsNewRuleWithoutOverwritingSkuAndRollsBackStateWithChildFailure() throws Exception {
-        connector(1); publication.listOnShelf(command()); supplyRule("110", SuggestedSalePriceRule.Operator.ADD,"1");
+        connector(1); supplyRule("110", SuggestedSalePriceRule.Operator.ADD,"1");
         pricing.savePlatform(List.of("SKU_1"),suggestedConfig(),1L); seedBuyerAndProjectPricing();
         var held = new CountDownLatch(1); var waiting = new CountDownLatch(1);
-        independentInitializerReachedRoot = waiting;
+        supplyWriterReachedSku = waiting;
         var pool = Executors.newFixedThreadPool(2);
         try {
             var edit = pool.submit(() -> transaction(TransactionDefinition.ISOLATION_READ_COMMITTED).executeWithoutResult(tx -> {
@@ -566,22 +1034,21 @@ class SupplierOfferLifecycleIntegrationTest {
                 held.countDown(); await(waiting);
             }));
             assertThat(held.await(10,TimeUnit.SECONDS)).isTrue();
-            var change = pool.submit(() -> { Thread.currentThread().setName("independent-buyer-refresh");
-                cooperative.updateCommercial("SUP_1",offerNo,line(9000L),1L); publication.listOnShelf(command()); });
+            var change = pool.submit(() -> { Thread.currentThread().setName("waiting-supply-writer");
+                cooperative.updateCommercial("SUP_1",offerNo,line(9000L),1L); });
             edit.get(20,TimeUnit.SECONDS); change.get(20,TimeUnit.SECONDS);
             assertSuggested("READY",11000L);
             assertThat(jdbc.queryForObject("SELECT sku_name FROM sc_platform_sku WHERE id=1",String.class)).isEqualTo("运营新名称");
-        } finally { waiting.countDown(); independentInitializerReachedRoot=null; pool.shutdownNow(); }
+        } finally { waiting.countDown(); supplyWriterReachedSku=null; pool.shutdownNow(); }
         var before = suggestedState(); Long version=offer().getCurrentVersionId();
         jdbc.update("UPDATE sc_project_sku_pricing_version SET override_json='\"broken\"' WHERE id=(SELECT current_version_id FROM sc_project_sku_pricing)");
-        cooperative.updateCommercial("SUP_1",offerNo,line(7000L),1L);
-        assertThatThrownBy(() -> publication.listOnShelf(command())).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> cooperative.updateCommercial("SUP_1",offerNo,line(7000L),1L)).isInstanceOf(RuntimeException.class);
         assertThat(suggestedState()).isEqualTo(before);
         assertThat(offer().getCurrentVersionId()).isEqualTo(version);
     }
 
     @Test void allCandidateBoundariesSwitchMinimumAndOldTasksCannotRestoreChangedRule() throws Exception {
-        connector(1); publication.listOnShelf(command());
+        connector(1); legacyPublishedFixture();
         var second = new SupplierOfferDO();
         org.springframework.beans.BeanUtils.copyProperties(offer(),second);
         second.setId(null); second.setOfferNo("OFF_SECOND"); second.setOfferCode("SECOND");
@@ -624,6 +1091,7 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void formulaWithoutPricingIdentityCreatesUniqueRootAndPendingState() {
+        jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE offer_no=?", OfferStatus.SUSPENDED.getCode(), offerNo);
         jdbc.update("DELETE FROM sc_platform_sku_pricing"); jdbc.update("DELETE FROM sc_platform_sku_pricing_version");
         supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         assertSuggested("DEPENDENCY_MISSING",null);
@@ -637,7 +1105,7 @@ class SupplierOfferLifecycleIntegrationTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings={"BUYER_MISSING","BUYER_FOREIGN","PROJECT_MISSING","PROJECT_FOREIGN"})
     void dependencyRebuildNeverRepairsCorruptPublishedChildPointers(String damage) {
-        connector(1); publication.listOnShelf(command()); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
+        connector(1); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         pricing.savePlatform(List.of("SKU_1"),suggestedConfig(),1L); seedBuyerAndProjectPricing();
         String root=damage.startsWith("BUYER")?"sc_buyer_sku_pricing":"sc_project_sku_pricing";
         if(damage.endsWith("MISSING")) jdbc.update("UPDATE "+root+" SET current_version_id=999999");
@@ -645,8 +1113,7 @@ class SupplierOfferLifecycleIntegrationTest {
         var state=suggestedState(); Long pointer=offer().getCurrentVersionId();
         Long current=jdbc.queryForObject("SELECT current_version_id FROM "+root,Long.class);
         Long count=jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version",Long.class);
-        cooperative.updateCommercial("SUP_1",offerNo,line(9000L),1L);
-        assertThatThrownBy(() -> publication.listOnShelf(command())).isInstanceOf(IllegalStateException.class)
+        assertThatThrownBy(() -> cooperative.updateCommercial("SUP_1",offerNo,line(9000L),1L)).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("missing or mismatched");
         assertThat(suggestedState()).isEqualTo(state);
         assertThat(offer().getCurrentVersionId()).isEqualTo(pointer);
@@ -655,6 +1122,7 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void concurrentFirstStateRefreshUsesOneUniqueRootAndOnePendingRevision() throws Exception {
+        jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE offer_no=?", OfferStatus.SUSPENDED.getCode(), offerNo);
         supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         jdbc.update("DELETE FROM sc_sku_suggested_price_state"); jdbc.update("DELETE FROM sc_platform_sku_pricing");
         var ready=new CountDownLatch(2); var start=new CountDownLatch(1); var pool=Executors.newFixedThreadPool(2);
@@ -672,7 +1140,7 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void firstQuoteWaitsForBoundaryRootAndCannotFreezePreBoundaryAmount() throws Exception {
-        connector(1); publication.listOnShelf(command()); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
+        connector(1); legacyPublishedFixture(); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         pricing.savePlatform(List.of("SKU_1"),suggestedConfig(),1L); seedBuyerAndProjectPricing();
         var held=new CountDownLatch(1); var waiting=new CountDownLatch(1); independentInitializerReachedRoot=waiting;
         var pool=Executors.newFixedThreadPool(2);
@@ -694,7 +1162,7 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void realZeroSupplyCalculatesSuggestedAmountButTransactionPriceRemainsUnavailable() {
-        connector(1); publication.listOnShelf(command()); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
+        connector(1); legacyPublishedFixture(); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         jdbc.update("UPDATE sc_supplier_offer_version SET supplier_settlement_unit_price=0 WHERE id=?",offer().getCurrentVersionId());
         pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(1L));
         assertSuggested("READY",100L);
@@ -704,7 +1172,7 @@ class SupplierOfferLifecycleIntegrationTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
     void corruptNonNullOfferPointerRollsBackTriggerAndPreservesLastValidFact(boolean foreign) {
-        connector(1); publication.listOnShelf(command()); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
+        connector(1); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         var before=suggestedState(); Long pointer=offer().getCurrentVersionId();
         if (foreign) jdbc.update("UPDATE sc_supplier_offer_version SET offer_id=999999 WHERE id=?",pointer);
         else jdbc.update("DELETE FROM sc_supplier_offer_version WHERE id=?",pointer);
@@ -717,7 +1185,7 @@ class SupplierOfferLifecycleIntegrationTest {
     }
 
     @Test void timerSystemFailureRetriesToDeadLetterWithoutCommittingPartialPriceState() throws Exception {
-        connector(1); publication.listOnShelf(command()); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
+        connector(1); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         var before=suggestedState(); Long count=jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version",Long.class);
         jdbc.update("DELETE FROM sc_supplier_offer_version WHERE id=?",offer().getCurrentVersionId());
         var task=context.getBean(PersistentTimer.class).scheduleOnce(SuggestedPriceBoundaryTimerHandler.TASK_TYPE,
@@ -738,8 +1206,8 @@ class SupplierOfferLifecycleIntegrationTest {
         } finally { engine.stop(); }
     }
 
-    @Test void actualSupplierProductInventoryAndConnectorChangesInvalidateAndRecoverDynamicPrice() {
-        connector(1); publication.listOnShelf(command()); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
+    @Test void onlyCommercialSupplierExitInvalidatesCostWhileSkuAndTechnologyRemainIndependent() {
+        connector(1); supplyRule("110",SuggestedSalePriceRule.Operator.ADD,"1");
         var suppliers=context.getBean(SupplierProfileCommandService.class);
         suppliers.changeStatus("SUP_1",SupplierStatus.SUSPENDED,1L); assertSuggested("DEPENDENCY_MISSING",null);
         suppliers.changeStatus("SUP_1",SupplierStatus.ACTIVE,1L); assertSuggested("READY",10550L);
@@ -747,24 +1215,26 @@ class SupplierOfferLifecycleIntegrationTest {
         suppliers.changeStatus("SUP_1",SupplierStatus.ACTIVE,1L); assertSuggested("READY",10550L);
         var products=context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService.class);
         products.changeSpuStatus("SPU_1",com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus.INACTIVE,1L);
-        assertSuggested("DEPENDENCY_MISSING",null);
+        assertSuggested("READY",10550L);
         products.changeSpuStatus("SPU_1",com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus.ACTIVE,1L);
         assertSuggested("READY",10550L);
         products.changeSkuStatus("SKU_1",com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus.INACTIVE,1L);
-        assertSuggested("DEPENDENCY_MISSING",null);
+        assertSuggested("READY",10550L);
         products.changeSkuStatus("SKU_1",com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus.ACTIVE,1L);
         assertSuggested("READY",10550L);
         Long sourceId=context.getBean(SupplierOfferVersionMapper.class).selectById(offer().getCurrentVersionId()).getInventorySourceId();
         jdbc.update("UPDATE sc_inventory_source SET status=? WHERE id=?",InventorySourceStatus.DRAFT.getCode(),sourceId);
-        pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(1L)); assertSuggested("DEPENDENCY_MISSING",null);
+        pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(1L)); assertSuggested("READY",10550L);
+        assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isEmpty();
         var source=context.getBean(InventorySourceMapper.class).selectById(sourceId);
         publication.activateInventorySource(source.getSourceNo(),source.getVersion(),1L); assertSuggested("READY",10550L);
         context.getBean(ConnectorPublicationService.class).retire(new ConnectorPublicationService.RetireConnectorVersionCommand(
                 "CON_1",1L,1L,"退役联动","trace","corr","cause"));
-        assertSuggested("DEPENDENCY_MISSING",null);
-        connector(2); pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(1L));
-        assertSuggested("DEPENDENCY_MISSING",null);
-        publication.listOnShelf(command()); assertSuggested("READY",10550L);
+        assertSuggested("READY",10550L);
+        assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now())).isEmpty();
+        connector(2);
+        assertSuggested("READY",10550L);
+        assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now())).hasSize(1);
     }
 
     private void seedBuyerAndProjectPricing() {
@@ -804,10 +1274,22 @@ class SupplierOfferLifecycleIntegrationTest {
             com.aifuli.module.supplychain.supplieradapter.metadata.QnmGameOrderV1Metadata.class,
             com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadataRegistry.class})
     static class TestConfiguration {
-        /** 仅观察真实Mapper进入根锁的时刻，不替换SQL、价格或事务。 */
+        /** 仅观察真实Mapper进入SKU/定价根锁的时刻，不替换SQL、价格或事务。 */
         @Bean static org.springframework.beans.factory.config.BeanPostProcessor pricingLockProbe() {
             return new org.springframework.beans.factory.config.BeanPostProcessor() {
                 @Override public Object postProcessAfterInitialization(Object bean, String name) {
+                    if (bean instanceof PlatformSkuMapper) {
+                        return java.lang.reflect.Proxy.newProxyInstance(bean.getClass().getClassLoader(), new Class[]{PlatformSkuMapper.class},
+                                (proxy, method, args) -> {
+                                    if (((method.getName().equals("selectByIdForUpdate") && Long.valueOf(1L).equals(args[0]))
+                                            || (method.getName().equals("selectByCodeForUpdate") && "SKU_1".equals(args[0])))
+                                            && Thread.currentThread().getName().equals("waiting-supply-writer") && supplyWriterReachedSku != null) {
+                                        supplyWriterReachedSku.countDown();
+                                    }
+                                    try { return method.invoke(bean, args); }
+                                    catch (java.lang.reflect.InvocationTargetException failure) { throw failure.getCause(); }
+                                });
+                    }
                     if (!(bean instanceof PlatformSkuPricingMapper)) return bean;
                     return java.lang.reflect.Proxy.newProxyInstance(bean.getClass().getClassLoader(), new Class[]{PlatformSkuPricingMapper.class},
                             (proxy, method, args) -> {

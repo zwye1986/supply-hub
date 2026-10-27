@@ -13,6 +13,9 @@ import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCategoryCoverageService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingBatchLock;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSettlementPriceDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSettlementPriceVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
@@ -67,16 +70,21 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_STATUS_CONFLICT;
 
 /**
- * 合作商品身份管理：新增默认下架，商业编辑保存待发布草稿；正式上架委派不可变履约版本发布。
- * 设计见 {@code docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则}。
+ * 合作保存即生效，技术快照仅在真实依赖齐备时自动形成，不承担平台上下架意图。
+ * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#5-商业报价保存即生效。
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@org.springframework.context.annotation.Import(ProductSupplyShelfService.class)
 public class SupplierCooperativeProductService {
 
     @Resource
     private SuggestedSalePriceResolver suggestedSalePriceResolver;
+    @Resource
+    private ProductSupplyShelfService shelfService;
+    @Resource
+    private PlatformSkuPricingMapper pricingMapper;
 
     private final SupplyChainDatabaseClock databaseClock;
 
@@ -91,10 +99,7 @@ public class SupplierCooperativeProductService {
     private final SupplierMapper supplierMapper;
     private final SupplierSupplyScopeMapper scopeMapper;
     private final SupplierOfferMapper offerMapper;
-    /**
-     * 注入仅为保证管理端改价可被测试断言「从不 insert」；本服务禁止写版本表。
-     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#55-合作商品}。
-     */
+    /** 只读历史版本；不可变执行快照统一由发布服务生成。 */
     private final SupplierOfferVersionMapper offerVersionMapper;
     private final PlatformSkuMapper skuMapper;
     private final PlatformSpuMapper spuMapper;
@@ -111,14 +116,14 @@ public class SupplierCooperativeProductService {
     private final SupplierOfferEligibilityService eligibilityService;
 
     /**
-     * 批量新增合作商品，默认下架（{@link OfferStatus#SUSPENDED}）。供货上限为空时继承命中的供货配置；
+     * 批量保存当前商业事实。供货上限为空时继承命中的供货配置；
      * 最低起购量为空时固定为 1，不读取供货配置中的预留字段。
-     * 设计见 {@code docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则}。
+     * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#5-商业报价保存即生效}。
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public List<String> createPublished(String supplierCode, List<DraftLine> lines, Long operatorId) {
         SupplierLifecycleTransactions.requireReadCommitted();
-        log.info("[offerCreate][新增下架合作商品] supplierCode={}, skuCount={}, operatorId={}",
+        log.info("[offerCreate][合作商品保存请求] supplierCode={}, skuCount={}, operatorId={}",
                 supplierCode, lines == null ? 0 : lines.size(), operatorId);
         if (lines == null || lines.isEmpty()) {
             throw new IllegalArgumentException("At least one SKU is required");
@@ -129,14 +134,17 @@ public class SupplierCooperativeProductService {
         }
         List<SupplierSupplyScopeDO> scopes = scopeMapper.selectBySupplierId(supplier.getId());
         ProductCategoryCoverageService.CoverageResolver coverage = categoryCoverageService.loadResolver();
+        var skuIds = lines.stream().map(line -> resolveLine(scopes, line, coverage).sku().getId()).distinct().sorted().toList();
+        shelfService.lockSkus(skuIds);
         LocalDateTime now = databaseClock.now();
         List<String> offerNos = new ArrayList<>();
         for (DraftLine line : lines) {
             SupplierOfferDO offer = insertPublished(supplier, scopes, line, operatorId, now, coverage);
             offerNos.add(offer.getOfferNo());
+            publicationService.requestOfferMaterialization(offer, operatorId);
         }
-        // 新增关系尚未生效，不生成正式定价版本；首次上架编排才同步重算。
-        // 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则。
+        shelfService.reconcileSkus(skuIds, true, operatorId);
+        notifyPricing(skuIds);
         return offerNos;
     }
 
@@ -150,51 +158,27 @@ public class SupplierCooperativeProductService {
     }
 
     /**
-     * 仅允许 {@code PUBLISHED}↔{@code SUSPENDED}；{@code RETIRED} 走 {@link #retire}。
-     * 上架（PUBLISHED）强制委托正式发布编排；下架（SUSPENDED）更新状态并发布定价依赖事件。
+     * 废弃单货源业务上下架，不能暗中转换成全局SKU操作；移除仍走独立入口。
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void changeOfferStatus(String supplierCode, String offerNo, OfferStatus target, Long operatorId) {
         SupplierLifecycleTransactions.requireReadCommitted();
-        log.info("[offerStatusChange][合作商品状态变更请求] supplierCode={}, offerNo={}, target={}, operatorId={}",
-                supplierCode, offerNo, target, operatorId);
         if (target != OfferStatus.PUBLISHED && target != OfferStatus.SUSPENDED) {
             throw exception(SUPPLIER_STATUS_CONFLICT);
         }
-        if (target == OfferStatus.PUBLISHED) {
-            // PATCH 上架委派正式发布编排；outbox trace_id 非空，无链路上下文时按管理端同一约定生成。
-            publicationService.listOnShelf(new SupplierOfferPublicationService.ListOnShelfCommand(
-                    supplierCode, offerNo, null, operatorId, currentTraceId(), null, null));
-            return;
-        }
-        SupplierDO supplier = supplierMapper.selectByCodeForUpdate(supplierCode);
-        if (supplier == null) {
-            throw exception(SUPPLIER_NOT_FOUND);
-        }
-        SupplierOfferDO offer = requireLiveOffer(supplierCode, offerNo);
-        OfferStatus current = OfferStatus.fromCode(offer.getStatus());
-        if (current != OfferStatus.PUBLISHED && current != OfferStatus.SUSPENDED) {
-            throw exception(SUPPLIER_STATUS_CONFLICT);
-        }
-        if (current == target) {
-            return;
-        }
-        offer.setStatus(target.getCode());
-        offer.setUpdatedBy(operatorId);
-        offer.setUpdatedAt(databaseClock.now());
-        offerMapper.updateById(offer);
-        eventPublisher.publishEvent(new PricingDependencyChangedEvent(offer.getPlatformSkuId()));
+        throw new IllegalArgumentException("单货源上下架已停用，请使用合作保存或SKU上下架入口");
     }
 
     /**
-     * 改价与供货模式：校验与新增相同，只更新身份列，禁止 {@code offerVersionMapper.insert}。
-     * 身份列保存不触发正式定价；发布变更后才切换冻结成本，禁止篡改已有 Offer 的 platformSkuId。
-     * 设计见 {@code docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则}。
+     * 改价与供货模式沿用新增校验，在当前身份列推进商业修订并立即同步重算价格。
+     * 技术依赖完整时委托发布器追加执行快照，缺配置不阻断商业事实；旧版本永不改写。
+     * 禁止改变已有Offer的platformSkuId，旧NULL修订仅在运营显式保存时转入新商业语义。
+     * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#51-当前商业事实的唯一来源}。
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public void updateCommercial(String supplierCode, String offerNo, DraftLine line, Long operatorId) {
         SupplierLifecycleTransactions.requireReadCommitted();
-        log.info("[offerCommercialEdit][保存合作商品草稿] supplierCode={}, offerNo={}, platformSkuCode={}, operatorId={}",
+        log.info("[offerCommercialEdit][合作商业保存请求] supplierCode={}, offerNo={}, platformSkuCode={}, operatorId={}",
                 supplierCode, offerNo, line == null ? null : line.platformSkuCode(), operatorId);
         if (offerVersionMapper == null) {
             throw new IllegalStateException("offerVersionMapper is required");
@@ -204,9 +188,10 @@ public class SupplierCooperativeProductService {
         if (supplier == null) {
             throw exception(SUPPLIER_NOT_FOUND);
         }
-        SupplierOfferDO offer = requireLiveOffer(supplierCode, offerNo);
         List<SupplierSupplyScopeDO> scopes = scopeMapper.selectBySupplierId(supplier.getId());
         ResolvedOffer resolved = resolveLine(scopes, line, categoryCoverageService.loadResolver());
+        shelfService.lockSkus(List.of(resolved.sku().getId()));
+        SupplierOfferDO offer = requireLiveOffer(supplierCode, offerNo);
         if (!offer.getPlatformSkuId().equals(resolved.sku().getId())) {
             throw new IllegalArgumentException("Cannot change platform SKU of an existing offer");
         }
@@ -228,6 +213,8 @@ public class SupplierCooperativeProductService {
         offer.setOfferSupplyMode(resolved.supplyMode().name());
         offer.setDraftMaxQuantity(resolved.maxQuantity());
         offer.setDraftMinQuantity(resolved.minQuantity());
+        offer.setCommercialRevision(offer.getCommercialRevision() == null ? 1L : Math.addExact(offer.getCommercialRevision(), 1L));
+        offer.setStatus(OfferStatus.PUBLISHED.getCode());
         offer.setUpdatedBy(operatorId);
         offer.setUpdatedAt(databaseClock.now());
         try {
@@ -235,8 +222,9 @@ public class SupplierCooperativeProductService {
         } catch (DuplicateKeyException duplicate) {
             throw translateExternalSkuConflict(duplicate, line.externalSkuCode());
         }
-        // 商业字段仅保存待发布变更，旧冻结版本仍生效，不能触发正式定价重算。
-        // 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则。
+        publicationService.requestOfferMaterialization(offer, operatorId);
+        shelfService.reconcileSkus(List.of(resolved.sku().getId()), true, operatorId);
+        notifyPricing(List.of(resolved.sku().getId()));
     }
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
@@ -246,6 +234,9 @@ public class SupplierCooperativeProductService {
         if (supplierMapper.selectByCodeForUpdate(supplierCode) == null) {
             throw exception(SUPPLIER_NOT_FOUND);
         }
+        SupplierOfferDO probe = offerMapper.selectByNo(offerNo);
+        if (probe == null) throw exception(SUPPLIER_NOT_FOUND);
+        shelfService.lockSkus(List.of(probe.getPlatformSkuId()));
         SupplierOfferDO offer = requireLiveOffer(supplierCode, offerNo);
         retireOffers(List.of(offer), operatorId);
     }
@@ -311,6 +302,8 @@ public class SupplierCooperativeProductService {
         if (offers.isEmpty()) return;
         LocalDateTime now = databaseClock.now();
         Set<Long> skuIds = new TreeSet<>();
+        offers.forEach(offer -> skuIds.add(offer.getPlatformSkuId()));
+        shelfService.lockSkus(skuIds);
         for (SupplierOfferDO offer : offers) {
             offer.setStatus(OfferStatus.RETIRED.getCode());
             offer.setUpdatedBy(operatorId);
@@ -318,7 +311,14 @@ public class SupplierCooperativeProductService {
             offerMapper.updateById(offer);
             skuIds.add(offer.getPlatformSkuId());
         }
-        skuIds.forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));
+        shelfService.reconcileSkus(skuIds, false, operatorId);
+        notifyPricing(skuIds);
+    }
+
+    /** 全批SKU处理完成后，先锁全批定价根，再依次同步重算，禁止交替取得SKU/定价锁。 */
+    private void notifyPricing(Collection<Long> skuIds) {
+        PlatformSkuPricingBatchLock.lockOrCreateByIds(pricingMapper, skuIds, databaseClock.now());
+        skuIds.stream().sorted().forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));
     }
 
     /**
@@ -379,7 +379,7 @@ public class SupplierCooperativeProductService {
     private SupplierOfferDO insertPublished(SupplierDO supplier, List<SupplierSupplyScopeDO> scopes, DraftLine line,
                                    Long operatorId, LocalDateTime now,
                                    ProductCategoryCoverageService.CoverageResolver coverage) {
-        // f1：供应商外部商品编码选品必填，冻结进身份行后再由上架即发布继承进版本行，执行侧据此作为供应商 productId 发出。
+        // 供应商外部商品编码选品必填；身份商业保存即生效，技术齐备时自动冻结进执行版本。
         // 前端另以 @NotBlank 兜底；此处服务层强制，避免编程式调用（createDrafts/集成）绕过。
         // 设计见 docs/superpowers/specs/2026-10-03-supplier-offer-publication-admin-design.md#54-f1-external_sku_code变更集-053。
         requireExternalSkuCode(line.externalSkuCode());
@@ -408,7 +408,8 @@ public class SupplierCooperativeProductService {
                 .draftMinQuantity(resolved.minQuantity())
                 .stabilityScore(OfferFulfillmentScore.DEFAULT)
                 .timelinessScore(OfferFulfillmentScore.DEFAULT)
-                .status(OfferStatus.SUSPENDED.getCode())
+                .status(OfferStatus.PUBLISHED.getCode())
+                .commercialRevision(1L)
                 .version(0L)
                 .createdBy(operatorId)
                 .createdAt(now)
@@ -475,12 +476,12 @@ public class SupplierCooperativeProductService {
                                       ProductCategoryCoverageService.CoverageResolver coverage) {
         PlatformSkuDO sku = skuMapper.selectByCode(line.platformSkuCode());
         if (sku == null || sku.getStatus() == null
-                || sku.getStatus() != CatalogEntityStatus.ACTIVE.getCode()) {
+                || sku.getStatus() == CatalogEntityStatus.ARCHIVED.getCode()) {
             throw exception(SUPPLIER_OFFER_OUT_OF_SCOPE);
         }
         PlatformSpuDO spu = spuMapper.selectById(sku.getSpuId());
         if (spu == null || spu.getStatus() == null
-                || spu.getStatus() != CatalogEntityStatus.ACTIVE.getCode()) {
+                || spu.getStatus() == CatalogEntityStatus.ARCHIVED.getCode()) {
             throw exception(SUPPLIER_OFFER_OUT_OF_SCOPE);
         }
         SupplierSupplyScopeDO scope = matchScope(scopes, spu, coverage);
@@ -585,6 +586,7 @@ public class SupplierCooperativeProductService {
             return FulfillmentStatus.NOT_CONFIGURED;
         }
         boolean drift = !java.util.Objects.equals(offer.getExternalSkuCode(), currentVersion.getExternalSkuCode())
+                || !java.util.Objects.equals(offer.getCommercialRevision(), currentVersion.getCommercialRevision())
                 || !java.util.Objects.equals(offer.getDraftUnitPrice(), currentVersion.getSupplierSettlementUnitPrice())
                 || !java.util.Objects.equals(offer.getDraftMinQuantity(), currentVersion.getMinQuantity())
                 || !java.util.Objects.equals(offer.getDraftMaxQuantity(), currentVersion.getMaxQuantity());
@@ -631,6 +633,9 @@ public class SupplierCooperativeProductService {
                 offer.getDraftMaxQuantity(),
                 offer.getDraftMinQuantity(),
                 OfferStatus.fromCode(offer.getStatus()).name(),
+                sku == null ? null : sku.getStatus(),
+                sku == null ? null : sku.getUnshelveMode(),
+                sku == null ? null : sku.getUnshelveReason(),
                 offer.getStabilityScore(),
                 offer.getTimelinessScore(),
                 offer.getExternalSkuCode(),
@@ -731,20 +736,23 @@ public class SupplierCooperativeProductService {
             @Schema(description = "L1 B端结算单价，CNY分，允许0") Long suggestPriceCents,
             @Schema(description = "当前有效销售建议价，单位CNY分；供应价规则待计算或失败时为空", nullable = true) Long suggestedSalePriceCents,
             @Schema(description = "供应价模式（字典supply_chain_offer_price_mode）：FIXED固定值，REALTIME实时更新，DISCOUNT按供货折扣") String priceMode,
-            @Schema(description = "草稿供应价，CNY分；REALTIME为空") Long unitPriceCents,
+            @Schema(description = "当前商业供应价，CNY分；REALTIME为空") Long unitPriceCents,
             @Schema(description = "折扣基点，10000=100%") Integer discountBp,
             @Schema(description = "该Offer供货模式") String offerSupplyMode,
-            @Schema(description = "草稿供货上限") Long maxQuantity,
-            @Schema(description = "草稿最低起购量") Long minQuantity,
-            @Schema(description = "生命周期：PUBLISHED已发布，SUSPENDED暂停") String status,
+            @Schema(description = "当前商业供货上限") Long maxQuantity,
+            @Schema(description = "当前商业最低起购量") Long minQuantity,
+            @Schema(description = "内部商业状态：PUBLISHED已生效，历史SUSPENDED/DRAFT须显式保存激活") String status,
+            @Schema(description = "平台SKU状态：0草稿，10已上架，20已下架，90归档") Short platformSkuStatus,
+            @Schema(description = "SKU下架方式：MANUAL_UNSHELVE手动下架、SYSTEM_UNSHELVE系统下架") String platformSkuUnshelveMode,
+            @Schema(description = "SKU下架原因：MANUAL人工下架、NO_NORMAL_SUPPLIER无正常合作供应商、LEGACY_PARENT_BLOCKED历史父级阻断") String platformSkuUnshelveReason,
             @Schema(description = OfferFulfillmentScore.STABILITY_COMMENT) Integer stabilityScore,
             @Schema(description = OfferFulfillmentScore.TIMELINESS_COMMENT) Integer timelinessScore,
-            @Schema(description = "供应商侧商品编码（f1 身份行 external_sku_code），上架时冻结进版本行") String externalSkuCode,
+            @Schema(description = "供应商侧商品编码，技术齐备时自动冻结进执行版本") String externalSkuCode,
             @Schema(description = "当前已发布履约版本ID；为空表示尚未配置履约") Long currentVersionId,
-            @Schema(description = "Offer 聚合乐观锁版本号，上架须回传作为 expectedOfferVersion") Long offerVersion,
-            @Schema(description = "履约发布投影：NOT_CONFIGURED未发布版本，STALE待发布变更，READY已发布且无待发布变更") String fulfillmentStatus,
-            @Schema(description = "是否可上架/发布变更") Boolean canPublish,
-            @Schema(description = "不可上架/发布变更时的中文原因提示，可发布时为空") String publishBlockedReason,
+            @Schema(description = "Offer聚合乐观锁版本号，不是商业发布步骤") Long offerVersion,
+            @Schema(description = "执行快照诊断：NOT_CONFIGURED尚无快照，STALE快照与当前商业字段不一致，READY字段一致；不代表实际路由就绪") String fulfillmentStatus,
+            @Schema(description = "旧技术诊断兼容字段，不授权调用已停用的业务上下架接口") Boolean canPublish,
+            @Schema(description = "旧技术诊断的中文原因，不阻断商业保存") String publishBlockedReason,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)

@@ -52,8 +52,19 @@ class PlatformSkuPricingRequestContractTest {
 
     @Test
     void acceptsCompleteNonTaxableGroupWithoutLosingFalse() throws Exception {
+        org.mockito.Mockito.when(service.savePlatform(any(), any(), any())).thenReturn(java.util.List.of(
+                new GenericBatchPricingService.PricingPreview("SKU_1", "SKU_1", 10000L, 10000L,
+                        12000L, 10000L, 10000L, new java.math.BigDecimal("-16.6667"),
+                        new java.math.BigDecimal("5"),
+                        com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingStatus.MARGIN_HIDDEN,
+                        "MARGIN_BELOW_THRESHOLD")));
         mvc.perform(put(PATH).contentType(MediaType.APPLICATION_JSON).content(BODY))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data[0].platformSkuCode").value("SKU_1"))
+                .andExpect(jsonPath("$.data[0].supplyPriceCents").value(12000))
+                .andExpect(jsonPath("$.data[0].distributionPriceCents").value(10000))
+                .andExpect(jsonPath("$.data[0].status").value("MARGIN_HIDDEN"))
+                .andExpect(jsonPath("$.data[0].distributionMarginPercent").value(-16.6667));
         var captor = org.mockito.ArgumentCaptor.forClass(PricingConfig.class);
         verify(service).savePlatform(eq(java.util.List.of("SKU_1")), captor.capture(), any());
         assertThat(captor.getValue().taxMetadata().taxIncluded()).isFalse();

@@ -99,11 +99,11 @@ class MasterDataLifecycleIntegrationTest {
                     "SPU_001", "BRD_001", "CAT_001",
                     "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                     "话费直充", null, null, "充值后不可撤销", 1L));
-            catalogService.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
             catalogService.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                     "SKU_001_100", "SPU_001", "话费直充 100 元", "DIRECT_RECHARGE",
                     10_000L, "CNY", 1L));
-            catalogService.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
+            // 目录版本回归准备存量已上架SKU；草稿首次上架通过合作保存验收，不再走人工状态入口。
+            jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_001_100'");
 
             String listingNo = catalogService.createBuyerListing(
                     new ProductCatalogCommandService.CreateBuyerListingCommand(

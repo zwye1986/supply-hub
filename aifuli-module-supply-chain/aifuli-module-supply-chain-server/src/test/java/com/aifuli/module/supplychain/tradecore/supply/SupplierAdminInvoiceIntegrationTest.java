@@ -282,7 +282,12 @@ class SupplierAdminInvoiceIntegrationTest {
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             AesGcmEnvelopeCrypto.class, SupplierProfileCommandService.class,
             SupplierProfileQueryService.class, SupplierInvoiceService.class,
+            com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration.class,
             CategoryQueryService.class})
     static class TestConfiguration {
+        @org.springframework.context.annotation.Bean
+        com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService publicationService() {
+            return org.mockito.Mockito.mock(com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService.class);
+        }
     }
 }

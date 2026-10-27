@@ -13,8 +13,15 @@ import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMappe
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.ProjectListingStatus;
+import com.aifuli.module.supplychain.tradecore.account.domain.Money;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerSkuPricingMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerSkuPricingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingStatus;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -48,6 +55,10 @@ public class CurrentSupplyEligibilityReader {
     private final ProjectListingMapper listingMapper;
     private final ProjectListingVersionMapper listingVersionMapper;
     private final PlatformSkuMapper skuMapper;
+    private final BuyerSkuPricingMapper buyerPricingMapper;
+    private final BuyerSkuPricingVersionMapper buyerPricingVersionMapper;
+    private final ProjectSkuPricingMapper projectPricingMapper;
+    private final ProjectSkuPricingVersionMapper projectPricingVersionMapper;
     private final SupplyChainDatabaseClock databaseClock;
     private final SupplierRoutingApplicationService routing;
 
@@ -60,7 +71,9 @@ public class CurrentSupplyEligibilityReader {
         LocalDateTime evaluatedAt = databaseClock.now();
         return evaluate(new RoutingInput(request.buyerId(), request.projectId(), request.platformSkuId(),
                 request.fulfillmentType(), request.quantity(), evaluatedAt,
-                request.factsBySupplierCode(), request.deliveryAdcode()));
+                request.factsBySupplierCode(), request.deliveryAdcode(),
+                request.distributionUnitPriceCents() != null ? request.distributionUnitPriceCents()
+                        : currentDistributionPrice(request.buyerId(), request.projectId(), request.platformSkuId())));
     }
 
     /**
@@ -96,12 +109,12 @@ public class CurrentSupplyEligibilityReader {
             }
             if (project.getStatus() == BuyerProjectStatus.ACTIVE.getCode()) {
                 projects.add(evaluate(new RoutingInput(product.getBuyerId(), project.getId(), sku.getId(),
-                        sku.getFulfillmentType(), 1, evaluatedAt, Map.of())));
+                        sku.getFulfillmentType(), 1, evaluatedAt, Map.of(), null, currentProjectPrice(listing))));
             }
         }
         if (projects.isEmpty()) {
             projects.add(evaluate(new RoutingInput(product.getBuyerId(), null, sku.getId(),
-                    sku.getFulfillmentType(), 1, evaluatedAt, Map.of())));
+                    sku.getFulfillmentType(), 1, evaluatedAt, Map.of(), null, currentBuyerPrice(product))));
         }
         SupplyQualification qualification = projects.stream().anyMatch(ProjectEligibility::confirmed)
                 ? SupplyQualification.CONFIRMED
@@ -123,12 +136,69 @@ public class CurrentSupplyEligibilityReader {
         }
     }
 
+    /**
+     * 目录／首冻前只读取本范围当前不可变定价指针，绝不调用重算、发布或签报价入口。
+     * 项目缺价不能借用父范围或其它项目价格；无项目时才读取分销商版本。
+     * 订单已传入的冻结价在 readProject 中优先保留，与库时钟刷新互不影响。
+     * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     */
+    private Long currentDistributionPrice(Long buyerId, Long projectId, Long skuId) {
+        BuyerProductDO product = productMapper.selectByBuyerAndSku(buyerId, skuId);
+        if (product == null || product.getStatus() != BuyerProductStatus.ACTIVE.getCode()) {
+            return null;
+        }
+        if (projectId == null) {
+            return currentBuyerPrice(product);
+        }
+        ProjectListingDO listing = listingMapper.selectByProjectAndBuyerProduct(projectId, product.getId());
+        if (listing == null || listing.getStatus() != ProjectListingStatus.AVAILABLE.getCode()) {
+            return null;
+        }
+        requireListingVersion(listing);
+        return currentProjectPrice(listing);
+    }
+
+    private Long currentProjectPrice(ProjectListingDO listing) {
+        var pricing = projectPricingMapper.selectByListingId(listing.getId());
+        if (pricing == null || pricing.getCurrentVersionId() == null) {
+            return null;
+        }
+        var version = projectPricingVersionMapper.selectById(pricing.getCurrentVersionId());
+        if (!Objects.equals(pricing.getListingId(), listing.getId()) || version == null
+                || !Objects.equals(version.getPricingId(), pricing.getId())) {
+            throw new IllegalStateException("Current project pricing references a missing or foreign version");
+        }
+        return readyPrice(pricing.getPricingStatus(), version.getPricingStatus(),
+                version.getCurrency(), version.getDistributionPriceCents());
+    }
+
+    private Long currentBuyerPrice(BuyerProductDO product) {
+        var pricing = buyerPricingMapper.selectByBuyerProductId(product.getId());
+        if (pricing == null || pricing.getCurrentVersionId() == null) {
+            return null;
+        }
+        var version = buyerPricingVersionMapper.selectById(pricing.getCurrentVersionId());
+        if (!Objects.equals(pricing.getBuyerProductId(), product.getId()) || version == null
+                || !Objects.equals(version.getPricingId(), pricing.getId())) {
+            throw new IllegalStateException("Current buyer pricing references a missing or foreign version");
+        }
+        return readyPrice(pricing.getPricingStatus(), version.getPricingStatus(),
+                version.getCurrency(), version.getDistributionPriceCents());
+    }
+
+    /** 只接受本范围 READY、币种和金额完整的价格事实；缺价交给路由稳定失败关闭。 */
+    private static Long readyPrice(String status, String versionStatus, String currency, Long price) {
+        return PricingStatus.READY.name().equals(status) && PricingStatus.READY.name().equals(versionStatus)
+                && Money.CURRENCY_CNY.equals(currency) && price != null && price >= 0 ? price : null;
+    }
+
     /** 只转换封闭缺条件，技术异常保留原因继续上抛，不在中间层打印堆栈。见设计 §7.1／§9。 */
     private ProjectEligibility evaluate(RoutingInput input) {
         try {
             RoutingSnapshot snapshot = routing.route(input);
             var mapped = CurrentSupplyQualificationPolicy.evaluate(snapshot.decision());
-            String source = "project:" + input.projectId() + ";policy:" + snapshot.policyId()
+            String source = "project:" + input.projectId() + ";distributionUnitPriceCents:"
+                    + input.distributionUnitPriceCents() + ";policy:" + snapshot.policyId()
                     + ";version:" + snapshot.policyVersionId() + ";digest:"
                     + HexFormat.of().formatHex(snapshot.configDigest()) + ";rule:" + snapshot.ruleCode()
                     + ";candidates:" + snapshot.decision().orderedCandidates();

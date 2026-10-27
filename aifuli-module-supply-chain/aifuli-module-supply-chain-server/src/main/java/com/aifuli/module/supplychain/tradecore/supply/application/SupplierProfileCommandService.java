@@ -83,6 +83,10 @@ public class SupplierProfileCommandService {
 
     @jakarta.annotation.Resource
     private com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper pricingMapper;
+    @jakarta.annotation.Resource
+    private com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService shelfService;
+    @jakarta.annotation.Resource
+    private SupplierOfferPublicationService offerPublicationService;
     private final SupplierMapper supplierMapper;
     private final SupplierOfferMapper supplierOfferMapper;
     private final ApplicationEventPublisher eventPublisher;
@@ -224,6 +228,9 @@ public class SupplierProfileCommandService {
         if (!current.canTransitionTo(target)) {
             throw exception(SUPPLIER_STATUS_CONFLICT);
         }
+        var skuIds = supplierOfferMapper.selectPublishedBySupplier(supplier.getId()).stream()
+                .map(offer -> offer.getPlatformSkuId()).filter(java.util.Objects::nonNull).distinct().sorted().toList();
+        shelfService.lockSkus(skuIds);
         supplier.setStatus(target.getCode());
         supplier.setUpdatedBy(operatorId);
         supplier.setUpdatedAt(databaseClock.now());
@@ -232,11 +239,11 @@ public class SupplierProfileCommandService {
         }
         // 供应商状态属于“最低有效供货价”的有效性条件；按SKU去重后同步切换价格版本与可售状态。
         // 设计见 docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#3-供货价与利润隐藏。
-        var skuIds = supplierOfferMapper.selectPublishedBySupplier(supplier.getId()).stream()
-                .map(offer -> offer.getPlatformSkuId())
-                .filter(java.util.Objects::nonNull)
-                .distinct()
-                .sorted().toList();
+        if (target == SupplierStatus.ACTIVE) {
+            offerPublicationService.requestMaterialization(supplier.getId(),
+                    "supplier:" + supplierCode + ":" + supplier.getVersion(), operatorId);
+        }
+        shelfService.reconcileSkus(skuIds, false, operatorId);
         com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingBatchLock.lockOrCreateByIds(
                 pricingMapper, skuIds, databaseClock.now());
         skuIds.forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));

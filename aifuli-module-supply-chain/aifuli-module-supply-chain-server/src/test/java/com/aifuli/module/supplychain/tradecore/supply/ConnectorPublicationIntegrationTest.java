@@ -4,10 +4,13 @@ import com.aifuli.framework.common.exception.ServiceException;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
+import com.aifuli.module.supplychain.infrastructure.ledger.DefaultAppendScheduleIdentityLedgerService;
 import com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventRepository;
 import com.aifuli.module.supplychain.infrastructure.security.AdapterTypeAllowList;
 import com.aifuli.module.supplychain.infrastructure.security.EnvironmentCredentialProvider;
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
+import com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer;
+import com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry;
 import com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadataRegistry;
 import com.aifuli.module.supplychain.supplieradapter.metadata.Capability;
 import com.aifuli.module.supplychain.supplieradapter.metadata.ClosedJsonSchemaValidator;
@@ -186,26 +189,39 @@ class ConnectorPublicationIntegrationTest {
                     + "WHERE connector_version_id = ? AND status = 10", Long.class, draft.connectorVersionId()))
                     .isEqualTo(1L);
 
-            String sourceNo = offerService.createRemoteOnDemandInventory(
-                    new SupplierOfferPublicationService.CreateInventorySourceCommand(
-                            "SPL_001", "SKU_001_100", "QNM-REMOTE", 1L));
-            offerService.activateInventorySource(sourceNo, 0L, 1L);
-            String offerNo = offerService.createOffer(new SupplierOfferPublicationService.CreateOfferCommand(
-                    "SPL_001", "SKU_001_100", "QNM-TELCO-100", 1L));
+            context.getBean(com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService.class)
+                    .replaceAll("SPL_001", List.of(new com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService.ScopeLine(
+                            "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", List.of("API_DIRECT"), 1L, 1L)), 1L);
+            String offerNo = context.getBean(com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.class)
+                    .createPublished("SPL_001", List.of(new com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.DraftLine(
+                            "SKU_001_100", "FIXED", 9700L, null, null, "API_DIRECT", 1L, 1L, "QNM-TELCO-100")), 1L).getFirst();
+            SupplierOfferDO saved = offerMapper.selectByNo(offerNo);
+            assertThat(saved.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+            assertThat(saved.getCurrentVersionId()).isNull();
+            // 商业保存只登记可靠任务；此处仅为技术发布与历史冻结断言显式进入提交后的独立物化事务。
+            // 真实任务调度、重试由 SupplierOfferLifecycleIntegrationTest 覆盖，见商业设计§5.2。
+            offerService.materializeOffer(saved.getSupplierId(), offerNo, 1L);
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-            SupplierOfferPublicationService.PublishResult first = offerService.publish(
-                    publishOffer(offerNo, 0L, draft.connectorVersionId(), sourceNo, 9_700L, now));
             SupplierOfferDO afterFirst = offerMapper.selectByNo(offerNo);
+            assertThat(afterFirst.getCurrentVersionId()).isNotNull();
             SupplierOfferVersionDO firstVersion = offerVersionMapper.selectById(afterFirst.getCurrentVersionId());
+            String sourceNo = context.getBean(com.aifuli.module.supplychain.tradecore.supply.dal.mysql.InventorySourceMapper.class)
+                    .selectById(firstVersion.getInventorySourceId()).getSourceNo();
+            // 技术发布不能覆盖已生效商业条款，但仍允许追加使用真实执行配置的不可变版本。
+            assertThatThrownBy(() -> offerService.publish(publishOffer(
+                    offerNo, afterFirst.getVersion(), draft.connectorVersionId(), sourceNo, 9600L, now)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("不能覆盖当前商业条款");
             SupplierOfferPublicationService.PublishResult second = offerService.publish(
-                    publishOffer(offerNo, 1L, draft.connectorVersionId(), sourceNo, 9_600L, now.plusMinutes(1)));
+                    publishOffer(offerNo, afterFirst.getVersion(), draft.connectorVersionId(), sourceNo, 9_700L, now.plusMinutes(1)));
             SupplierOfferDO afterSecond = offerMapper.selectByNo(offerNo);
             SupplierOfferVersionDO secondVersion = offerVersionMapper.selectById(afterSecond.getCurrentVersionId());
-            assertThat(first.offerVersionNo()).isEqualTo(1);
+            assertThat(firstVersion.getVersionNo()).isEqualTo(1);
             assertThat(second.offerVersionNo()).isEqualTo(2);
             assertThat(afterSecond.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
             assertThat(firstVersion.getSupplierSettlementUnitPrice()).isEqualTo(9_700L);
-            assertThat(secondVersion.getSupplierSettlementUnitPrice()).isEqualTo(9_600L);
+            assertThat(secondVersion.getSupplierSettlementUnitPrice()).isEqualTo(9_700L);
+            assertThat(secondVersion.getCommercialRevision()).isEqualTo(1L);
+            assertThat(offerVersionMapper.selectById(firstVersion.getId())).isEqualTo(firstVersion);
             assertThat(firstVersion.getFulfillmentConfigSchemaVersion())
                     .isEqualTo(qnmMetadata.offerSchemaVersion());
             assertThat(secondVersion.getFulfillmentConfigSchemaVersion())
@@ -253,11 +269,9 @@ class ConnectorPublicationIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_001",
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "奇那梦话费直充", null, null, "中台受理后不可自动退款或撤销", 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "话费直充 100 元", "DIRECT_RECHARGE",
                 10_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static SupplierConfigurationCommandService.CreateConnectorDraftCommand draft(
@@ -326,6 +340,8 @@ class ConnectorPublicationIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @Import({com.aifuli.module.supplychain.tradecore.supply.application.ConnectorCredentialBindingValidator.class,SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, ProductCatalogCommandService.class, ProductCenterTestConfiguration.class,
+            DatabasePersistentTimer.class, PersistentTimerHandlerRegistry.class,
+            DefaultAppendScheduleIdentityLedgerService.class,
             QnmGameOrderV1Metadata.class, AdapterMetadataRegistry.class,
             ClosedJsonSchemaValidator.class,
             EnvironmentCredentialProvider.class, SupplierEndpointPolicy.class,
@@ -334,6 +350,8 @@ class ConnectorPublicationIntegrationTest {
             AdapterTypeAllowList.class,
             SupplierConfigurationCommandService.class, ConnectorValidationRecordService.class,
             ConnectorValidationService.class, ConnectorPublicationService.class,
+            com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService.class,
+            com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.class,
             SupplierOfferPublicationService.class, PublishedConnectorConfigurationResolver.class})
     static class TestConfiguration {
         @Bean
