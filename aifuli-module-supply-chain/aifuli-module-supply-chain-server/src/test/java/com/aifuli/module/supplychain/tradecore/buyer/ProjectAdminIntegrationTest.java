@@ -173,6 +173,9 @@ class ProjectAdminIntegrationTest {
             String buyerA = buyers.create(createBuyer("一级", "一级科技有限公司", "91110000000000001X"));
             String buyerB = buyers.create(createBuyer("另一级", "另一级科技有限公司", "91110000000000002X"));
             seedCatalog(context.getBean(ProductCatalogCommandService.class), context.getBean(CategoryCommandService.class));
+            // 项目回归准备存量ACTIVE规格；不通过已废弃的父开关和草稿人工上架绕过新业务契约。
+            new org.springframework.jdbc.core.JdbcTemplate(context.getBean("supplyChainDataSource", javax.sql.DataSource.class))
+                    .update("UPDATE sc_platform_sku SET status=10 WHERE sku_code IN ('SKU_001_100','SKU_001_200')");
             insertL1(context, "SKU_001_100", L1_CENTS);
 
             List<String> buyerProductCodes = products.addProducts(buyerA, List.of(
@@ -950,15 +953,12 @@ class ProjectAdminIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_200", "SPU_001", "电影票 200", FulfillmentType.DIRECT_RECHARGE.name(),
                 20_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_200", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     /** 真实 MySQL：项目归属不变，冻结/扣款/释放/返还只影响结算方账户。 */

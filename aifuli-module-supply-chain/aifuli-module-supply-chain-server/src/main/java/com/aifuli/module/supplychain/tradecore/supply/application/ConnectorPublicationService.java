@@ -50,6 +50,10 @@ public class ConnectorPublicationService {
 
     @jakarta.annotation.Resource
     private com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper pricingMapper;
+    @jakarta.annotation.Resource
+    private com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService shelfService;
+    @jakarta.annotation.Resource
+    private SupplierOfferPublicationService offerPublicationService;
     private final SupplierMapper supplierMapper;
     private final SupplierOfferMapper offerMapper;
     private final ApplicationEventPublisher eventPublisher;
@@ -77,6 +81,7 @@ public class ConnectorPublicationService {
         if (locatedConnector == null || supplierMapper.selectByIdForUpdate(locatedConnector.getSupplierId()) == null) {
             throw new IllegalArgumentException("Connector supplier does not exist");
         }
+        lockSupplierSkus(locatedConnector.getSupplierId());
         Long setId = located.getCredentialSetId();
         if (setId != null && credentialSetMapper.selectByIdForUpdate(setId) == null) {
             throw new IllegalArgumentException("Credential set does not exist");
@@ -141,6 +146,10 @@ public class ConnectorPublicationService {
                 "SUPPLIER_CONFIG_PUBLISHED", OUTBOX_TARGET,
                 new ConnectorPublishedPayload(connector.getConnectorNo(), version.getId(), version.getVersionNo()),
                 command.traceId(), command.correlationId(), command.causationId(), now);
+        // 只原子登记技术准备任务，提交后独立消费；旧绑定或执行配置异常不得撤销连接器发布。
+        // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
+        offerPublicationService.requestMaterialization(connector.getSupplierId(),
+                "connector:" + connector.getConnectorNo() + ":" + nextAggregateVersion, command.operatorId());
         notifyPricingDependencyChanged(connector.getSupplierId());
         return new PublishResult(connector.getConnectorNo(), version.getId(), version.getVersionNo(),
                 nextAggregateVersion);
@@ -153,6 +162,7 @@ public class ConnectorPublicationService {
         if (locatedConnector == null || supplierMapper.selectByIdForUpdate(locatedConnector.getSupplierId()) == null) {
             throw new IllegalArgumentException("Connector supplier does not exist");
         }
+        lockSupplierSkus(locatedConnector.getSupplierId());
         SupplierConnectorDO connector = connectorMapper.selectByNoForUpdate(command.connectorNo());
         SupplierConnectorVersionDO version = versionMapper.selectByIdForUpdate(command.connectorVersionId());
         if (connector == null || version == null || !Objects.equals(connector.getSupplierId(), locatedConnector.getSupplierId())
@@ -195,6 +205,12 @@ public class ConnectorPublicationService {
                 new ConnectorPublishedPayload(connector.getConnectorNo(), version.getId(), version.getVersionNo()),
                 command.traceId(), command.correlationId(), command.causationId(), now);
         notifyPricingDependencyChanged(connector.getSupplierId());
+    }
+
+    /** 技术写入口也必须在凭据/连接器锁之前收齐并锁定SKU，不能等到定价事件才反向加锁。 */
+    private void lockSupplierSkus(Long supplierId) {
+        shelfService.lockSkus(offerMapper.selectPublishedBySupplier(supplierId).stream()
+                .map(SupplierOfferDO::getPlatformSkuId).filter(Objects::nonNull).distinct().sorted().toList());
     }
 
     private void notifyPricingDependencyChanged(Long supplierId) {

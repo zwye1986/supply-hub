@@ -420,12 +420,14 @@ class ProductCenterContractTest {
 
         var managementSku = new ProductCatalogQueryService.ProductManagementSkuItem(
                 "SKU_1", "规格", 9_700L, 10_500L, null, null, null, false, null, null, null,
-                List.of(), 0L, "DIRECT_RECHARGE", "虚拟直充", (short) 20, null);
+                List.of(), 0L, "DIRECT_RECHARGE", "虚拟直充", (short) 20,
+                "SYSTEM_UNSHELVE", "系统下架", "NO_NORMAL_SUPPLIER", null);
         JsonNode managementSkuJson = mapper.valueToTree(managementSku);
         assertThat(managementSkuJson.get("status").isTextual()).isTrue();
         assertThat(managementSkuJson.get("status").asText()).isEqualTo("20");
         assertThat(managementSkuJson.get("totalInventory").asLong()).isEqualTo(0L);
         assertThat(managementSkuJson.get("skuInventory").asLong()).isEqualTo(0L);
+        assertThat(managementSkuJson.get("unshelveReason").asText()).isEqualTo("NO_NORMAL_SUPPLIER");
 
         var managementSpu = new ProductCatalogQueryService.ProductManagementSpuItem(
                 "SPU_1", "商品", null, "MOVIE", "电影", "分类", "品牌", (short) 0,

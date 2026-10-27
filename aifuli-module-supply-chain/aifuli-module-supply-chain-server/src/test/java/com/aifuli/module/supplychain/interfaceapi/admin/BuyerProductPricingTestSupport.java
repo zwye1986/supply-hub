@@ -86,10 +86,13 @@ abstract class BuyerProductPricingTestSupport {
         catalog.changeCategoryStatus(category, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(spuCode, brand, category,
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", spuCode, null, null, "不可自动撤销", 1L));
-        catalog.changeSpuStatus(spuCode, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, spuCode, "往返SKU" + suffix,
                 "DIRECT_RECHARGE", 10000L, "CNY", 1L));
-        catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        // 独占测试库直接准备存量 ACTIVE SKU，不借用父 SPU 开关或草稿人工上架入口。
+        // 首次商业激活由 SupplierOfferLifecycleIntegrationTest 覆盖；见
+        // docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#41-首次自动上架。
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE sku_code=?",
+                CatalogEntityStatus.ACTIVE.getCode(), skuCode);
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
         jdbc.update("UPDATE sc_platform_sku SET market_price=10000, suggested_sale_price=8800 WHERE id=?", sku.getId());
         pricing.initializePlatformDefaults(new PlatformSkuPricingInitializationEvent(List.of(skuCode), 1L));

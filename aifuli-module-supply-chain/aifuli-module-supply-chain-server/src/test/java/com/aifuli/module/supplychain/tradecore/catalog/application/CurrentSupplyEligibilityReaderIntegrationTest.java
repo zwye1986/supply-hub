@@ -101,15 +101,17 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         catalog.changeCategoryStatus(category, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(spu, brand, category,
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", spu, null, null, "不可自动撤销", 1L));
-        catalog.changeSpuStatus(spu, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, spu,
                 "资格SKU", "DIRECT_RECHARGE", 1000L, "CNY", 1L));
-        catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        // 本类准备既存已上架目录，验证只读资格而非首次合作写流程；草稿不再支持人工上架。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#41-首次自动上架。
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code=?", skuCode);
         sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
         product = BuyerProductDO.builder().buyerProductCode("EP" + suffix).buyerId(buyer.getId())
                 .platformSkuId(sku.getId()).status((short) 10).version(0L)
                 .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
         context.getBean(BuyerProductMapper.class).insert(product);
+        currentBuyerPrice(100L);
     }
 
     @Test void realProxyUsesReadOnlyNewRepeatableReadConnectionAndDatabaseTime() {
@@ -213,6 +215,58 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         assertThat(property(result, "qualification").toString()).isEqualTo("CONFIRMED");
         assertThat(property(result, "projects", List.class)).hasSize(2);
         assertThat(property(readProject(blocked.getId(), Map.of()), "qualification").toString()).isEqualTo("UNAVAILABLE");
+    }
+
+    @Test void buyerAggregateUsesEachProjectsOwnCurrentPrice() {
+        SupplierDO supplier = supply("A", 90); // 当前执行成本 100。
+        BuyerProjectDO low = project("LOW"), high = project("HIGH");
+        currentProjectPrice(listing(low), 90L);
+        currentProjectPrice(listing(high), 110L);
+        publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
+        var result = (CurrentSupplyEligibilityReader.BuyerEligibility) readBuyer();
+        assertThat(result.qualification()).isEqualTo(SupplyQualification.CONFIRMED);
+        assertThat(result.projects()).filteredOn(item -> item.projectId().equals(low.getId()))
+                .allSatisfy(item -> {
+                    assertThat(item.confirmed()).isFalse();
+                    assertThat(item.reasonCodes()).contains("NEGATIVE_MARGIN");
+                });
+        assertThat(result.projects()).filteredOn(item -> item.projectId().equals(high.getId()))
+                .allSatisfy(item -> assertThat(item.confirmed()).isTrue());
+    }
+
+    @Test void frozenLowPriceIsNotReplacedWithProfitableCurrentPrice() {
+        SupplierDO supplier = supply("A", 90);
+        BuyerProjectDO project = project("FROZEN_LOW");
+        currentProjectPrice(listing(project), 110L);
+        publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
+        var result = (CurrentSupplyEligibilityReader.ProjectEligibility) readPricedProject(project.getId(), 90L);
+        assertThat(result.confirmed()).isFalse();
+        assertThat(result.reasonCodes()).contains("NEGATIVE_MARGIN");
+    }
+
+    @Test void profitableFrozenPriceIsNotRepricedToLossMakingCurrentPrice() {
+        SupplierDO supplier = supply("A", 90);
+        BuyerProjectDO project = project("FROZEN_HIGH");
+        currentProjectPrice(listing(project), 90L);
+        publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
+        assertThat(((CurrentSupplyEligibilityReader.ProjectEligibility) readPricedProject(project.getId(), 110L))
+                .confirmed()).isTrue();
+    }
+
+    @Test void catalogWithoutCurrentPriceFailsClosedWithoutPublishingAnything() {
+        SupplierDO supplier = supply("A", 90);
+        BuyerProjectDO project = project("UNPRICED");
+        ProjectListingDO listing = listing(project);
+        jdbc.update("UPDATE sc_project_sku_pricing SET current_version_id=NULL,pricing_status='UNPRICED' WHERE listing_id=?",
+                listing.getId());
+        publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
+        long versions = jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_sku_pricing_version", Long.class);
+        long quotes = jdbc.queryForObject("SELECT COUNT(*) FROM sc_standard_pricing_quote", Long.class);
+        var result = (CurrentSupplyEligibilityReader.ProjectEligibility) readPricedProject(project.getId(), null);
+        assertThat(result.confirmed()).isFalse();
+        assertThat(result.reasonCodes()).contains("DISTRIBUTION_PRICE_NOT_READY");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_sku_pricing_version", Long.class)).isEqualTo(versions);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_standard_pricing_quote", Long.class)).isEqualTo(quotes);
     }
 
     @Test void noUsableProjectUsesNullDefaultAndRemovedProjectsDoNotLeak() {
@@ -364,8 +418,14 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
 
     private Object readProject(Long projectId, Map<String, RoutingInput.CandidateFacts> facts) {
         return call(reader(), "readProject", RoutingInput.class, new RoutingInput(buyer.getId(), projectId,
-                sku.getId(), "DIRECT_RECHARGE", 1, now.minusYears(1), facts));
+                sku.getId(), "DIRECT_RECHARGE", 1, now.minusYears(1), facts, null, 100L));
     }
+
+    private Object readPricedProject(Long projectId, Long price) {
+        return call(reader(), "readProject", RoutingInput.class, new RoutingInput(buyer.getId(), projectId,
+                sku.getId(), "DIRECT_RECHARGE", 1L, now.minusYears(1), Map.of(), null, price));
+    }
+
     private Object readBuyer() { return call(reader(), "readBuyer", Long.class, product.getId()); }
 
     private static Object call(Object target, String name, Class<?> parameter, Object argument) {
@@ -407,7 +467,43 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
                 .publishedBy(1L).publishedAt(now).createdAt(now).build();
         context.getBean(ProjectListingVersionMapper.class).insert(version);
         jdbc.update("UPDATE sc_project_listing SET current_version_id=? WHERE id=?", version.getId(), listing.getId());
+        currentProjectPrice(listing, 100L);
         return listing;
+    }
+
+    private void currentProjectPrice(ProjectListingDO listing, long price) {
+        var pricingMapper = context.getBean(ProjectSkuPricingMapper.class);
+        ProjectSkuPricingDO pricing = pricingMapper.selectByListingId(listing.getId());
+        if (pricing == null) {
+            pricing = ProjectSkuPricingDO.builder().listingId(listing.getId())
+                    .pricingStatus("READY").version(0L).createdAt(now).updatedAt(now).build();
+            pricingMapper.insert(pricing);
+        }
+        var previous = context.getBean(ProjectSkuPricingVersionMapper.class).selectLatest(pricing.getId());
+        var buyerPricing = context.getBean(BuyerSkuPricingMapper.class).selectByBuyerProductId(product.getId());
+        ProjectSkuPricingVersionDO version = ProjectSkuPricingVersionDO.builder().pricingId(pricing.getId())
+                .versionNo(previous == null ? 1 : previous.getVersionNo() + 1)
+                .buyerPricingVersionId(buyerPricing.getCurrentVersionId()).overrideJson("{}").effectiveConfigJson("{}")
+                .marketPriceCents(1000L).suggestedSalePriceCents(1000L).supplyPriceCents(100L)
+                .distributionPriceCents(price).salesPriceCents(1000L).pricingStatus("READY")
+                .currency("CNY").publishedAt(now).createdAt(now).build();
+        context.getBean(ProjectSkuPricingVersionMapper.class).insert(version);
+        jdbc.update("UPDATE sc_project_sku_pricing SET current_version_id=? WHERE id=?", version.getId(), pricing.getId());
+    }
+
+    private void currentBuyerPrice(long price) {
+        BuyerSkuPricingDO pricing = BuyerSkuPricingDO.builder().buyerProductId(product.getId())
+                .pricingStatus("READY").version(0L).createdAt(now).updatedAt(now).build();
+        context.getBean(BuyerSkuPricingMapper.class).insert(pricing);
+        BuyerSkuPricingVersionDO version = BuyerSkuPricingVersionDO.builder().pricingId(pricing.getId())
+                .versionNo(1).platformPricingVersionId(1L).overrideJson("{}").effectiveConfigJson("{}")
+                .distributionRuleJson("{}").salesRuleJson("{}").serviceFeeRuleJson("{}")
+                .hideRuleJson("{}").taxMetadataJson("{}")
+                .marketPriceCents(1000L).suggestedSalePriceCents(1000L).supplyPriceCents(100L)
+                .distributionPriceCents(price).salesPriceCents(1000L).pricingStatus("READY")
+                .currency("CNY").publishedAt(now).createdAt(now).build();
+        context.getBean(BuyerSkuPricingVersionMapper.class).insert(version);
+        jdbc.update("UPDATE sc_buyer_sku_pricing SET current_version_id=? WHERE id=?", version.getId(), pricing.getId());
     }
 
     private SupplierDO supply(String code, int score) {

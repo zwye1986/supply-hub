@@ -17,7 +17,8 @@ import java.util.List;
 
 /** 显式Bean集成测试共用真实资格解析器；白名单仍取测试配置，空配置保持拒绝。 */
 @Configuration(proxyBeanMethods = false)
-@Import(SuggestedSalePriceResolver.class)
+@Import({SuggestedSalePriceResolver.class,
+        com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService.class})
 public class SupplierEligibilityTestConfiguration {
     @Bean @ConditionalOnMissingBean
     SupplierOfferEligibilityService supplierOfferEligibilityService(SupplierMapper suppliers,

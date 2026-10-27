@@ -533,7 +533,7 @@ public class ProductCatalogQueryService {
 
         // 1. SKU 商品状态 / 兑换方式 / 市场价区间预过滤。
         // 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#419-管理端商品列表聚合查询get-supply-chainproductsmanagement-page
-        if (excludeAddedSupplierOffers || query.status() != null || fulfillmentType != null
+        if (excludeAddedSupplierOffers || query.status() != null || hasText(query.unshelveMode()) || fulfillmentType != null
                 || query.marketPriceMin() != null || query.marketPriceMax() != null) {
             LambdaQueryWrapper<PlatformSkuDO> skuWrapper = managementSkuFilter(query, fulfillmentType);
             List<PlatformSkuDO> matchedSkus = skuMapper.selectList(skuWrapper);
@@ -603,13 +603,9 @@ public class ProductCatalogQueryService {
         // 3. SPU 主查询
         LambdaQueryWrapper<PlatformSpuDO> spuWrapper = new LambdaQueryWrapper<PlatformSpuDO>()
                 .ne(PlatformSpuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode())
-                // 新增供应商合作准入在分页前强制父商品上架，普通管理列表不限制父状态。
-                // 设计见 docs/superpowers/specs/2026-10-11-platform-product-batch-shelf-sync-design.md#6-合作选品一致性。
-                .eq(excludeAddedSupplierOffers, PlatformSpuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
                 .eq(query.brandId() != null, PlatformSpuDO::getBrandId, query.brandId())
                 .in(!filterCategoryIds.isEmpty(), PlatformSpuDO::getPrimaryCategoryId, filterCategoryIds)
                 .in(!productTypes.isEmpty(), PlatformSpuDO::getProductType, productTypes)
-                .eq(hasText(query.unshelveMode()), PlatformSpuDO::getUnshelveMode, query.unshelveMode())
                 .ge(query.updateTimeStart() != null, PlatformSpuDO::getUpdatedAt, query.updateTimeStart())
                 .le(query.updateTimeEnd() != null, PlatformSpuDO::getUpdatedAt, query.updateTimeEnd())
                 .in(candidateSpuIds != null, PlatformSpuDO::getId, candidateSpuIds)
@@ -747,7 +743,10 @@ public class ProductCatalogQueryService {
                         sku.getSkuInventory() == null ? 0L : sku.getSkuInventory(),
                         sku.getFulfillmentType(),
                         fulfillmentDisplay,
-                        sku.getStatus(), suggestedPrices.get(sku.getId())
+                        sku.getStatus(), sku.getUnshelveMode(),
+                        UnshelveMode.fromCode(sku.getUnshelveMode()) == null ? null
+                                : UnshelveMode.fromCode(sku.getUnshelveMode()).getChineseName(),
+                        sku.getUnshelveReason(), suggestedPrices.get(sku.getId())
                 ));
             }
             if (skuItems.isEmpty()) {
@@ -811,7 +810,7 @@ public class ProductCatalogQueryService {
         return new LambdaQueryWrapper<PlatformSkuDO>()
                 .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode())
                 .eq(query.status() != null, PlatformSkuDO::getStatus, query.status())
-                .eq(Boolean.TRUE.equals(query.excludeAddedSupplierOffers()), PlatformSkuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
+                .eq(hasText(query.unshelveMode()), PlatformSkuDO::getUnshelveMode, query.unshelveMode())
                 .eq(fulfillmentType != null, PlatformSkuDO::getFulfillmentType, fulfillmentType)
                 .ge(query.marketPriceMin() != null, PlatformSkuDO::getMarketPrice, query.marketPriceMin())
                 .le(query.marketPriceMax() != null, PlatformSkuDO::getMarketPrice, query.marketPriceMax());
@@ -876,7 +875,7 @@ public class ProductCatalogQueryService {
         }
         ProductCategoryCoverageService.CoverageResolver coverage = categoryCoverageService.loadResolver();
         return spuMapper.selectList(new LambdaQueryWrapper<PlatformSpuDO>()
-                        .eq(PlatformSpuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
+                        .ne(PlatformSpuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode())
                         .in(PlatformSpuDO::getProductType, productTypes)).stream()
                 .filter(spu -> SupplierSupplyScopeMatcher.match(scopes, spu, coverage).matched())
                 .map(PlatformSpuDO::getId).collect(Collectors.toSet());
@@ -1004,8 +1003,8 @@ public class ProductCatalogQueryService {
             @Schema(description = "当前有效销售建议价，单位CNY分；供应价规则待计算或失败时为空", nullable = true) Long suggestedSalePrice,
             @Schema(description = "SKU销售建议价生成规则", allOf = SuggestedSalePriceRuleView.class)
             SuggestedSalePriceRuleView suggestedSalePriceRule,
-            @Schema(description = "当前最低有效供货价，单位CNY分。供应商须启用，Offer须已发布；"
-                    + "仅取结构有效且满足一期数量1的当前已发布版本冻结单价，多条取最低；没有有效报价为空，0是有效价格")
+            @Schema(description = "当前最低有效供货价，单位CNY分。供应商须启用，合作商业条款须生效；"
+                    + "满足一期数量1，多条取最低；历史NULL修订按已发布版本读取，没有有效报价为空，0是有效价格")
             Long supplyPrice,
             @Schema(description = "不含税供货价，单位CNY分") Long supplyPriceExclusive,
             @Schema(description = "是否含税：1含税，0不含税；仅记录展示，不参与价格计算；标准商品结算以分销商/项目通用定价为准") Boolean taxIncluded,
@@ -1018,6 +1017,9 @@ public class ProductCatalogQueryService {
             @Schema(description = "履约方式中文展示名称") String fulfillmentTypeDisplay,
             @JsonFormat(shape = JsonFormat.Shape.STRING)
             @Schema(description = "SKU管理状态：0草稿，10启用，20停用；字典值以字符串返回", type = "string") Short status,
+            @Schema(description = "下架方式：MANUAL_UNSHELVE手动下架，SYSTEM_UNSHELVE系统下架") String unshelveMode,
+            @Schema(description = "下架方式中文名称") String unshelveModeDisplay,
+            @Schema(description = "下架原因：MANUAL人工下架，NO_NORMAL_SUPPLIER无正常合作供应商，LEGACY_PARENT_BLOCKED历史父级阻断") String unshelveReason,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)

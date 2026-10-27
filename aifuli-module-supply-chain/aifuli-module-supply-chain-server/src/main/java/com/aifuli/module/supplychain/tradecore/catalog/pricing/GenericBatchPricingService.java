@@ -134,7 +134,7 @@ public class GenericBatchPricingService {
     }
 
     @Transactional(transactionManager = TX, rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
-    public void savePlatform(List<String> skuCodes, PricingConfig config, Long operatorId) {
+    public List<PricingPreview> savePlatform(List<String> skuCodes, PricingConfig config, Long operatorId) {
         com.aifuli.module.supplychain.tradecore.supply.application.SupplierLifecycleTransactions.requireReadCommitted();
         List<String> codes = normalize(skuCodes);
         log.info("商品默认批量定价保存 skuCount={} operatorId={}", codes.size(), operatorId);
@@ -160,6 +160,10 @@ public class GenericBatchPricingService {
                     item.dependencies(), item.result(), operatorId, now);
             rebuildBuyers(item.sku(), version, operatorId, now);
         }
+        // 返回本事务锁后真正发布的结果，不以保存后的另一次试算冒充本次定价事实。
+        // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#62-保存交互。
+        return calculated.stream().map(item -> toPreview(item.sku().getSkuCode(), item.sku().getSkuCode(),
+                item.dependencies(), item.result())).toList();
     }
 
     /**
@@ -232,7 +236,7 @@ public class GenericBatchPricingService {
     }
 
     @Transactional(transactionManager = TX, rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
-    public void saveBuyer(String buyerCode, List<String> productCodes, ProjectOverrides overrides, Long operatorId) {
+    public List<PricingPreview> saveBuyer(String buyerCode, List<String> productCodes, ProjectOverrides overrides, Long operatorId) {
         com.aifuli.module.supplychain.tradecore.supply.application.SupplierLifecycleTransactions.requireReadCommitted();
         List<String> codes = normalize(productCodes);
         log.info("通用批量定价保存 buyerCode={} skuCount={} operatorId={}", buyerCode, codes.size(), operatorId);
@@ -259,6 +263,8 @@ public class GenericBatchPricingService {
                     item.dependencies(), item.result(), operatorId, now);
             rebuildInheritedProjects(item.context(), buyerVersion, operatorId, now);
         }
+        return calculated.stream().map(item -> toPreview(item.context().product().getBuyerProductCode(),
+                item.context().sku().getSkuCode(), item.dependencies(), item.result())).toList();
     }
 
     @Transactional(transactionManager = TX, readOnly = true)
@@ -281,7 +287,7 @@ public class GenericBatchPricingService {
     }
 
     @Transactional(transactionManager = TX, rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
-    public void saveProject(String projectCode, List<String> listingCodes,
+    public List<PricingPreview> saveProject(String projectCode, List<String> listingCodes,
                             ProjectOverrides overrides, Long operatorId) {
         com.aifuli.module.supplychain.tradecore.supply.application.SupplierLifecycleTransactions.requireReadCommitted();
         List<String> codes = normalize(listingCodes);
@@ -307,6 +313,8 @@ public class GenericBatchPricingService {
             publishProject(item.context().listing(), item.buyerVersion(), normalized, item.effective(),
                     item.dependencies(), item.result(), operatorId, now);
         }
+        return calculated.stream().map(item -> toPreview(item.context().listing().getListingCode(),
+                item.context().sku().getSkuCode(), item.dependencies(), item.result())).toList();
     }
 
     /**
@@ -320,7 +328,7 @@ public class GenericBatchPricingService {
         PlatformSkuDO sku = skuMapper.selectByCode(platformSkuCode);
         PlatformSpuDO spu = sku == null ? null : spuMapper.selectById(sku.getSpuId());
         if (sku == null || sku.getStatus() != CatalogEntityStatus.ACTIVE.getCode()
-                || spu == null || spu.getStatus() != CatalogEntityStatus.ACTIVE.getCode()) {
+                || spu == null || spu.getStatus() == CatalogEntityStatus.ARCHIVED.getCode()) {
             throw new ProductNotSaleableException("platform SKU is not currently saleable");
         }
         BuyerProductDO product = buyerProductMapper.selectByBuyerAndSku(project.getBuyerId(), sku.getId());
@@ -337,7 +345,7 @@ public class GenericBatchPricingService {
         sku = reloadPricingSku(sku.getId());
         PlatformSpuDO currentSpu = spuMapper.selectById(sku.getSpuId());
         if (sku.getStatus() != CatalogEntityStatus.ACTIVE.getCode() || currentSpu == null
-                || currentSpu.getStatus() != CatalogEntityStatus.ACTIVE.getCode()) {
+                || currentSpu.getStatus() == CatalogEntityStatus.ARCHIVED.getCode()) {
             throw new ProductNotSaleableException("platform SKU is not currently saleable");
         }
         BuyerConfigSnapshot buyer = requireBuyerConfig(product.getId(), true);
@@ -807,10 +815,10 @@ public class GenericBatchPricingService {
     }
 
     /**
-     * 人工默认定价的权威准入：SKU 与所属 SPU 必须同时启用；不存在与状态拒绝分别返回稳定业务错误。
+     * 人工默认定价的权威准入：SKU 须上架，所属 SPU 须存在且未归档；不存在与状态拒绝分别返回稳定业务错误。
      * 预览只读，保存锁定 SKU 后对整批完成检查再发布版本；本层继续上抛，不重复记录异常堆栈。
      * 此守卫不用于审计读取和复合保存首版自动初始化，不能把草稿的系统默认定价与人工定价混为一谈。
-     * 设计见 {@code docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#6-管理端接口}。
+     * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#31-sku-是唯一平台上下架状态}。
      */
     private PlatformSkuDO requireSku(String code, boolean forUpdate) {
         return requireSku(code, forUpdate ? skuMapper.selectByCodeForUpdate(code) : skuMapper.selectByCode(code));
@@ -825,7 +833,7 @@ public class GenericBatchPricingService {
             throw exception(PLATFORM_SPU_NOT_FOUND);
         }
         if (!Objects.equals(sku.getStatus(), CatalogEntityStatus.ACTIVE.getCode())
-                || !Objects.equals(spu.getStatus(), CatalogEntityStatus.ACTIVE.getCode())) {
+                || Objects.equals(spu.getStatus(), CatalogEntityStatus.ARCHIVED.getCode())) {
             throw exception(PLATFORM_SKU_PRICING_NOT_ALLOWED, code);
         }
         return sku;

@@ -86,6 +86,10 @@ public class PlatformSkuDO {
     private String resultSchemaCode;
     private Integer resultSchemaVersion;
     private Short status;
+    /** 下架方式：MANUAL_UNSHELVE手动下架，SYSTEM_UNSHELVE系统下架。 */
+    private String unshelveMode;
+    /** 下架原因：MANUAL人工下架，NO_NORMAL_SUPPLIER无正常合作供应商，LEGACY_PARENT_BLOCKED历史父级阻断。 */
+    private String unshelveReason;
     @Version
     private Long version;
     private Long createdBy;

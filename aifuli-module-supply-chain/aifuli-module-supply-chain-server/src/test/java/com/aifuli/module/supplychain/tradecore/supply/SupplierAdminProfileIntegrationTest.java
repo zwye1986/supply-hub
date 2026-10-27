@@ -6,6 +6,7 @@ import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
 import com.aifuli.module.supplychain.interfaceapi.admin.SupplierAdminController;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
@@ -231,7 +232,7 @@ class SupplierAdminProfileIntegrationTest {
             command.changeStatus(supplierCode, SupplierStatus.BLACKLIST, 1L);
             command.changeStatus(supplierCode, SupplierStatus.ACTIVE, 1L);
 
-            seedCatalog(catalog);
+            seedCatalog(catalog, context.getBean(CategoryCommandService.class));
             scopes.replaceAll(supplierCode, List.of(new ScopeLine(
                     "MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT", "H5"), 100L, 101L)), 1L);
             var savedScopes = query.listSupplyScopes(supplierCode);
@@ -265,38 +266,38 @@ class SupplierAdminProfileIntegrationTest {
                     .doesNotContain(offerNos.getFirst());
 
             List<String> readded = offers.createDrafts(supplierCode, List.of(
-                    // 重新选品建立新的下架身份；未退役身份的外部编码唯一，旧退役身份与冻结版本继续保留。
-                    // 设计见docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则。
+                    // 重加商业保存即生效，但不恢复已下架SKU；旧退役身份与冻结版本继续保留。
+                    // 设计见docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#53-旧合作状态与旧接口。
                     new DraftLine("SKU_001_100", "FIXED", 9_500L, null, null, "API_DIRECT", 80L, 1L, "QNM-SKU-001-100-RE")), 1L);
             assertThat(readded).hasSize(1);
             List<SupplierOfferDO> live = offers.listLive(supplierCode);
             assertThat(live).hasSize(2);
             assertThat(live).extracting(SupplierOfferDO::getStatus)
-                    .containsOnly(OfferStatus.SUSPENDED.getCode());
+                    .containsOnly(OfferStatus.PUBLISHED.getCode());
 
             String patchOfferNo = offerNos.get(1);
-            offers.changeOfferStatus(supplierCode, patchOfferNo, OfferStatus.SUSPENDED, 1L);
+            for (OfferStatus target : List.of(OfferStatus.SUSPENDED, OfferStatus.PUBLISHED)) {
+                assertThatThrownBy(() -> offers.changeOfferStatus(supplierCode, patchOfferNo, target, 1L))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("合作保存");
+            }
+            org.mockito.Mockito.verify(context.getBean(SupplierOfferPublicationService.class), org.mockito.Mockito.never())
+                    .listOnShelf(org.mockito.ArgumentMatchers.any());
             assertThat(offers.listLive(supplierCode)).filteredOn(row -> patchOfferNo.equals(row.getOfferNo()))
                     .extracting(SupplierOfferDO::getStatus)
-                    .containsExactly(OfferStatus.SUSPENDED.getCode());
-            offers.changeOfferStatus(supplierCode, patchOfferNo, OfferStatus.PUBLISHED, 1L);
-            // 本上下文的发布编排为mock：验证旧PATCH必须委派，不能直接将状态改为上架。
-            // 真实冻结/绑定/状态切换与失败回滚由SupplierOfferLifecycleIntegrationTest覆盖。
-            org.mockito.Mockito.verify(context.getBean(SupplierOfferPublicationService.class)).listOnShelf(
-                    org.mockito.ArgumentMatchers.argThat(publishCommand -> supplierCode.equals(publishCommand.supplierCode())
-                            && patchOfferNo.equals(publishCommand.offerNo()) && Long.valueOf(1L).equals(publishCommand.operatorId())));
-            assertThat(offers.listLive(supplierCode)).filteredOn(row -> patchOfferNo.equals(row.getOfferNo()))
-                    .extracting(SupplierOfferDO::getStatus)
-                    .containsExactly(OfferStatus.SUSPENDED.getCode());
+                    .containsExactly(OfferStatus.PUBLISHED.getCode());
+            var currentItems = offers.page(supplierCode, null, null, null, 1, 20).getList();
+            assertThat(currentItems).filteredOn(item -> readded.getFirst().equals(item.offerNo()))
+                    .extracting(OfferListItem::platformSkuStatus).containsExactly(CatalogEntityStatus.INACTIVE.getCode());
         }
     }
 
-    private static void seedCatalog(ProductCatalogCommandService catalog) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
-        catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
-                "CAT_001", "权益商品", null, 0, 1L));
+        categories.create(new CategoryCommandService.CreateCommand(
+                "CAT_001", "权益商品", "MOVIE", null, null, 0, (short) 1,
+                CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
                 "CAT_001_001", "卡券", "CAT_001", 0, 1L));
@@ -308,15 +309,12 @@ class SupplierAdminProfileIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_200", "SPU_001", "电影票 200", FulfillmentType.DIRECT_RECHARGE.name(),
                 20_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_200", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static CreateSupplierProfileCommand createCommand(String name, String creditCode, long opening) {

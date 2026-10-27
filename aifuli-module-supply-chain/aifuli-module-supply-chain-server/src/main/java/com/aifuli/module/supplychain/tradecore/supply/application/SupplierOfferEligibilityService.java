@@ -5,6 +5,7 @@ import com.aifuli.module.supplychain.supplieradapter.metadata.*;
 import com.aifuli.module.supplychain.supplieradapter.metadata.SupplierConnectorCapabilityMapper;
 import com.aifuli.module.supplychain.tradecore.account.domain.Money;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductSellabilityService;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.StandardPricingQuoteService;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
@@ -23,9 +24,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 /**
- * 供应商合作商品发布资格与有效供给（结构有效性）统一解析服务。
- * 平台定价与下单路由严格共用本结构有效性守卫；合作商品列表调用本服务获取发布资格诊断。
- * 设计见 {@code docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#32-闭环二路由与定价资格统一结构有效性}。
+ * 商业供给与执行资格分别解析：商业成本不依赖技术就绪，执行必须满足真实快照与当前商业一致。
+ * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#32-正常合作供给与执行资格分开。
  */
 @Service
 @Slf4j
@@ -48,6 +48,77 @@ public class SupplierOfferEligibilityService {
     private final AdapterTypeAllowList adapterTypeAllowList;
     private final AdapterMetadataRegistry metadataRegistry;
 
+    @jakarta.annotation.Resource(name = "supplyChainSqlSessionFactory")
+    private org.apache.ibatis.session.SqlSessionFactory sqlSessionFactory;
+
+    /** 商业事实不是履约版本；新条款不得构造带假技术ID的版本。 */
+    public record CommercialTerms(Long unitPriceCents, String externalSkuCode, Long minQuantity,
+                                  Long maxQuantity, Long quantityStep) {
+        public boolean supports(long quantity) {
+            return minQuantity != null && minQuantity > 0 && maxQuantity != null
+                    && quantityStep != null && quantityStep > 0 && quantity >= minQuantity
+                    && quantity <= maxQuantity && (quantity - minQuantity) % quantityStep == 0;
+        }
+    }
+
+    /**
+     * 当前身份修订为权威；NULL历史只读取真实已生效版本，绝不激活遗留身份草稿。
+     * 悬空或错归属指针是损坏引用，不降级成普通依赖缺失。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#51-当前商业事实的唯一来源。
+     */
+    public static CommercialTerms commercialTerms(SupplierOfferDO offer, SupplierOfferVersionDO version,
+                                                   LocalDateTime at) {
+        if (offer == null || at == null) return null;
+        if (offer.getCurrentVersionId() != null && (version == null
+                || !Objects.equals(offer.getCurrentVersionId(), version.getId())
+                || !Objects.equals(offer.getId(), version.getOfferId()))) {
+            throw new IllegalStateException("Current offer version is missing or ownership mismatched");
+        }
+        if (!Objects.equals(offer.getStatus(), OfferStatus.PUBLISHED.getCode())) return null;
+        if (offer.getCommercialRevision() != null) {
+            if (offer.getCommercialRevision() <= 0) throw new IllegalStateException("Invalid commercial revision");
+            if (!OfferPriceMode.FIXED.name().equals(offer.getPriceMode())
+                    || offer.getDraftUnitPrice() == null || offer.getDraftUnitPrice() <= 0
+                    || offer.getExternalSkuCode() == null || offer.getExternalSkuCode().isBlank()
+                    || offer.getOfferSupplyMode() == null) return null;
+            CommercialTerms terms = new CommercialTerms(offer.getDraftUnitPrice(), offer.getExternalSkuCode(),
+                    offer.getDraftMinQuantity(), offer.getDraftMaxQuantity(), 1L);
+            return terms.minQuantity() != null && terms.supports(terms.minQuantity()) ? terms : null;
+        }
+        if (version == null || version.getValidFrom() == null || version.getValidFrom().isAfter(at)
+                || (version.getValidTo() != null && !version.getValidTo().isAfter(at))
+                || !Money.CURRENCY_CNY.equals(version.getCurrency())
+                || version.getSupplierSettlementUnitPrice() == null || version.getSupplierSettlementUnitPrice() < 0) return null;
+        return new CommercialTerms(version.getSupplierSettlementUnitPrice(), version.getExternalSkuCode(),
+                version.getMinQuantity(), version.getMaxQuantity(), version.getQuantityStep());
+    }
+
+    /** 新执行必须匹配修订及全部商业冻结字段；历史NULL继续保留原版本权威。 */
+    public static boolean matchesCurrentCommercial(SupplierOfferDO offer, SupplierOfferVersionDO version) {
+        if (offer == null || version == null) return false;
+        return offer.getCommercialRevision() == null || (OfferPriceMode.FIXED.name().equals(offer.getPriceMode())
+                && Objects.equals(offer.getCommercialRevision(), version.getCommercialRevision())
+                && Objects.equals(offer.getDraftUnitPrice(), version.getSupplierSettlementUnitPrice())
+                && Objects.equals(offer.getExternalSkuCode(), version.getExternalSkuCode())
+                && Objects.equals(offer.getDraftMinQuantity(), version.getMinQuantity())
+                && Objects.equals(offer.getDraftMaxQuantity(), version.getMaxQuantity())
+                && Objects.equals(version.getQuantityStep(), 1L)
+                && Money.CURRENCY_CNY.equals(version.getCurrency()));
+    }
+
+    /**
+     * 供人工上架与最后供给退出共用，不要求SKU上架、连接器、能力或库存。
+     * 锁后清理本供应链会话一级缓存，保证RC读取等待期间其它供应商提交的事实。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#8-事务并发与所有权。
+     */
+    public boolean hasNormalSupply(Long skuId, LocalDateTime at) {
+        if (sqlSessionFactory != null) {
+            Object resource = org.springframework.transaction.support.TransactionSynchronizationManager.getResource(sqlSessionFactory);
+            if (resource instanceof org.mybatis.spring.SqlSessionHolder holder) holder.getSqlSession().clearCache();
+        }
+        return skuId != null && resolveCommercialPrices(List.of(skuId), at, false).containsKey(skuId);
+    }
+
     public record PublishEligibility(boolean canPublish, String publishBlockedReason) {
         public static PublishEligibility allowed() {
             return new PublishEligibility(true, null);
@@ -67,8 +138,9 @@ public class SupplierOfferEligibilityService {
     }
 
     /**
-     * 校验 Offer 列表项是否满足发布前置条件（纯只读，不写数据库，不发外部网络）。
-     * 供合作商品列表前端展示按钮可用性及 Tooltip 提示。
+     * 兼容旧列表的技术诊断（纯只读，不写库、不外呼），不授权已停用的业务上下架接口。
+     * 商业保存和首次SKU上架不依赖该诊断；执行准入仍由结构资格判定。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#53-旧合作状态与旧接口。
      */
     public PublishEligibility checkPublishEligibility(SupplierOfferDO offer, SupplierDO supplier,
                                                       PlatformSkuDO sku, PlatformSpuDO spu) {
@@ -132,8 +204,8 @@ public class SupplierOfferEligibilityService {
     }
 
     /**
-     * 判定报价是否满足「结构有效性」（Structural Validity）。
-     * 定价与路由严格共用此规则。
+     * 判定真实执行快照的结构资格，并验证其与当前商业修订/字段一致。
+     * 仅供路由及履约资格使用；定价成本走独立商业解析，不能再被技术配置阻断。
      */
     public boolean isStructurallyEligible(SupplierOfferDO offer,
                                          SupplierDO supplier,
@@ -155,7 +227,8 @@ public class SupplierOfferEligibilityService {
         }
         if (version == null || offer.getCurrentVersionId() == null
                 || !Objects.equals(offer.getCurrentVersionId(), version.getId())
-                || !Objects.equals(offer.getId(), version.getOfferId())) {
+                || !Objects.equals(offer.getId(), version.getOfferId())
+                || !matchesCurrentCommercial(offer, version)) {
             return false;
         }
         if (version.getValidFrom() == null || at == null
@@ -237,8 +310,8 @@ public class SupplierOfferEligibilityService {
     }
 
     /**
-     * 解析指定平台 SKU 的所有结构有效候选版本。
-     * 供 GenericBatchPricingService 调用。
+     * 解析指定平台SKU的真实可执行候选版本，供路由及只读履约资格调用。
+     * 通用定价应调用最低商业供货价解析，不以这些执行候选决定商业成本。
      */
     public List<EligibleOfferCandidate> resolveEligibleCandidates(Long platformSkuId, LocalDateTime now) {
         if (platformSkuId == null || now == null) {
@@ -252,10 +325,37 @@ public class SupplierOfferEligibilityService {
      * 供 ProductCatalogQueryService、PlatformSkuQueryService 调用。
      */
     public Map<Long, Long> resolveMinimumSupplyPrices(Collection<Long> platformSkuIds, LocalDateTime now) {
+        return resolveCommercialPrices(platformSkuIds, now, true);
+    }
+
+    private Map<Long, Long> resolveCommercialPrices(Collection<Long> platformSkuIds, LocalDateTime now, boolean quantityOne) {
         Map<Long, Long> prices = new HashMap<>();
-        for (EligibleOfferCandidate candidate : resolveEligibleCandidates(platformSkuIds, now)) {
-            if (isQuantityEligible(candidate.version(), StandardPricingQuoteService.SUPPORTED_QUANTITY)) {
-                prices.merge(candidate.offer().getPlatformSkuId(), candidate.settlementUnitPrice(), Math::min);
+        if (platformSkuIds == null || platformSkuIds.isEmpty() || now == null) return prices;
+        Map<Long, PlatformSkuDO> skus = skuMapper.selectBatchIds(platformSkuIds).stream()
+                .collect(Collectors.toMap(PlatformSkuDO::getId, sku -> sku));
+        Set<Long> spuIds = skus.values().stream().map(PlatformSkuDO::getSpuId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, PlatformSpuDO> spus = spuIds.isEmpty() ? Map.of() : spuMapper.selectBatchIds(spuIds).stream()
+                .collect(Collectors.toMap(PlatformSpuDO::getId, spu -> spu));
+        var offers = offerMapper.selectList(new LambdaQueryWrapper<SupplierOfferDO>()
+                .in(SupplierOfferDO::getPlatformSkuId, platformSkuIds).eq(SupplierOfferDO::getStatus, OfferStatus.PUBLISHED.getCode()));
+        Set<Long> supplierIds = offers.stream().map(SupplierOfferDO::getSupplierId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, SupplierDO> suppliers = supplierIds.isEmpty() ? Map.of() : supplierMapper.selectBatchIds(supplierIds).stream()
+                .collect(Collectors.toMap(SupplierDO::getId, supplier -> supplier));
+        Set<Long> versionIds = offers.stream().map(SupplierOfferDO::getCurrentVersionId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, SupplierOfferVersionDO> versions = versionIds.isEmpty() ? Map.of() : offerVersionMapper.selectBatchIds(versionIds).stream()
+                .collect(Collectors.toMap(SupplierOfferVersionDO::getId, version -> version));
+        for (SupplierOfferDO offer : offers) {
+            CommercialTerms terms = commercialTerms(offer,
+                    offer.getCurrentVersionId() == null ? null : versions.get(offer.getCurrentVersionId()), now);
+            PlatformSkuDO sku = skus.get(offer.getPlatformSkuId());
+            PlatformSpuDO spu = sku == null ? null : spus.get(sku.getSpuId());
+            SupplierDO supplier = suppliers.get(offer.getSupplierId());
+            if (terms != null && terms.minQuantity() != null && terms.supports(terms.minQuantity())
+                    && (!quantityOne || terms.supports(StandardPricingQuoteService.SUPPORTED_QUANTITY))
+                    && supplier != null && Objects.equals(supplier.getStatus(), SupplierStatus.ACTIVE.getCode())
+                    && sku != null && sku.getStatus() != null && sku.getStatus() != CatalogEntityStatus.ARCHIVED.getCode()
+                    && spu != null && spu.getStatus() != null && spu.getStatus() != CatalogEntityStatus.ARCHIVED.getCode()) {
+                prices.merge(sku.getId(), terms.unitPriceCents(), Math::min);
             }
         }
         return prices;

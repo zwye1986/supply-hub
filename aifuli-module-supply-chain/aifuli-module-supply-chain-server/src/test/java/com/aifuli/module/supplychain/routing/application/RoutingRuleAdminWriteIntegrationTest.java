@@ -149,6 +149,9 @@ class RoutingRuleAdminWriteIntegrationTest {
                     .updatedBy(1L).updatedAt(seedNow).build();
             projectMapper.insert(project);
             PlatformSkuDO sku200 = skuMapper.selectByCode(SKU_200);
+            // 路由写测使用既存 ACTIVE 目录，不测试草稿首次合作上架流程。
+            sku200.setStatus(CatalogEntityStatus.ACTIVE.getCode());
+            skuMapper.updateById(sku200);
             // 双候选同价（500 分）且无评分：三策略打平，候选优先级裁决。
             createOfferFixture(SUPPLIER_A, "奇那梦写测", 500L, sku200, seedNow,
                     supplierMapper, credentialMapper, connectorMapper, connectorVersionMapper,
@@ -179,7 +182,7 @@ class RoutingRuleAdminWriteIntegrationTest {
             assertThat(before.supplierCodes()).containsExactly(SUPPLIER_A, SUPPLIER_B);
 
             RoutingInput routeInput = new RoutingInput(buyer.getId(), project.getId(), sku200.getId(),
-                    "DIRECT_RECHARGE", 1L, clock.now(), Map.of());
+                    "DIRECT_RECHARGE", 1L, clock.now(), Map.of(), null, 19_800L);
             SupplierRoutingApplicationService.RoutingSnapshot beforeRoute = routing.route(routeInput);
             assertThat(beforeRoute.decision().selectedCandidate().supplierCode()).isEqualTo(SUPPLIER_A);
             assertThat(beforeRoute.decision().reasonCode())
@@ -216,7 +219,7 @@ class RoutingRuleAdminWriteIntegrationTest {
 
             SupplierRoutingApplicationService.RoutingSnapshot afterRoute = routing.route(
                     new RoutingInput(buyer.getId(), project.getId(), sku200.getId(), "DIRECT_RECHARGE",
-                            1L, afterUpdateAt, Map.of()));
+                            1L, afterUpdateAt, Map.of(), null, 19_800L));
             assertThat(afterRoute.policyVersionId()).isEqualTo(effective.getFirst().getId());
             assertThat(afterRoute.decision().selected()).isTrue();
             assertThat(afterRoute.decision().selectedCandidate())
@@ -266,7 +269,7 @@ class RoutingRuleAdminWriteIntegrationTest {
 
             SupplierRoutingApplicationService.RoutingSnapshot projectRoute = routing.route(
                     new RoutingInput(buyer.getId(), project.getId(), sku200.getId(), "DIRECT_RECHARGE",
-                            1L, clock.now(), Map.of()));
+                            1L, clock.now(), Map.of(), null, 19_800L));
             assertThat(projectRoute.decision().selected()).isTrue();
             assertThat(projectRoute.decision().orderedCandidates())
                     .extracting(RoutingCandidate::supplierCode)
@@ -327,11 +330,9 @@ class RoutingRuleAdminWriteIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_001",
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "写测话费直充", null, null, "中台受理后不可自动退款或撤销", 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 SKU_200, "SPU_001", "写测话费直充 200 元",
                 "DIRECT_RECHARGE", 20_000L, "CNY", 1L));
-        catalog.changeSkuStatus(SKU_200, CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static void createOfferFixture(

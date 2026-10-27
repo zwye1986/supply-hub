@@ -108,7 +108,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
     }
 
     @Test
-    void differentSellableCategoryAllowsBothSelectionsCreateAndEditWithoutPublishingVersions() {
+    void differentSellableCategoryAllowsSelectionsAndImmediateCommercialSaveWithoutExecutionVersions() {
         Fixture f = fixture();
         var scope = scope(f, "PHYSICAL", "EQUITY_PRODUCT", leaf, 100L);
         var sku = sku(f, "EQUITY_PRODUCT", leaf);
@@ -120,15 +120,16 @@ class SupplierSupplyScopeMatchingIntegrationTest {
         var saved = context.getBean(SupplierOfferMapper.class).selectByNo(offerNo);
         assertThat(saved.getSupplyScopeId()).isEqualTo(scope.getId());
         assertThat(saved.getDraftMaxQuantity()).isEqualTo(100L);
-        assertThat(saved.getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
+        assertThat(saved.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+        assertThat(saved.getCommercialRevision()).isEqualTo(2L);
         assertThat(saved.getCurrentVersionId()).isNull();
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version WHERE offer_id=?", Long.class, saved.getId())).isZero();
-        assertThat(pricingVersions(sku)).isEqualTo(pricingBefore);
+        assertThat(pricingVersions(sku)).isGreaterThan(pricingBefore);
         assertThat(aggregate(f, 1, 20).getTotal()).isZero();
         assertThat(pool(f, 1, 20).getTotal()).isZero();
     }
 
-    /** 对应原始三SKU请求：同一SPU跨可售品类、只配父分类，整批新增默认下架。 */
+    /** 同一SPU跨可售品类、只配父分类，整批商业保存生效，不要求执行技术快照。 */
     @Test
     void batchCreatesAllThreeSkusInOneSpuUsingCrossCategoryParentScope() {
         Fixture f = fixture();
@@ -144,7 +145,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
             var offer = context.getBean(SupplierOfferMapper.class).selectByNo(no);
             assertThat(offer.getSupplyScopeId()).isEqualTo(scope.getId());
             assertThat(offer.getDraftMaxQuantity()).isEqualTo(500L);
-            assertThat(offer.getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
+            assertThat(offer.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
             assertThat(offer.getCurrentVersionId()).isNull();
         }
         // 退役后只恢复该SKU的选品资格，不改变其余两个已有合作商品的排除规则。
@@ -232,14 +233,14 @@ class SupplierSupplyScopeMatchingIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void parentAndChildStatusGuardsRemainEnforced(boolean parentInactive) {
+    void parentAndChildArchiveGuardsRemainEnforced(boolean parentArchived) {
         Fixture f = fixture();
         scope(f, "PHYSICAL", "EQUITY_PRODUCT", leaf, 100L);
         var sku = sku(f, "EQUITY_PRODUCT", leaf);
-        if (parentInactive) {
-            jdbc.update("UPDATE sc_platform_spu SET status=? WHERE id=?", CatalogEntityStatus.INACTIVE.getCode(), sku.getSpuId());
+        if (parentArchived) {
+            jdbc.update("UPDATE sc_platform_spu SET status=? WHERE id=?", CatalogEntityStatus.ARCHIVED.getCode(), sku.getSpuId());
         } else {
-            jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.INACTIVE.getCode(), sku.getId());
+            jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.ARCHIVED.getCode(), sku.getId());
         }
         assertThat(aggregate(f, 1, 20).getTotal()).isZero();
         assertThat(pool(f, 1, 20).getTotal()).isZero();
@@ -286,7 +287,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
                 assertThat(row.productType()).isEqualTo("EQUITY_PRODUCT");
                 assertThat(row.productClassification()).isEqualTo(replacement.code());
                 assertThat(row.maxQuantity()).isEqualTo(100L);
-                assertThat(row.status()).isEqualTo("SUSPENDED");
+                assertThat(row.status()).isEqualTo("PUBLISHED");
             });
         }
         assertThat(seen).containsExactlyInAnyOrderElementsOf(selected.stream().map(PlatformSkuDO::getSkuCode).toList());
@@ -420,7 +421,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
         assertThat(offers.page(f.supplier().getSupplierCode(), null, null, null, 1, 20).getTotal()).isZero();
         String newNo = offers.createPublished(f.supplier().getSupplierCode(), List.of(line(sku)), 1L).getFirst();
         assertThat(newNo).isNotEqualTo(no);
-        assertThat(context.getBean(SupplierOfferMapper.class).selectByNo(newNo).getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
+        assertThat(context.getBean(SupplierOfferMapper.class).selectByNo(newNo).getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
     }
 
     @Test
@@ -542,7 +543,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
     private static List<PlatformSkuDO> productSkus(Fixture f, String type, Category category, int count) {
         var lines = java.util.stream.IntStream.range(0, count).mapToObj(index ->
                 new SaveSkuLine(null, "范围规格" + index, "DIRECT_RECHARGE", 10000L, 10000L,
-                        10000L, 1L, 100L, CatalogEntityStatus.ACTIVE.getCode())).toList();
+                        10000L, 1L, 100L, CatalogEntityStatus.DRAFT.getCode())).toList();
         String spuCode = context.getBean(ProductCatalogCommandService.class).createProduct(new SaveSpuCommand(
                 null, f.keyword() + SEQUENCE.incrementAndGet(), null, brandId, category.id(), List.of(), "EQUITY", type,
                 category.code(), null, List.of(), null, null, "VIRTUAL", 1L, 100L, CatalogEntityStatus.ACTIVE.getCode(),
@@ -565,8 +566,10 @@ class SupplierSupplyScopeMatchingIntegrationTest {
     }
 
     private static com.aifuli.framework.common.pojo.PageResult<ProductCatalogQueryService.ProductManagementSpuItem> aggregate(Fixture f, int page, int size) {
+        // 供应商选品覆盖未归档三态，不再以旧的已上架限定掩盖范围结果。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#41-首次自动上架。
         return products.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(null, f.keyword(), null,
-                null, null, CatalogEntityStatus.ACTIVE.getCode(), null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, null,
                 f.supplier().getSupplierCode(), null, null, page, size, null, true));
     }
 

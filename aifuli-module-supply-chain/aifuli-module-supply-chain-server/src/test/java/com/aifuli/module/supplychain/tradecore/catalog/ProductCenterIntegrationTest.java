@@ -207,9 +207,10 @@ class ProductCenterIntegrationTest {
                             10_000L, 12_000L, 9_900L, SuggestedSalePriceRule.fixed(9_900L),
                             true, new BigDecimal("0.0600"), 1L, 10L,
                             true, "MONTH", 2L, true, true, "DAY", 2L, 1000L,
-                            CatalogEntityStatus.ACTIVE.getCode())), 1L));
+                            CatalogEntityStatus.DRAFT.getCode())), 1L));
 
             PlatformSkuDO platformSku = skuMapper.selectByCode("SKU_001_100");
+            assertThat(platformSku.getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode());
             assertThat(platformSku.getFaceValue()).isEqualTo(10_000L);
             assertThat(platformSku.getMarketPrice()).isEqualTo(12_000L);
             assertThat(platformSku.getSuggestedSalePrice()).isEqualTo(9_900L);
@@ -247,6 +248,11 @@ class ProductCenterIntegrationTest {
             assertThat(defaultConfig.hideRule().salesThresholdPercent()).isEqualByComparingTo("0");
             assertThat(defaultConfig.taxMetadata()).isEqualTo(
                     new TaxMetadata(false, PricingTaxRateCodes.NON_TAXABLE, "不征税"));
+            // 后续资料/定价回归使用独占库中的存量已上架规格；首次合作激活另由供给生命周期真实入口覆盖。
+            // 父SPU仍为草稿，证明其不再是第二个销售开关。
+            new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class)).update(
+                    "UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.ACTIVE.getCode(), platformSku.getId());
+            platformSku = skuMapper.selectById(platformSku.getId());
             assertManualPricingBatchAtomicity(context, platformSku, defaultConfig);
             LocalDateTime now = LocalDateTime.now();
             PlatformSettlementPriceVersionDO priceVersion = PlatformSettlementPriceVersionDO.builder()
@@ -291,7 +297,7 @@ class ProductCenterIntegrationTest {
             JsonNode createdJson = objectMapper.valueToTree(created);
             assertThat(createdJson.get("status").isTextual()).isTrue();
             assertThat(createdJson.get("status").asText())
-                    .isEqualTo(String.valueOf(CatalogEntityStatus.ACTIVE.getCode()));
+                    .isEqualTo(String.valueOf(CatalogEntityStatus.DRAFT.getCode()));
             assertThat(createdJson.get("skus").get(0).get("status").isTextual()).isTrue();
             assertThat(created.skus()).singleElement().satisfies(sku -> {
                 assertThat(sku.skuCode()).isEqualTo("SKU_001_100");
@@ -444,7 +450,7 @@ class ProductCenterIntegrationTest {
                     brandId,categoryId,List.of(),"EQUITY","EQUITY_PRODUCT","VIRTUAL_CARD",null,List.of(),"说明",
                     "详情","VIRTUAL","DIRECT_RECHARGE",1L,100L,CatalogEntityStatus.ACTIVE.getCode(),
                     List.of(new SaveSkuLine("SKU_002_001","无供给规格","DIRECT_RECHARGE",10000L,13000L,
-                            null,supplyRule,1L,10L,CatalogEntityStatus.ACTIVE.getCode())),1L));
+                            null,supplyRule,1L,10L,CatalogEntityStatus.DRAFT.getCode())),1L));
             assertThat(queryService.detail(pendingSpu).skus()).singleElement().satisfies(item -> {
                 assertThat(item.suggestedSalePrice()).isNull();
                 assertThat(item.suggestedSalePriceStatus()).isEqualTo("DEPENDENCY_MISSING");
@@ -456,17 +462,23 @@ class ProductCenterIntegrationTest {
 
             commandService.changeSkuStatus("SKU_001_100", CatalogEntityStatus.INACTIVE, 1L);
             commandService.changeSpuStatus(spuCode, CatalogEntityStatus.INACTIVE, 1L);
-            commandService.changeSpuStatus(spuCode, CatalogEntityStatus.ACTIVE, 1L);
+            assertThatThrownBy(() -> commandService.changeSpuStatus(spuCode, CatalogEntityStatus.ACTIVE, 1L))
+                    .isInstanceOf(ServiceException.class).hasMessageContaining("正常合作供应商");
             assertThat(queryService.detail(spuCode).skus()).singleElement().satisfies(sku -> {
                 assertThat(sku.status()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
                 assertThat(sku.effectiveSellable()).isFalse();
             });
+            PlatformSkuDO inactiveSku = skuMapper.selectByCode("SKU_001_100");
+            assertThat(inactiveSku.getUnshelveMode()).isEqualTo("MANUAL_UNSHELVE");
+            assertThat(inactiveSku.getUnshelveReason()).isEqualTo("MANUAL");
 
             assertThatThrownBy(() -> brandService.changeStatus(
                     brandCode, CatalogEntityStatus.ARCHIVED, 1L))
                     .isInstanceOf(RuntimeException.class);
 
-            assertDeletionReferences(context, spuCode, skuMapper.selectByCode("SKU_001_100"));
+            assertThatThrownBy(() -> commandService.deleteSku("SKU_001_100", 1L))
+                    .isInstanceOf(ServiceException.class);
+            assertDeletionReferences(context, pendingSpu, newSku);
         }
     }
 

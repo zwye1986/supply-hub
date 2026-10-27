@@ -136,7 +136,7 @@ public class PlatformSkuQueryService {
         }
 
         LambdaQueryWrapper<PlatformSpuDO> spuWrapper = new LambdaQueryWrapper<PlatformSpuDO>()
-                .eq(PlatformSpuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
+                .ne(PlatformSpuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode())
                 .eq(hasText(query.sellableCategory()), PlatformSpuDO::getSellableCategory, query.sellableCategory())
                 .eq(hasText(query.productType()), PlatformSpuDO::getProductType, query.productType())
                 .eq(hasText(query.productClassification()), PlatformSpuDO::getProductClassification,
@@ -166,7 +166,8 @@ public class PlatformSkuQueryService {
         }
 
         LambdaQueryWrapper<PlatformSkuDO> skuWrapper = new LambdaQueryWrapper<PlatformSkuDO>()
-                .eq(PlatformSkuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
+                .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode())
+                .eq(!hasText(query.supplierCode()), PlatformSkuDO::getStatus, CatalogEntityStatus.ACTIVE.getCode())
                 .in(PlatformSkuDO::getSpuId, spuIds)
                 .orderByDesc(PlatformSkuDO::getCreatedAt);
         if (keywordPresent) {

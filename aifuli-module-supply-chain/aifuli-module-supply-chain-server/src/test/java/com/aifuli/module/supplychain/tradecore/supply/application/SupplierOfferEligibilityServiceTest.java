@@ -81,13 +81,20 @@ class SupplierOfferEligibilityServiceTest {
     private SupplierConnectorCapabilityDO capability(String code) {
         return SupplierConnectorCapabilityDO.builder().connectorVersionId(6L).capabilityCode(code).enabled((short)1).build();
     }
+    @Test void commercialCostDoesNotRequireConnectorOrActiveSku() {
+        sku.setStatus((short) 0);
+        when(productSellabilityService.isSellable(any(), any())).thenReturn(false);
+        when(connectorMapper.selectBatchIds(any())).thenReturn(List.of());
+        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).containsEntry(3L, 100L);
+    }
     @Test void frozenQueryProfileRequiresQueryCapability() {
         version.setCompletionMode("QUERY");
-        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).isEmpty();
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).isEmpty();
+        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).containsEntry(3L,100L);
     }
     @Test void currentSkuTypeMustMatchFrozenPrimaryCapability() {
         sku.setFulfillmentType("DIRECT_RECHARGE");
-        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).isEmpty();
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).isEmpty();
     }
     @Test void minimumCostUsesSupportedQuantityOne() {
         version.setMinQuantity(2L);
@@ -112,10 +119,11 @@ class SupplierOfferEligibilityServiceTest {
     }
     @Test void foreignFrozenVersionIsExcludedEvenWithSamePrice() {
         version.setOfferId(999L);
-        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).isEmpty();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.resolveMinimumSupplyPrices(List.of(3L), now))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("ownership");
     }
     @Test void abilitiesAreLoadedOnceForCandidateSet() {
-        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).containsEntry(3L,100L);
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).hasSize(1);
         verify(capabilityMapper).selectList(any());
         verify(capabilityMapper, never()).selectByConnectorVersionId(any());
     }
@@ -129,6 +137,39 @@ class SupplierOfferEligibilityServiceTest {
     }
     @Test void unavailableInventoryRemovesCost() {
         inventory.setStatus((short)20);
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).isEmpty();
+        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).containsEntry(3L,100L);
+    }
+
+    @Test void currentRevisionUsesIdentityEvenWithoutExecutionSnapshot() {
+        offer.setCommercialRevision(2L); offer.setCurrentVersionId(null);
+        offer.setPriceMode("FIXED"); offer.setDraftUnitPrice(150L); offer.setExternalSkuCode("EXT");
+        offer.setOfferSupplyMode("API_DIRECT"); offer.setDraftMinQuantity(1L); offer.setDraftMaxQuantity(10L);
+        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).containsEntry(3L,150L);
+        assertThat(service.hasNormalSupply(3L, now)).isTrue();
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).isEmpty();
+    }
+
+    @Test void newerRevisionAndAmountDriftCannotUseOldExecutionSnapshot() {
+        offer.setCommercialRevision(2L); version.setCommercialRevision(1L);
+        offer.setPriceMode("FIXED"); offer.setDraftUnitPrice(150L); offer.setExternalSkuCode("EXT");
+        offer.setOfferSupplyMode("API_DIRECT"); offer.setDraftMinQuantity(1L); offer.setDraftMaxQuantity(10L);
+        assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).containsEntry(3L,150L);
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).isEmpty();
+        version.setCommercialRevision(2L);
+        assertThat(service.resolveEligibleCandidates(List.of(3L), now)).isEmpty();
+    }
+
+    @Test void historicalSuspendedOrMissingPointerNeverActivatesDraft() {
+        offer.setDraftUnitPrice(999L); offer.setCurrentVersionId(null);
+        assertThat(service.hasNormalSupply(3L, now)).isFalse();
+        offer.setCurrentVersionId(4L); offer.setStatus((short)20);
+        assertThat(service.hasNormalSupply(3L, now)).isFalse();
+    }
+
+    @Test void quantityMismatchCannotBeMistakenForGlobalSupplierExit() {
+        version.setMinQuantity(2L);
         assertThat(service.resolveMinimumSupplyPrices(List.of(3L), now)).isEmpty();
+        assertThat(service.hasNormalSupply(3L, now)).isTrue();
     }
 }

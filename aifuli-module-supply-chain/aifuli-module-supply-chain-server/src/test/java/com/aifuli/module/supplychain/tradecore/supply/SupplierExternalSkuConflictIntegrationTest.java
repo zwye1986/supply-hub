@@ -2,6 +2,7 @@ package com.aifuli.module.supplychain.tradecore.supply;
 
 import com.aifuli.framework.common.exception.ServiceException;
 import com.aifuli.module.supplychain.testsupport.SupplierExternalSkuTestSupport;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -58,9 +59,9 @@ class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTest
         var original = service.createPublished(f.supplierCode(), List.of(line(f.first(), "REUSABLE")), 1L).getFirst();
         service.retire(f.supplierCode(), original, 1L);
         var replacement = service.createPublished(f.supplierCode(), List.of(line(f.second(), "REUSABLE")), 1L).getFirst();
-        assertThat(offerMapper.selectByNo(original).getStatus()).isEqualTo((short) 90);
+        assertThat(offerMapper.selectByNo(original).getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
         assertThat(offerMapper.selectByNo(original).getExternalSkuCode()).isEqualTo("REUSABLE");
-        assertThat(offerMapper.selectByNo(replacement).getStatus()).isEqualTo((short) 20);
+        assertThat(offerMapper.selectByNo(replacement).getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
         assertThat(offerCount(f)).isEqualTo(2);
     }
 

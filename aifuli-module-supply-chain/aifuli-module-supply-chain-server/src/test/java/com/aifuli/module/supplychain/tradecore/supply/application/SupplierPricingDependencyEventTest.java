@@ -47,6 +47,8 @@ class SupplierPricingDependencyEventTest {
     @Mock SupplierConfigPublishRecordMapper publishRecordMapper;
     @Mock BusinessNoGenerator businessNoGenerator;
     @Mock OutboxEventRepository outboxRepository;
+    @Mock com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService shelfService;
+    @Mock SupplierOfferPublicationService offerPublicationService;
     @InjectMocks SupplierProfileCommandService supplierService;
     @InjectMocks ConnectorPublicationService connectorService;
 
@@ -68,6 +70,10 @@ class SupplierPricingDependencyEventTest {
     void initializeMappingMetadata() {
         org.springframework.test.util.ReflectionTestUtils.setField(supplierService, "pricingMapper", pricingMapper);
         org.springframework.test.util.ReflectionTestUtils.setField(connectorService, "pricingMapper", pricingMapper);
+        org.springframework.test.util.ReflectionTestUtils.setField(supplierService, "shelfService", shelfService);
+        org.springframework.test.util.ReflectionTestUtils.setField(connectorService, "shelfService", shelfService);
+        org.springframework.test.util.ReflectionTestUtils.setField(supplierService, "offerPublicationService", offerPublicationService);
+        org.springframework.test.util.ReflectionTestUtils.setField(connectorService, "offerPublicationService", offerPublicationService);
         lenient().when(pricingMapper.selectBySkuIdForUpdate(any())).thenAnswer(call ->
                 com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuPricingDO.builder()
                         .platformSkuId(call.getArgument(0)).build());

@@ -70,8 +70,10 @@ public class BuyerSelectionCatalogAdminCoordinator {
                                                             GenericBatchPricingService.ProjectOverrides overrides,
                                                              Long operatorId) {
         requireNoTransaction();
-        pricingService.saveBuyer(buyerCode, productCodes, overrides, operatorId);
-        return buildResponse(productCodes, operatorId, this::listingForBuyerProductCode);
+        var pricingResults = pricingService.saveBuyer(buyerCode, productCodes, overrides, operatorId);
+        var response = buildResponse(productCodes, operatorId, this::listingForBuyerProductCode);
+        response.setPricingResults(pricingResults);
+        return response;
     }
 
     public BuyerSelectionCatalogSaveRespVO saveProjectProducts(String projectCode,
@@ -86,8 +88,10 @@ public class BuyerSelectionCatalogAdminCoordinator {
                                                               GenericBatchPricingService.ProjectOverrides overrides,
                                                                Long operatorId) {
         requireNoTransaction();
-        pricingService.saveProject(projectCode, listingCodes, overrides, operatorId);
-        return buildResponse(listingCodes, operatorId, this::listingForProjectListingCode);
+        var pricingResults = pricingService.saveProject(projectCode, listingCodes, overrides, operatorId);
+        var response = buildResponse(listingCodes, operatorId, this::listingForProjectListingCode);
+        response.setPricingResults(pricingResults);
+        return response;
     }
 
     /**

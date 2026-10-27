@@ -69,6 +69,8 @@ class ProductBatchStatusTest {
     private final ProductCategoryMapper categoryMapper = mock(ProductCategoryMapper.class);
     private final PlatformSpuMapper spuMapper = mock(PlatformSpuMapper.class);
     private final PlatformSkuMapper skuMapper = mock(PlatformSkuMapper.class);
+    private final java.util.Map<Long, PlatformSpuDO> parents = new java.util.HashMap<>();
+    private final java.util.Map<Long, PlatformSkuDO> skuRows = new java.util.LinkedHashMap<>();
     private final PlatformSkuPricingMapper platformSkuPricingMapper = mock(PlatformSkuPricingMapper.class);
     private final BuyerMapper buyerMapper = mock(BuyerMapper.class);
     private final BuyerListingMapper buyerListingMapper = mock(BuyerListingMapper.class);
@@ -108,6 +110,20 @@ class ProductBatchStatusTest {
         when(clock.now()).thenReturn(LocalDateTime.now());
         when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
         when(spuMapper.update(isNull(), any())).thenReturn(1);
+        when(skuMapper.update(any(PlatformSkuDO.class), any())).thenReturn(1);
+        when(spuMapper.selectById(anyLong())).thenAnswer(inv -> parents.getOrDefault(inv.getArgument(0),
+                PlatformSpuDO.builder().id(inv.getArgument(0)).status(CatalogEntityStatus.DRAFT.getCode()).build()));
+        when(skuMapper.selectList(any())).thenAnswer(inv -> {
+            var wrapper = (com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PlatformSkuDO>) inv.getArgument(0);
+            if (wrapper == null) return List.copyOf(skuRows.values());
+            wrapper.getSqlSegment();
+            Long parentId = wrapper.getParamNameValuePairs().values().stream()
+                    .filter(Long.class::isInstance).map(Long.class::cast).findFirst().orElse(null);
+            return skuRows.values().stream().filter(sku -> parentId == null || parentId.equals(sku.getSpuId())).toList();
+        });
+        var eligibility = mock(com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService.class);
+        when(eligibility.hasNormalSupply(anyLong(), any())).thenReturn(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "supplyEligibilityService", eligibility);
         when(skuMapper.selectByIdForUpdate(anyLong())).thenAnswer(inv -> {
             Long id = inv.getArgument(0);
             return skuMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PlatformSkuDO>())
@@ -115,7 +131,7 @@ class ProductBatchStatusTest {
         });
     }
 
-    /** 同步模式不能因为父已上架而跳过草稿或主动下架的全部规格。 */
+    /** 兼容分组命令只恢复已下架规格，不持久化父级销售状态。 */
     @Test
     void synchronizedShelvingUpdatesAllMembersInOneTransaction() throws Exception {
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode("SPU_SYNC")
@@ -123,7 +139,7 @@ class ProductBatchStatusTest {
         when(spuMapper.selectByCode("SPU_SYNC")).thenReturn(spu);
         when(spuMapper.selectByCodeForUpdate("SPU_SYNC")).thenReturn(spu);
         when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
-        List<PlatformSkuDO> members = List.of(syncSku(10L, "SKU_DRAFT", CatalogEntityStatus.DRAFT),
+        List<PlatformSkuDO> members = List.of(syncSku(10L, "SKU_FIRST", CatalogEntityStatus.INACTIVE),
                 syncSku(11L, "SKU_OFF", CatalogEntityStatus.INACTIVE));
         when(skuMapper.selectList(any())).thenReturn(members);
         when(skuMapper.updateById(any(PlatformSkuDO.class))).thenReturn(1);
@@ -131,13 +147,10 @@ class ProductBatchStatusTest {
         BatchStatusResult result = service.batchChangeStatus(syncCommand(List.of("SPU_SYNC"), List.of(), CatalogEntityStatus.ACTIVE));
 
         assertThat(result.succeeded()).containsExactly("SPU_SYNC");
-        verify(skuMapper, times(2)).updateById(any(PlatformSkuDO.class));
         assertThat(members).allSatisfy(sku -> assertThat(sku.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode()));
+        assertThat(spu.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        verify(spuMapper, never()).updateById(any(PlatformSpuDO.class));
         verify(transactionManager).getTransaction(any());
-        // 与复合编辑统一父→类型→SKU顺序，避免跨父定价批次连接形成三方环锁。
-        var lockOrder = inOrder(productTypeValidationService, skuMapper);
-        lockOrder.verify(productTypeValidationService).requireActiveForUpdate("EQUITY_PRODUCT");
-        lockOrder.verify(skuMapper).selectByIdForUpdate(10L);
     }
 
     @Test
@@ -178,7 +191,7 @@ class ProductBatchStatusTest {
         when(spuMapper.selectByCode("SPU_SYNC")).thenReturn(spu);
         when(spuMapper.selectByCodeForUpdate("SPU_SYNC")).thenReturn(spu);
         when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
-        when(skuMapper.selectList(any())).thenReturn(List.of(syncSku(10L, "SKU_DRAFT", CatalogEntityStatus.DRAFT)));
+        when(skuMapper.selectList(any())).thenReturn(List.of(syncSku(10L, "SKU_OFF", CatalogEntityStatus.INACTIVE)));
         when(skuMapper.updateById(any(PlatformSkuDO.class))).thenReturn(1);
         java.util.concurrent.atomic.AtomicReference<BatchStatusResult> captured = new java.util.concurrent.atomic.AtomicReference<>();
         org.assertj.core.api.Assertions.assertThatCode(() -> captured.set(service.batchChangeStatus(
@@ -186,7 +199,7 @@ class ProductBatchStatusTest {
                 .doesNotThrowAnyException();
         BatchStatusResult result = captured.get();
         assertThat(result.succeeded()).containsExactly("SPU_SYNC");
-        assertThat(result.groups()).singleElement().satisfies(group -> assertThat(group.skuCodes()).containsExactly("SKU_DRAFT"));
+        assertThat(result.groups()).singleElement().satisfies(group -> assertThat(group.skuCodes()).containsExactly("SKU_OFF"));
         verify(transactionManager).commit(transactionStatus);
     }
 
@@ -239,20 +252,20 @@ class ProductBatchStatusTest {
     }
 
     @Test
-    void synchronizedShelvingLocatesInvalidSchemaSkuAndValidatesAllBeforeWriting() {
+    void synchronizedShelvingRejectsDraftMemberBeforeWritingAnySku() {
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode("SPU_SYNC").status(CatalogEntityStatus.DRAFT.getCode()).build();
         PlatformSkuDO bad = syncSku(11L, "SKU_BAD", CatalogEntityStatus.DRAFT);
         bad.setResultSchemaCode("DEFAULT");
         when(spuMapper.selectByCode("SPU_SYNC")).thenReturn(spu);
         when(spuMapper.selectByCodeForUpdate("SPU_SYNC")).thenReturn(spu);
-        when(skuMapper.selectList(any())).thenReturn(List.of(syncSku(10L, "SKU_GOOD", CatalogEntityStatus.DRAFT), bad));
+        when(skuMapper.selectList(any())).thenReturn(List.of(syncSku(10L, "SKU_GOOD", CatalogEntityStatus.INACTIVE), bad));
         BatchStatusResult result = service.batchChangeStatus(syncCommand(List.of("SPU_SYNC"), List.of(), CatalogEntityStatus.ACTIVE));
         assertThat(result.failed()).singleElement().satisfies(item -> {
             assertThat(item.code()).isEqualTo("SPU_SYNC");
             assertThat(item.entityType()).isEqualTo(CatalogEntityType.SPU);
             assertThat(item.failedEntityType()).isEqualTo(CatalogEntityType.SKU);
             assertThat(item.failedEntityCode()).isEqualTo("SKU_BAD");
-            assertThat(item.errorCode()).isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_SCHEMA_INVALID.getCode());
+            assertThat(item.errorCode()).isEqualTo(PRODUCT_STATUS_TRANSITION_NOT_ALLOWED.getCode());
         });
         assertThat(result.groups().getFirst().skuCodes()).containsExactly("SKU_GOOD", "SKU_BAD");
         verify(spuMapper, never()).updateById(any(PlatformSpuDO.class));
@@ -261,18 +274,13 @@ class ProductBatchStatusTest {
     }
 
     private void stubActiveSpu(long id, String spuCode) {
-        when(spuMapper.selectByCodeForUpdate(spuCode)).thenReturn(PlatformSpuDO.builder()
-                .id(id)
-                .spuCode(spuCode)
-                .status(CatalogEntityStatus.ACTIVE.getCode())
-                .version(0L)
-                .build());
-        when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
+        stubSpuWithStatus(id, spuCode, CatalogEntityStatus.ACTIVE);
     }
 
     private void stubActiveSku(long id, String skuCode) {
         when(skuMapper.selectByCodeForUpdate(skuCode)).thenReturn(PlatformSkuDO.builder()
                 .id(id)
+                .spuId(1L)
                 .skuCode(skuCode)
                 .status(CatalogEntityStatus.ACTIVE.getCode())
                 .version(0L)
@@ -290,14 +298,14 @@ class ProductBatchStatusTest {
 
         BatchStatusResult result = service.batchChangeStatus(cmd);
 
-        ArgumentCaptor<PlatformSpuDO> spuCaptor = ArgumentCaptor.forClass(PlatformSpuDO.class);
-        verify(spuMapper).updateById(spuCaptor.capture());
-        assertThat(spuCaptor.getValue().getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
-        assertThat(spuCaptor.getValue().getUnshelveMode()).isEqualTo(UnshelveMode.MANUAL_UNSHELVE.getCode());
-
         ArgumentCaptor<PlatformSkuDO> skuCaptor = ArgumentCaptor.forClass(PlatformSkuDO.class);
-        verify(skuMapper).updateById(skuCaptor.capture());
-        assertThat(skuCaptor.getValue().getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
+        verify(skuMapper, times(2)).update(skuCaptor.capture(), any());
+        assertThat(skuCaptor.getAllValues()).allSatisfy(sku -> {
+            assertThat(sku.getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
+            assertThat(sku.getUnshelveMode()).isEqualTo(UnshelveMode.MANUAL_UNSHELVE.getCode());
+            assertThat(sku.getUnshelveReason()).isEqualTo("MANUAL");
+        });
+        assertThat(parents.get(1L).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
 
         assertThat(result.succeeded()).containsExactly("SPU_001", "SKU_001");
         assertThat(result.failed()).isEmpty();
@@ -315,16 +323,20 @@ class ProductBatchStatusTest {
                 .build();
         when(spuMapper.selectByCodeForUpdate("SPU_002")).thenReturn(spu);
         when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
+        var child = syncSku(21L, "SKU_OFF", CatalogEntityStatus.INACTIVE);
+        child.setUnshelveMode(UnshelveMode.MANUAL_UNSHELVE.getCode());
+        child.setUnshelveReason("MANUAL");
+        when(skuMapper.selectList(any())).thenReturn(List.of(child));
 
         BatchStatusCommand cmd = new BatchStatusCommand(
                 List.of("SPU_002"), null, CatalogEntityStatus.ACTIVE.getCode(), null, 99L);
 
         BatchStatusResult result = service.batchChangeStatus(cmd);
 
-        ArgumentCaptor<PlatformSpuDO> spuCaptor = ArgumentCaptor.forClass(PlatformSpuDO.class);
-        verify(spuMapper).updateById(spuCaptor.capture());
-        assertThat(spuCaptor.getValue().getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
-        assertThat(spuCaptor.getValue().getUnshelveMode()).isNull();
+        assertThat(child.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        assertThat(child.getUnshelveMode()).isNull();
+        assertThat(child.getUnshelveReason()).isNull();
+        assertThat(spu.getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
 
         assertThat(result.succeeded()).containsExactly("SPU_002");
     }
@@ -542,8 +554,7 @@ class ProductBatchStatusTest {
 
         assertThat(result.succeeded()).containsExactly("SPU_001", "SKU_001");
         assertThat(result.failed()).isEmpty();
-        verify(spuMapper).updateById(any(PlatformSpuDO.class));
-        verify(skuMapper).updateById(any(PlatformSkuDO.class));
+        assertThat(skuRows.values()).allSatisfy(sku -> assertThat(sku.getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode()));
     }
 
     /** 方案 A：当前已是 ACTIVE 时再次上架，幂等成功放行。 */
@@ -557,9 +568,7 @@ class ProductBatchStatusTest {
 
         assertThat(result.succeeded()).containsExactly("SPU_002", "SKU_002");
         assertThat(result.failed()).isEmpty();
-        verify(productTypeValidationService).requireActiveForUpdate(any());
-        verify(spuMapper).updateById(any(PlatformSpuDO.class));
-        verify(skuMapper).updateById(any(PlatformSkuDO.class));
+        assertThat(skuRows.values()).allSatisfy(sku -> assertThat(sku.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode()));
     }
 
     /** 方案 A：草稿状态 SPU 不支持直接下架，拒绝并返回 PRODUCT_STATUS_TRANSITION_NOT_ALLOWED 且附带中文提示。 */
@@ -628,20 +637,27 @@ class ProductBatchStatusTest {
     }
 
     private void stubSpuWithStatus(long id, String spuCode, CatalogEntityStatus status) {
-        when(spuMapper.selectByCodeForUpdate(spuCode)).thenReturn(PlatformSpuDO.builder()
+        var parent = PlatformSpuDO.builder()
                 .id(id)
                 .spuCode(spuCode)
                 .spuName("测试商品_" + spuCode)
                 .status(status.getCode())
                 .productType("EQUITY_PRODUCT")
                 .version(0L)
-                .build());
+                .build();
+        parents.put(id, parent);
+        when(spuMapper.selectByCodeForUpdate(spuCode)).thenReturn(parent);
+        var child = syncSku(id + 1000, "SPEC_" + spuCode, status);
+        child.setSpuId(id);
+        child.setSkuName("测试商品_" + spuCode);
+        skuRows.put(child.getId(), child);
         when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
     }
 
     private void stubSkuWithStatus(long id, String skuCode, CatalogEntityStatus status) {
         when(skuMapper.selectByCodeForUpdate(skuCode)).thenReturn(PlatformSkuDO.builder()
                 .id(id)
+                .spuId(1L)
                 .skuCode(skuCode)
                 .skuName("测试规格_" + skuCode)
                 .status(status.getCode())

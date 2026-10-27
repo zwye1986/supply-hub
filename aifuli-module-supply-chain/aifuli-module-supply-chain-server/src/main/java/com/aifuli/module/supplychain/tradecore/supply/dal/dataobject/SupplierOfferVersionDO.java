@@ -16,6 +16,8 @@ public class SupplierOfferVersionDO {
     private Long id;
     private Long offerId;
     private Integer versionNo;
+    /** 冻结的商业条款修订号；NULL表示历史执行版本，不回填。 */
+    private Long commercialRevision;
     private String externalSkuCode;
     private Long supplierSettlementUnitPrice;
     private String currency;

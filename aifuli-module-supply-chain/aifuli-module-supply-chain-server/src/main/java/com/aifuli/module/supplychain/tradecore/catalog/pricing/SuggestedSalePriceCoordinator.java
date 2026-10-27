@@ -41,7 +41,11 @@ public class SuggestedSalePriceCoordinator {
             List<SupplierOfferDO> current = offers.selectList(new LambdaQueryWrapper<SupplierOfferDO>()
                     .eq(SupplierOfferDO::getPlatformSkuId, sku.getId())
                     .eq(SupplierOfferDO::getStatus, OfferStatus.PUBLISHED.getCode())
+                    // 新条款保存即长期生效，不再以技术版本有效期调度商业成本；仅历史NULL有旧时间边界。
+                    // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#51-当前商业事实的唯一来源。
+                    .isNull(SupplierOfferDO::getCommercialRevision)
                     .isNotNull(SupplierOfferDO::getCurrentVersionId));
+            current = current.stream().filter(offer -> offer.getCommercialRevision() == null).toList();
             if (!current.isEmpty()) {
                 Map<Long, Long> pointers = new HashMap<>();
                 for (SupplierOfferDO offer : current) {

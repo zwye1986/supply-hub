@@ -25,6 +25,10 @@ public class BuyerSelectionCatalogSaveRespVO {
     @Schema(description = "逐目录刷新结果，按去重后的受理目录顺序")
     private List<CatalogRefreshResultVO> catalogResults;
 
+    /** 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#62-保存交互。 */
+    @Schema(description = "本次事务锁后实际发布的定价结果；不以目录刷新结果代替利润结果")
+    private List<com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService.PricingPreview> pricingResults;
+
     @Schema(description = "后台扫描是否启用；关闭时不承诺自动重试收敛")
     private boolean automaticRecoveryEnabled;
 
