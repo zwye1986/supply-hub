@@ -892,3 +892,13 @@ databaseChangeLog:
             encoding: UTF-8
             splitStatements: true
             stripComments: false
+
+  - changeSet:
+      id: 071-huasheng-case-retake
+      author: codex
+      changes:
+        - sqlFile:
+            path: 071-huasheng-case-retake.sql
+            relativeToChangelogFile: true
+            splitStatements: true
+            stripComments: false

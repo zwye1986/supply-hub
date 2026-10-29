@@ -155,4 +155,17 @@ public class HuashengFulfillmentConfiguration {
             ObjectProvider<com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseVerifyExecutionService> serviceProvider) {
         return new HuashengCaseVerifyFinalizeTimerHandler(serviceProvider);
     }
+    /** 人工原单取卡及租约收尾复用既有Timer注册，不启用第二个执行客户端。设计：人工处置设计§14.2。 */
+    @Bean
+    public HuashengCaseTakeTimerHandler huashengCaseTakeTimerHandler(
+            ObjectProvider<com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseRetakeExecutionService> service) {
+        return new HuashengCaseTakeTimerHandler(service);
+    }
+
+    @Bean
+    public HuashengCaseTakeFinalizeTimerHandler huashengCaseTakeFinalizeTimerHandler(
+            ObjectProvider<com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseRetakeExecutionService> service) {
+        return new HuashengCaseTakeFinalizeTimerHandler(service);
+    }
+
 }

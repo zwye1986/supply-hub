@@ -6,6 +6,7 @@ import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentC
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseAdminService.CaseDetailView;
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseAdminService.ConfirmFailureCommand;
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseAdminService.VerifySubmitCommand;
+import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseAdminService.RetryTakeCommand;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -28,10 +29,11 @@ import static com.aifuli.framework.common.pojo.CommonResult.success;
 import static com.aifuli.framework.security.core.util.SecurityFrameworkUtils.getLoginUserId;
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_CONFIRM_FAILURE_EXPRESSION;
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_QUERY_EXPRESSION;
+import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_RETRY_TAKE_EXPRESSION;
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_VERIFY_EXPRESSION;
 
 /**
- * 履约异常 Case 人工核实与失败关单管理端入口（两步受控命令）。
+ * 履约异常 Case 人工核实、失败关单与原单取卡管理端入口。
  *
  * <p>GET／命令响应 no-store；操作人取自登录态，客户端不能传 operatorId；
  * 不接受外部订单状态、金额、退款勾选或证据文件替代服务端事实。
@@ -123,5 +125,28 @@ public class FulfillmentCaseAdminController {
                 caseNo, request.actionNo(), request.verifyActionNo(),
                 request.expectedCaseVersion(), request.expectedGeneration(),
                 request.reason(), actorId)));
+    }
+
+    /** 原单取卡仅引用服务端新鲜核实证据，禁止客户端传资产或供应商状态。
+     * 设计：docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md#141-两步命令与资格。
+     */
+    public record RetryTakeRequest(
+            @NotBlank @Size(max = 32) String actionNo,
+            @NotBlank @Size(max = 32) String verifyActionNo,
+            @NotNull Long expectedCaseVersion,
+            @NotNull Long expectedGeneration,
+            @NotBlank @Size(max = 512) String reason) {
+    }
+
+    @PostMapping("/{caseNo}/retry-take")
+    @PreAuthorize(FULFILLMENT_CASE_RETRY_TAKE_EXPRESSION)
+    @Operation(summary = "提交受控原单取卡",
+            description = "HTTP成功只表示命令已受理；异步认领原单TAKE，合法资产交付时确认原预留，Case保留待运营确认。")
+    public CommonResult<CaseActionView> retryTake(
+            @Size(max = 32) @PathVariable String caseNo,
+            @Valid @RequestBody RetryTakeRequest request) {
+        Long actorId = actor();
+        return success(caseAdminService.retryTake(new RetryTakeCommand(caseNo, request.actionNo(), request.verifyActionNo(),
+                request.expectedCaseVersion(), request.expectedGeneration(), request.reason(), actorId)));
     }
 }

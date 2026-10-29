@@ -53,9 +53,58 @@ class FulfillmentCaseAdminContractTest {
         verify(service).submitVerify(new FulfillmentCaseAdminService.VerifySubmitCommand("case", "action", 2L, 3L, "reason", 7L));
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
     }
+    @Test void retryTakeHasIndependentPermissionAndRequiredReason() throws Exception {
+        var method = java.util.Arrays.stream(FulfillmentCaseAdminController.class.getDeclaredMethods())
+                .filter(candidate -> java.util.Arrays.stream(candidate.getAnnotationsByType(org.springframework.web.bind.annotation.PostMapping.class))
+                        .anyMatch(mapping -> java.util.Arrays.asList(mapping.value()).contains("/{caseNo}/retry-take")))
+                .findFirst();
+        assertThat(method).as("受控原单取卡必须有独立HTTP入口").isPresent();
+        assertThat(method.orElseThrow().getAnnotation(org.springframework.security.access.prepost.PreAuthorize.class).value())
+                .contains("supply-chain:fulfillment-case:retry-take");
+        var reason = java.util.Arrays.stream(method.orElseThrow().getParameterTypes()[1].getRecordComponents())
+                .filter(component -> component.getName().equals("reason")).findFirst().orElseThrow();
+        assertThat(reason.getAccessor().getDeclaringClass().getDeclaredField("reason")
+                .getAnnotation(jakarta.validation.constraints.NotBlank.class)).isNotNull();
+    }
+    @Test void queryVerifyAndFailurePermissionsCannotAuthorizeTake() {
+        login(UserTypeEnum.ADMIN);
+        for (String permission : java.util.List.of("supply-chain:fulfillment-case:query", "supply-chain:fulfillment-case:verify",
+                "supply-chain:fulfillment-case:confirm-failure")) {
+            permissions.specific = java.util.Set.of(permission);
+            assertThatThrownBy(() -> controller.retryTake("case", new FulfillmentCaseAdminController.RetryTakeRequest(
+                    "take", "verify", 2L, 3L, "恢复原单取卡"))).isInstanceOf(AccessDeniedException.class);
+        }
+        verifyNoInteractions(service);
+    }
+    @Test void takePermissionRequiresAdminAndUsesAuthenticatedActor() {
+        permissions.specific = java.util.Set.of("supply-chain:fulfillment-case:retry-take");
+        var request = new FulfillmentCaseAdminController.RetryTakeRequest("take", "verify", 2L, 3L, "恢复原单取卡");
+        login(UserTypeEnum.MEMBER);
+        assertThatThrownBy(() -> controller.retryTake("case", request)).isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(service);
+        login(UserTypeEnum.ADMIN);
+        controller.retryTake("case", request);
+        verify(service).retryTake(new FulfillmentCaseAdminService.RetryTakeCommand("case", "take", "verify", 2L, 3L, "恢复原单取卡", 7L));
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+    }
+    @Test void adminPermissionCanSubmitTake() {
+        login(UserTypeEnum.ADMIN); permissions.specific = java.util.Set.of("supply-chain:admin");
+        controller.retryTake("case", new FulfillmentCaseAdminController.RetryTakeRequest("take", "verify", 2L, 3L, "恢复原单取卡"));
+        verify(service).retryTake(any());
+    }
+    @Test void takeRequestRejectsMissingEvidenceReasonAndVersions() {
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var violations = factory.getValidator().validate(new FulfillmentCaseAdminController.RetryTakeRequest("", "", null, null, " "));
+            assertThat(violations).extracting(violation -> violation.getPropertyPath().toString())
+                    .containsExactlyInAnyOrder("actionNo", "verifyActionNo", "expectedCaseVersion", "expectedGeneration", "reason");
+        }
+    }
     public static class Permissions {
         boolean allowed;
-        public boolean hasAnyPermissions(String... permissions) { return allowed; }
+        java.util.Set<String> specific = java.util.Set.of();
+        public boolean hasAnyPermissions(String... permissions) {
+            return allowed || java.util.Arrays.stream(permissions).anyMatch(specific::contains);
+        }
     }
     @Configuration(proxyBeanMethods = false) @EnableMethodSecurity
     static class Config {

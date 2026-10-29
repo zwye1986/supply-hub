@@ -31,4 +31,9 @@ public final class FulfillmentTimerTaskTypes {
 
     /** 华昇人工 Case 核实租约到期收尾 Timer 任务类型。 */
     public static final String HUASHENG_CASE_VERIFY_FINALIZE = "HS_CASE_VERIFY_FINALIZE";
+    /** 华昇人工 Case 原单取卡；设计：docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md#142-执行可信资产和资金原子性。 */
+    public static final String HUASHENG_CASE_TAKE = "HS_CASE_TAKE";
+
+    /** 华昇人工 Case 取卡租约到期收尾。 */
+    public static final String HUASHENG_CASE_TAKE_FINALIZE = "HS_CASE_TAKE_FINALIZE";
 }

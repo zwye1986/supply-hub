@@ -184,8 +184,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 001～070及两个历史追加变更；070仅增加SKU原因与商业修订，不新增表。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(72L);
+        // 001～071及两个历史追加变更；071扩展Case取卡命令与证据，不新增表。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(73L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -258,7 +258,7 @@ class SupplyChainLiquibaseIntegrationTest {
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                         """)).isEqualTo(130L);
-                // 066追加四列时间、068追加三列时间；070不改变时间列。
+                // 066追加四列时间、068追加三列时间；071只补Case时间注释，不改变时间列数量。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

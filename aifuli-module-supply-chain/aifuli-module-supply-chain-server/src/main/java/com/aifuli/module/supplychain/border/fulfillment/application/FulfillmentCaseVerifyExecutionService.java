@@ -97,6 +97,8 @@ public class FulfillmentCaseVerifyExecutionService {
     private com.aifuli.module.supplychain.border.fulfillment.dal.mysql.RechargeFrequencyExecutionMapper executionMapper;
     @org.springframework.beans.factory.annotation.Autowired
     private SupplierOrderLifecycle supplierOrderLifecycle;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<FulfillmentCaseAdminService> caseAdminService;
 
     public FulfillmentCaseVerifyExecutionService(
             FulfillmentExceptionCaseMapper exceptionCaseMapper,
@@ -141,6 +143,12 @@ public class FulfillmentCaseVerifyExecutionService {
      * Timer 驱动的核实执行编排：互斥锁 → 短事务 STARTED+新代次 → 事务外一次 QUERY → 短事务保存。
      */
     public String executeVerify(String actionNo) {
+        try (var scope = FulfillmentCaseExecutionTrace.open()) {
+            return executeVerifyInScope(actionNo);
+        }
+    }
+
+    private String executeVerifyInScope(String actionNo) {
         if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("Case QUERY 编排不得在调用者事务中运行");
         }
@@ -201,10 +209,11 @@ public class FulfillmentCaseVerifyExecutionService {
         if (!Objects.equals(action.getExpectedGeneration(), currentGen)
                 || !Objects.equals(action.getOperationNo(), ctx.latestOperation().getOperationNo())
                 || !Objects.equals(action.getExpectedCaseVersion(), ctx.caseDo().getVersion())
-                || !FulfillmentCaseAdminService.isManualCase(ctx.caseDo(), ctx.bOrder())) {
+                || !FulfillmentCaseAdminService.isVerifiableCase(ctx.caseDo(), ctx.bOrder(), ctx.order(), ctx.request())) {
             finalizeAction(action, UNKNOWN, "聚合状态或版本已变化，核实未开始");
             return null;
         }
+        caseAdminService.getObject().requireVerifyCooldown(ctx.caseDo(), ctx.bOrder());
         var candidate = decryptCheckpoint(ctx).notCreatedCandidate();
         if (candidate != null && !candidate.exited() && now.isBefore(candidate.nextQueryAt())) {
             ObjectNode payload = objectMapper.createObjectNode().put("actionNo", actionNo);
@@ -235,7 +244,7 @@ public class FulfillmentCaseVerifyExecutionService {
                 "HS:CASE_VERIFY_FINALIZE:" + actionNo, finalizePayload,
                 databaseClock.toInstant(action.getLeaseUntil()));
 
-        var ticket = buildQueryTicket(ctx, nextGen, actionNo);
+        var ticket = buildQueryTicket(ctx, nextGen, FulfillmentCaseExecutionTrace.currentId());
         return new VerifyStartContext(ctx, ticket);
     }
 
@@ -264,7 +273,7 @@ public class FulfillmentCaseVerifyExecutionService {
                 || !Objects.equals(action.getOperationNo(), ctx.latestOperation().getOperationNo())
                 || action.getLeaseUntil() == null || !databaseClock.now().isBefore(action.getLeaseUntil())
                 || !Objects.equals(action.getActualCaseVersion(), ctx.caseDo().getVersion())
-                || !FulfillmentCaseAdminService.isManualCase(ctx.caseDo(), ctx.bOrder())) {
+                || !FulfillmentCaseAdminService.isVerifiableCase(ctx.caseDo(), ctx.bOrder(), ctx.order(), ctx.request())) {
             storeEvidence(action, ctx, fact, databaseClock.now());
             invalidateGeneration(ctx, action);
             finalizeAction(action, UNKNOWN, "代次已变化，核实结果失效");
@@ -273,7 +282,7 @@ public class FulfillmentCaseVerifyExecutionService {
 
         LocalDateTime now = databaseClock.now();
         supplierOrderLifecycle.recordHuashengResult(ctx.latestOperation().getOperationNo(), fact,
-                actionNo, action.getUpdatedAt());
+                FulfillmentCaseExecutionTrace.currentId(), action.getUpdatedAt());
         var candidate = decryptCandidate(ctx);
         var checkpoint = decryptCheckpoint(ctx);
         if (candidate != null && !candidate.exited() && fact.resultClass() == HuashengStepFact.StepResult.ACCEPTED) {
@@ -393,7 +402,13 @@ public class FulfillmentCaseVerifyExecutionService {
     }
 
     /** 只读 QUERY 出站凭证：复用现有工厂与冻结凭据，不创建第二个授权客户端。 */
-    private OperationTicket buildQueryTicket(CaseContext ctx, long generation, String actionNo) {
+    private OperationTicket buildQueryTicket(CaseContext ctx, long generation, String traceId) {
+        return buildTicket(ctx, generation, traceId, AdapterStepCode.QUERY_ORDER, HuashengFlowTrigger.RECOVER);
+    }
+
+    /** 仅由已锁后认领的人工动作调用，仍使用原冻结身份。设计：原单人工处置设计§14.2。 */
+    OperationTicket buildTicket(CaseContext ctx, long generation, String traceId,
+                                 AdapterStepCode step, HuashengFlowTrigger trigger) {
         var connectorConfig = connectorResolver.resolve(ctx.bOrder().getConnectorVersionId());
         if (!HuashengOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
             throw new IllegalStateException("Case verify only supports HUA_SHENG_ORDER_V1");
@@ -409,12 +424,12 @@ public class FulfillmentCaseVerifyExecutionService {
             }
             var material = new OperationTicket.CredentialMaterial(new String(appSecret), new String(privateKey));
             var permit = new HuashengExecutionPermit(ctx.latestOperation().getOperationNo(),
-                    ctx.bOrder().getId(), generation, AdapterStepCode.QUERY_ORDER,
-                    HuashengFlowTrigger.RECOVER, databaseClock.now().plusSeconds(HuashengFlowPolicy.LEASE_SECONDS));
+                    ctx.bOrder().getId(), generation, step,
+                    trigger, databaseClock.now().plusSeconds(HuashengFlowPolicy.LEASE_SECONDS));
             var supplier = supplierMapper.selectById(ctx.bOrder().getSupplierId());
             var offerVersion = offerVersionMapper.selectById(ctx.bOrder().getOfferVersionId());
             return ticketFactory.createForHuasheng(ctx.latestOperation(), ctx.bOrder(), ctx.request(),
-                    supplier, offerVersion, connectorConfig, permit, material, actionNo);
+                    supplier, offerVersion, connectorConfig, permit, material, traceId);
         } finally {
             resolvedCredentials.values().forEach(chars -> {
                 if (chars != null) Arrays.fill(chars, '\0');
@@ -505,7 +520,7 @@ public class FulfillmentCaseVerifyExecutionService {
         }
     }
 
-    private HuashengCheckpoint decryptCheckpoint(CaseContext ctx) {
+    HuashengCheckpoint decryptCheckpoint(CaseContext ctx) {
         var operation = ctx.latestOperation();
         var binding = new HuashengCheckpoint.Binding(ctx.bOrder().getId(), ctx.bOrder().getBOrderNo(),
                 operation.getOperationNo(), operation.getSequenceNo(),
