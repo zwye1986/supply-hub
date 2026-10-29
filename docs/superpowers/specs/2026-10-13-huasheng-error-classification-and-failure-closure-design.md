@@ -368,3 +368,37 @@
 已确认的领域决策：符合条件的首次创建拒绝后，按 5／15／30／60 秒退避、后续封顶 60 秒原单查询，第 4 次有效结果仍为 7014 即判为可信未建单，最终失败并释放本单预留；不是等 20 次或 30 分钟后才关单。此次确认不扩大为整份设计、实施或存量资金处置的批准。
 
 本轮已获本地实施授权；不执行真实查询、交易或资金释放。实施授权不自动授权推送、部署、共享迁移或真实旧单处置。
+
+## 11. 取卡失败诊断的贯穿留存（2026-10-29，已获本地实施授权）
+
+### 11.1 范围与不变量
+
+订单`202610281859333800000001`的五次TAKE只有RESULT_UNKNOWN，最终Case只说明恢复次数到限。根因是安全诊断在执行器投影时粗化，`recordHuashengResult`只接受步骤事实，未保存Outcome中的错误说明及逐次通信摘要。本次在已有华昇结果事实中补足诊断，不增加新表、迁移、HTTP字段或前端改动，不重写历史证据，不重新调用该原单。
+
+不保存原始Throwable、自由文本message、请求/响应正文、卡值、凭据或签名；沿HTTP/token/parser设计§9.1的单向安全投影。平台诊断与供应商整数业务码分离：新增字段不进入错误分类、重试额度、状态机、失败释放及金额判据，不把诊断码伪装成rawErrorCode。Case继续保存实际停止原因，各次调用行保存其失败细因，不把最终QUERY的事实覆盖成此前TAKE的失败。
+
+### 11.2 步骤事实与安全投影
+
+在现有`HuashengStepFact`增加可选`failureReason`和`causeKind`，旧构造入口默认NULL。`failureReason`为该类内封闭枚举，承接现有安全reasonCode同名值（MONEY_INVALID、ENVELOPE_INVALID、DATA_MISSING、IDENTITY_MISMATCH、QUANTITY_MISMATCH、STATE_CONFLICT、CARD_PAYLOAD_INVALID、RESPONSE_TOO_LARGE、PREFLIGHT、HTTP_ERROR、TRANSPORT_FAILURE），并区分本地INVALID_RESPONSE、LOCAL_FAILURE、EXECUTION_FAILURE、CARD_COUNT_MISMATCH、UNSUPPORTED_CARD_TYPE、ASSET_CONVERSION_FAILED。`causeKind`仅复用已有安全枚举JSON_PARSE/IO/TIMEOUT/CRYPTO/VALIDATION/OTHER，不承载异常引用或字符串。
+
+执行器保留InvalidResponse/HTTP/Transport/LocalFailure已有的reasonCode/causeKind；受控协议异常同样投影。意外执行异常固定EXECUTION_FAILURE，不记录原message。已解析TAKE的卡数不符、未桥接卡型、资产转换异常分别留存稳定码，转换异常的类型经现有安全projector取得causeKind。有效201/202成功、业务拒绝码和TOKEN发送证据语义不变，不放宽卡型/数量/资产校验。
+
+履约flow层不得构造或依赖`HuashengProtectedFailure`内部carrier（遵守现有`HuashengProtocolArchitectureTest`，不增加豁免）。在已有`HuashengDiagnosticProjector`提取公开`classifyCause(Throwable)`，只返回安全causeKind；原`toSafeDiagnostics`也委派该同一类型分类逻辑。该入口仅检查直接类型、不读取message/toString/cause/stack、不缓存异常或返回其引用。执行器资产转换与意外异常直接使用该入口，不为取得causeKind伪造PREFLIGHT等协议失败类别；已有类型匹配顺序和诊断四字段形态保持不变。
+
+### 11.3 现有调用表与证据兼容
+
+`recordHuashengResult`直接读取新增步骤事实字段：`stable_error_reason`保存failureReason枚举名，`http_status`保存最后一条实际通信观察的可选HTTP状态；无观察或未知仍为NULL，不能补200。保持现有remoteCode、resultClass与代次/原单绑定语义。
+
+在现有V1加密结果JSON中追加可选`failureReason`、`causeKind`及有序`attempts`数组。每项仅包含既有AttemptObservation的endpoint/httpStatus/rawBusinessCode/durationMs/requestBytes/responseBytes/physicalSendCount/wasBusinessCallStarted；保留TOKEN和业务尝试各自身份及次数，不以最后一条覆盖前面的61/刷新事实。此数组描述同一次执行结果的通信摘要，不额外创建会被误计为查询结果的调用行。现有V1读者按原字段读取、忽略这些可选附加字段，schemaVersion/AAD/历史读取不变；缺诊断的旧记录不补造原因。
+
+不通过Outcome自由文本旁路扩展落库签名。自动执行、恢复、有效人工QUERY共用步骤事实入口，CALLBACK旧构造仍可写NULL诊断；迟到代次仍由原围栏处理。本次不改变日志encoder/字段目录或全局日志配置；执行器被修改的异常分支只输出固定安全原因和已有定位编号，不打印原异常message或Throwable。
+
+### 11.4 验证与交付
+
+先在旧实现上扩展已有契约及真实MySQL集成测试，断言失败细因丢失，再实现。覆盖两种不同解析失败、HTTP/超时/准备失败、受控协议异常、未桥接卡型与资产转换失败；恶意异常message/卡值哨兵不进入输出。用非对称TOKEN→业务通信数据核对顺序、HTTP状态、字节数及次数不串位；真实AES-GCM解密结果核对诊断与摘要，后续QUERY不覆盖历史TAKE，原单等待恢复/资金动作保持不变。运行供应链单元/架构、相关通信/执行器契约与恢复/资金/人工处置集成门禁，兼容旧证据及已有取消/失败释放测试。
+
+本地测试不代表实机已修复，不执行真实供应商调用、旧单恢复或资金处置；提交、推送、部署另需用户授权。联调步骤和红绿/最终结果维护`docs/集成测试.md`。
+
+### 11.5 冻结配置集成夹具依赖补齐（2026-10-29）
+
+用户追加授权修复既有`HuashengFrozenConfigurationIntegrationTest`启动失败。该测试显式列举Bean，未随连接器发布的SKU供给联动及异步技术准备依赖演进：缺少ProductSupplyShelfService和SupplierOfferPublicationService相关装配。复用已有ProductCenterTestConfiguration，显式导入真实发布服务、适配器白名单、数据库Timer及调度身份账本/处理器注册表，与现有ConnectorPublicationIntegrationTest保持同一依赖模式。不Mock连接器发布及凭据冻结、不修改生产服务/锁序/发布策略、不放宽白名单或扫描业务包；原四个冻结配置场景保持不变，使用独占MySQL验证修复并重跑§11.4门禁。

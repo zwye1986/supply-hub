@@ -322,6 +322,8 @@ public class SupplierOrderLifecycle {
                 .resultClass(fact.resultClass().name()).remoteCode(fact.resultClass() == HuashengStepFact.StepResult.ACCEPTED ? Integer.valueOf(0) : fact.rawErrorCode())
                 .supplierTraceId(fact.supplierTraceId()).businessSendStarted(fact.attempts().isEmpty() ? null
                         : fact.attempts().stream().anyMatch(HuashengStepFact.AttemptObservation::wasBusinessCallStarted))
+                .stableErrorReason(fact.failureReason() == null ? null : fact.failureReason().name())
+                .httpStatus(fact.attempts().isEmpty() ? null : fact.attempts().getLast().httpStatus())
                 .requestDigest(EMPTY_DIGEST).redactionVersion(CALL_LOG_REDACTION_VERSION)
                 .traceId(traceId == null ? "" : traceId).createdAt(databaseClock.now()).evidenceSchemaVersion(1).build();
         var node = objectMapper.createObjectNode();
@@ -333,6 +335,22 @@ public class SupplierOrderLifecycle {
         node.put("startedAt", row.getStartedAt().toString()); node.put("sideEffectFree", Boolean.TRUE.equals(op.getSideEffectFree()));
         node.put("refundStatus", fact.refundStatus().name());
         node.put("securityReason", fact.securityReason() == null ? null : fact.securityReason().name());
+        // V1追加可选诊断与逐次安全通信字段，保持AAD和原业务判据不变；不能直接序列化内部carrier。
+        // 设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#113-现有调用表与证据兼容。
+        node.put("failureReason", fact.failureReason() == null ? null : fact.failureReason().name());
+        node.put("causeKind", fact.causeKind() == null ? null : fact.causeKind().name());
+        var attempts = node.putArray("attempts");
+        for (var attempt : fact.attempts()) {
+            var observation = attempts.addObject();
+            observation.put("endpoint", attempt.endpoint());
+            observation.put("httpStatus", attempt.httpStatus());
+            observation.put("rawBusinessCode", attempt.rawBusinessCode());
+            observation.put("durationMs", attempt.durationMs());
+            observation.put("requestBytes", attempt.requestBytes());
+            observation.put("responseBytes", attempt.responseBytes());
+            observation.put("physicalSendCount", attempt.physicalSendCount());
+            observation.put("wasBusinessCallStarted", attempt.wasBusinessCallStarted());
+        }
         node.put("tokenOnly", !fact.attempts().isEmpty() && fact.attempts().stream().allMatch(attempt ->
                 "TOKEN".equals(attempt.endpoint()) && !attempt.wasBusinessCallStarted()));
         node.put("totalPriceRaw", fact.totalPriceRaw()); node.put("totalPriceMinorUnits", fact.totalPriceMinorUnits());
