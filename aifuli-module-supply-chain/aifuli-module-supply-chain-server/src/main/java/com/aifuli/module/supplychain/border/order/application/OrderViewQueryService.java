@@ -523,7 +523,10 @@ public class OrderViewQueryService {
                         text(payload, "cardCode"), text(payload, "cardSecret"),
                         asset.getValidFrom(), asset.getValidUntil(),
                         decoded.card() == null ? null : decoded.card().validTimeRaw(),
-                        decoded.card() == null ? null : decoded.card().validTimeState()));
+                        decoded.card() == null ? null : decoded.card().validTimeState(),
+                        decoded.card() == null ? null : decoded.card().supplierCardType(),
+                        decoded.card() == null ? null : decoded.card().checkCode(),
+                        decoded.card() == null ? null : decoded.card().urlPass()));
                 case "ACCOUNT_BOUND_BENEFIT" -> rechargeInfos.add(new RechargeInfo(
                         order.getFulfillmentAccountValue(),
                         text(payload, "voucherCode"),
@@ -1028,6 +1031,7 @@ public class OrderViewQueryService {
     /**
      * 管理端授权卡号卡密投影（含敏感审计），有效期仅来自受保护payload，不推算日期。
      * 设计：docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#72-task7授权查询与有效期展示契约。
+     * 七型附加凭证：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#5-授权查询与管理端交付。
      */
     public record CardInfo(
             @Schema(description = "卡号明文") String cardCode,
@@ -1036,7 +1040,13 @@ public class OrderViewQueryService {
             @Schema(description = "有效期结束时间") LocalDateTime validUntil,
             @Schema(description = "供应商批次有效期原文，不保证日期格式") String validTimeRaw,
             @Schema(description = "供应商有效期字段状态：ABSENT字段缺失，NULL显式null，VALUE字符串（包括空字符串）；旧资产不提供")
-            SupplierValidTimeState validTimeState) {
+            SupplierValidTimeState validTimeState,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(description = "供应商卡片数字type（201～304七型之一）；旧非华昇资产不提供") Integer supplierCardType,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(description = "校验码：203的crc或303的urlPass") String checkCode,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(description = "303的链接验证码；302已由cardSecret交付，不重复提供") String urlPass) {
         @Override public String toString() { return "CardInfo[sensitive values omitted]"; }
     }
 

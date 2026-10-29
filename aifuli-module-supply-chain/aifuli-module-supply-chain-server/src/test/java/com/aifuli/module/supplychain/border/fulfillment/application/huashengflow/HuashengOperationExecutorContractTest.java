@@ -291,6 +291,7 @@ class HuashengOperationExecutorContractTest {
         assertThat(outcome.externalErrorCode()).isEqualTo(kind.name());
         assertThat(((HuashengStepFact) outcome.protocolFact()).rawErrorCode()).isNull();
         assertThat(((HuashengStepFact) outcome.protocolFact()).failureReason().name()).isEqualTo(kind.name());
+        assertThat(((HuashengStepFact) outcome.protocolFact()).cardTypes()).isEmpty();
         assertThat(((HuashengStepFact) outcome.protocolFact()).causeKind()).isEqualTo(
                 kind == HuashengFailureDiagnostics.HuashengFailureKind.TRANSPORT_FAILURE
                         ? HuashengFailureDiagnostics.HuashengCauseKind.TIMEOUT : HuashengFailureDiagnostics.HuashengCauseKind.VALIDATION);
@@ -299,7 +300,7 @@ class HuashengOperationExecutorContractTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"T203,1,UNSUPPORTED_CARD_TYPE", "T201,2,CARD_COUNT_MISMATCH", "T201,1,ASSET_CONVERSION_FAILED"})
+    @CsvSource({"T203,1,ASSET_CONVERSION_FAILED", "T201,2,CARD_COUNT_MISMATCH", "T201,1,ASSET_CONVERSION_FAILED"})
     void takeAssetRejectionsHaveDistinctSafeReasons(HuashengCardType type, int count, String expectedReason) {
         var card = Mockito.mock(HuashengProtocolCard.class);
         Mockito.when(card.type()).thenReturn(type);
@@ -315,6 +316,8 @@ class HuashengOperationExecutorContractTest {
         assertThat(outcome.outcomeClass()).isEqualTo(OperationOutcomeClass.RESULT_UNKNOWN);
         assertThat(outcome.externalErrorCode()).isEqualTo(expectedReason);
         assertThat(((HuashengStepFact) outcome.protocolFact()).failureReason().name()).isEqualTo(expectedReason);
+        assertThat(((HuashengStepFact) outcome.protocolFact()).cardTypes())
+                .containsExactlyElementsOf(java.util.Collections.nCopies(count, type.rawValue()));
         assertThat(((HuashengStepFact) outcome.protocolFact()).rawErrorCode()).isNull();
         assertThat(outcome.externalErrorMessage()).doesNotContain("PRIVATE_CARD_SENTINEL");
         assertThat(outcome.assets()).isEmpty();

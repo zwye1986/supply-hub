@@ -36,7 +36,7 @@ import java.util.Optional;
  *   <li>解密正文上限 1MiB，流式约束（最大字符串 16384、最大深度 32、重复 key 拒绝、尾随 token 拒绝）；</li>
  *   <li>严格语义校验（时间戳整数秒、nonce 最多 64 字符、双号非空、totalPrice、SUCCESS/FAILED）；</li>
  *   <li>交付数量按回调状态校验：SUCCESS 为 1，FAILED 为 0 或省略，不能混用原单订购数量；</li>
- *   <li>SUCCESS 接受恰好1张201／202卡片，复用ResponseParser严格校验；FAILED仅接受空卡券；</li>
+ *   <li>SUCCESS 接受恰好1张七型卡片，复用ResponseParser严格校验；FAILED仅接受空卡券；</li>
  *   <li>临时解密字节数组在 finally 块中擦除清零；</li>
  *   <li>零 Spring/MyBatis 依赖。</li>
  * </ul>
@@ -337,8 +337,8 @@ public final class HuashengCallbackParser {
                 throw new HuashengCallbackParseException("卡片缺少整数 token type");
             }
             var cardType = typeNode.canConvertToInt() ? HuashengCardType.fromRawValue(typeNode.intValue()).orElse(null) : null;
-            if (cardType != HuashengCardType.T201 && cardType != HuashengCardType.T202) {
-                throw new HuashengCallbackParseException("回调仅支持 Type 201／202");
+            if (cardType == null) {
+                throw new HuashengCallbackParseException("回调卡片类型不支持");
             }
 
             JsonNode codeNode = cardNode.get("code");
@@ -350,7 +350,8 @@ public final class HuashengCallbackParser {
                 throw new HuashengCallbackParseException("T201缺少pass必填字段");
             }
 
-            // 202至少一个原字段非空白，其余字段类型／三态仍由共享parser严格验证；生产闭环设计 §7.3。
+            // 七型逐型必需字段与三态由共享parser严格验证。
+            // 设计：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#3-七型标准映射。
             var cardAttempt = HuashengResponseParser.parseCard(cardNode);
             if (cardAttempt instanceof HuashengInternalAttempt.Failed<HuashengProtocolCard> failedCard) {
                 throw new HuashengCallbackParseException("卡片校验失败");

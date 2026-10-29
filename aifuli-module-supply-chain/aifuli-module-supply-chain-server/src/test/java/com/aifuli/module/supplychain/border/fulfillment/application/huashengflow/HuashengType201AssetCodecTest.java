@@ -78,13 +78,82 @@ class HuashengType201AssetCodecTest {
     }
 
     @Test
-    void rejectsAllOtherCardTypesEvenWhenProtocolParserAcceptsThem() {
-        for (String fields : List.of("\"type\":203,\"code\":\"C\",\"pass\":\"P\",\"crc\":\"R\"",
-                "\"type\":301,\"url\":\"U\"", "\"type\":302,\"url\":\"U\",\"urlPass\":\"P\"",
-                "\"type\":303,\"code\":\"C\",\"url\":\"U\",\"urlPass\":\"P\"", "\"type\":304,\"code\":\"C\",\"url\":\"U\"")) {
-            assertThatThrownBy(() -> codec.toFact(card("{" + fields + "}")))
-                    .isInstanceOf(IllegalArgumentException.class).hasMessage("华昇type201资产无效").hasNoCause();
+    void deliversEveryDocumentedCardTypeWithIndependentCredentialMapping() throws Exception {
+        String[][] cases = {
+                {"{\"type\":203,\"code\":\" C203 \",\"pass\":\" P203 \",\"crc\":\" R203 \"}", " C203 ", " P203 "},
+                {"{\"type\":301,\"url\":\" https://example.invalid/301 \"}", " https://example.invalid/301 ", " https://example.invalid/301 "},
+                {"{\"type\":302,\"url\":\"https://example.invalid/302\",\"urlPass\":\" UP302 \"}", "https://example.invalid/302", " UP302 "},
+                {"{\"type\":303,\"code\":\" C303 \",\"url\":\"https://example.invalid/303\",\"urlPass\":\" UP303 \"}", " C303 ", "https://example.invalid/303"},
+                {"{\"type\":304,\"code\":\" C304 \",\"url\":\"https://example.invalid/304\"}", " C304 ", "https://example.invalid/304"}
+        };
+        for (String[] example : cases) {
+            var fact = codec.toFact(card(example[0]));
+            assertThat(fact.cardNo()).isEqualTo(example[1]);
+            assertThat(fact.cardSecret()).isEqualTo(example[2]);
+            var source = (ObjectNode) json.readTree(example[0]);
+            source.put("adapterType", "HUA_SHENG_ORDER_V1");
+            assertThat(json.readTree(codec.validate(fact)).get("supplierPayload")).isEqualTo(source);
+            var stored = codec.readStoredPayload(fact.protectedPayload(), 1, "CARD_CODE_SECRET", null, null, null);
+            assertThat(stored.cardCode()).isEqualTo(example[1]);
+            assertThat(stored.cardSecret()).isEqualTo(example[2]);
+            var forged = (ObjectNode) json.readTree(fact.protectedPayload());
+            forged.put("cardSecret", "FORGED");
+            assertThatThrownBy(() -> codec.validate(withPayload(fact, json.writeValueAsBytes(forged))))
+                    .isInstanceOf(IllegalArgumentException.class);
         }
+    }
+
+    @Test
+    void storedNewCardTypesRejectMissingBlankWrongTypeAndUnknownTypeWithoutLegacyFallback() throws Exception {
+        // 直接篡改持久载荷，确保读取端独立校验，不依赖入站parser替它拒绝坏资产。
+        // 设计：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#4-资产保存校验及历史兼容。
+        for (String source : List.of(
+                "{\"type\":203,\"code\":\"C\",\"pass\":\"P\",\"crc\":\"R\"}",
+                "{\"type\":301,\"url\":\"https://example.invalid/x\"}",
+                "{\"type\":302,\"url\":\"https://example.invalid/x\",\"urlPass\":\"R\"}",
+                "{\"type\":303,\"code\":\"C\",\"url\":\"https://example.invalid/x\",\"urlPass\":\"R\"}",
+                "{\"type\":304,\"code\":\"C\",\"url\":\"https://example.invalid/x\"}")) {
+            var fact = codec.toFact(card(source));
+            var sourceNode = json.readTree(source);
+            for (String field : List.of("code", "pass", "crc", "url", "urlPass", "type")) {
+                if (!sourceNode.has(field)) continue;
+                for (String mutation : List.of("absent", "null", "blank", "wrongType", "unknown")) {
+                    var root = (ObjectNode) json.readTree(fact.protectedPayload());
+                    var supplier = (ObjectNode) root.get("supplierPayload");
+                    switch (mutation) {
+                        case "absent" -> supplier.remove(field);
+                        case "null" -> supplier.putNull(field);
+                        case "blank" -> supplier.put(field, " \n ");
+                        case "wrongType" -> supplier.set(field, json.createArrayNode());
+                        case "unknown" -> {
+                            if (!field.equals("type")) continue;
+                            supplier.put(field, 999);
+                        }
+                        default -> throw new AssertionError();
+                    }
+                    var payload = json.writeValueAsBytes(root);
+                    assertThatThrownBy(() -> codec.validate(withPayload(fact, payload)))
+                            .as("%s/%s/%s", sourceNode.get("type"), field, mutation)
+                            .isInstanceOf(IllegalArgumentException.class).hasMessage("华昇type201资产无效").hasNoCause();
+                    assertThatThrownBy(() -> codec.readStoredPayload(payload, 1, "CARD_CODE_SECRET", null, null, null))
+                            .isInstanceOf(IllegalArgumentException.class).hasMessage("华昇type201资产无效").hasNoCause();
+                }
+            }
+        }
+    }
+
+    @Test
+    void additionalCredentialsParticipateInIdentityWithoutChangingLegacyFingerprints() {
+        for (String source : List.of("{\"type\":203,\"code\":\"C\",\"pass\":\"P\",\"crc\":\"CHECK_FIRST\"}",
+                "{\"type\":303,\"code\":\"C\",\"url\":\"https://example.invalid/x\",\"urlPass\":\"CHECK_FIRST\"}")) {
+            var first = codec.toFact(card(source));
+            var different = codec.toFact(card(source.replace("CHECK_FIRST", "CHECK_SECOND")));
+            assertThat(codec.fingerprintInput(7, first)).isNotEqualTo(codec.fingerprintInput(7, different));
+        }
+    }
+
+    @Test
+    void retainsLegacyRejectionOfUnrelatedNonemptyFields() {
         for (String field : List.of("crc", "url", "urlPass")) {
             assertThatThrownBy(() -> codec.toFact(card("{\"type\":201,\"code\":\"C\",\"pass\":\"P\",\""
                     + field + "\":\"OTHER_SECRET\"}"))).isInstanceOf(IllegalArgumentException.class);

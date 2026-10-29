@@ -239,11 +239,13 @@ public class HuashengOperationExecutor implements OperationExecutorPort {
         if (result instanceof HuashengCallResult.Parsed<HuashengTakeResponse> parsed) {
             HuashengTakeResponse res = parsed.data();
             List<HuashengProtocolCard> cards = res.list();
+            // 已解析数字类型仅用于加密诊断，不参与数量或资金决策；保留多卡顺序与重复。
+            // 设计：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#6-具体卡型诊断。
+            List<Integer> cardTypes = cards == null ? List.of() : cards.stream().map(c -> c.type().rawValue()).toList();
             FailureReason failureReason = cards == null || cards.size() != 1
-                    ? FailureReason.CARD_COUNT_MISMATCH : FailureReason.UNSUPPORTED_CARD_TYPE;
+                    ? FailureReason.CARD_COUNT_MISMATCH : FailureReason.ASSET_CONVERSION_FAILED;
             HuashengFailureDiagnostics.HuashengCauseKind causeKind = null;
-            if (cards != null && cards.size() == 1 && (cards.get(0).type() == HuashengCardType.T201
-                    || cards.get(0).type() == HuashengCardType.T202)) {
+            if (cards != null && cards.size() == 1) {
                 try {
                     OperationAssetFact assetFact = assetCodec.toFact(cards.get(0));
                     HuashengStepFact stepFact = new HuashengStepFact(
@@ -258,7 +260,7 @@ public class HuashengOperationExecutor implements OperationExecutorPort {
                             HuashengStepFact.RefundStatus.ABSENT,
                             HuashengStepFact.IsTake.Y,
                             assetFact.protectedPayload(),
-                            attempts
+                            attempts, null, null, null, null, null, cardTypes
                     );
 
                     return OperationOutcome.builder()
@@ -277,7 +279,7 @@ public class HuashengOperationExecutor implements OperationExecutorPort {
                 }
             }
 
-            // 非201／202、多卡或资产转换失败，转RESULT_UNKNOWN；生产闭环设计 §7.3。
+            // 多卡或逐型资产转换失败仍转RESULT_UNKNOWN，不放宽单张交付；七型交付设计 §3、§6。
             HuashengStepFact stepFact = new HuashengStepFact(
                     HuashengStepFact.Endpoint.TAKE,
                     HuashengStepFact.StepResult.RESULT_UNKNOWN,
@@ -291,14 +293,14 @@ public class HuashengOperationExecutor implements OperationExecutorPort {
                     HuashengStepFact.IsTake.ABSENT,
                     null,
                     attempts,
-                    null, null, null, failureReason, causeKind
+                    null, null, null, failureReason, causeKind, cardTypes
             );
 
             return OperationOutcome.builder()
                     .outcomeClass(OperationOutcomeClass.RESULT_UNKNOWN)
                     .externalOrderNo(res.orderSn())
                     .externalErrorCode(failureReason.name())
-                    .externalErrorMessage("TAKE响应未提供唯一有效201／202卡片")
+                    .externalErrorMessage("TAKE响应未提供唯一有效卡片")
                     .protocolFact(stepFact)
                     .callDigest(digest)
                     .build();

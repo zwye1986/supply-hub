@@ -29,6 +29,18 @@ public class ProjectStandardOrderAssetRespDTO {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String cardSecret;
 
+    /** 供应商卡片数字type（201～304七型之一）；旧非华昇资产不提供。设计：七型交付设计 §5。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer supplierCardType;
+
+    /** 校验码：203的crc或303的urlPass；仅授权交付，不进入日志。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String checkCode;
+
+    /** 303的链接验证码；302已由cardSecret交付，不重复提供。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String urlPass;
+
     /** 券码；仅券码类型交付 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String voucherCode;

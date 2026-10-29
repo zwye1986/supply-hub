@@ -339,6 +339,10 @@ public class SupplierOrderLifecycle {
         // 设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#113-现有调用表与证据兼容。
         node.put("failureReason", fact.failureReason() == null ? null : fact.failureReason().name());
         node.put("causeKind", fact.causeKind() == null ? null : fact.causeKind().name());
+        // 只在原加密结果内保存可信数字卡型，不追加明文卡值或改变HS_RESULT_V1的AAD。
+        // 设计：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#6-具体卡型诊断。
+        var cardTypes = node.putArray("cardTypes");
+        fact.cardTypes().forEach(cardTypes::add);
         var attempts = node.putArray("attempts");
         for (var attempt : fact.attempts()) {
             var observation = attempts.addObject();
