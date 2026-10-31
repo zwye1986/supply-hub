@@ -27,3 +27,20 @@ bash script/deploy/supplyhub-test/deploy-pro143.sh system
 ```bash
 bash script/deploy/supplyhub-test/install-nginx-pro197.sh
 ```
+
+
+## 仁跃回调本机验收
+
+设计：`docs/superpowers/specs/2026-10-23-renyue-independent-callback-routing-design.md`。
+模板限定 `/callbacks/suppliers/renyue/<正整数版本ID>` POST，非法路径 404、其它方法 405；回执认证仍由供应链完成。
+本地修改模板不代表 pro197 已更新，不可用静态兜底 HTTP 200 当业务 ACK。
+
+在仓库根目录使用已有或临时编译的 Nginx 程序执行：
+
+```bash
+NGINX_BINARY=/path/to/nginx python3 script/test/test_renyue_callback_nginx.py
+```
+
+测试只用临时合成证书、回环上游和随机本机端口，先校验完整根配置，再验证透传及拒绝；退出后清理本机进程。
+可指定 `NGINX_TEST_ARTIFACT_DIR` 保存无密钥的测试根配置。`--static-only` 仅静态合同，不代替真实 Nginx 验收。
+pro197 的实际 Nginx 版本、根配置、证书和上游须另获部署授权后验证；此处不提供自动远端执行步骤。

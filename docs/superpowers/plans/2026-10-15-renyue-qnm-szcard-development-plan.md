@@ -588,3 +588,21 @@ mvn -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server -am \
 2026-10-19实施进展：已追加069三表迁移、MerchantQuotaService及纯策略、原子准入/释放、围栏容量等待和Handler，未改前端/管理HTTP或生产默认额度。纯策略RED为6项5失败/0错误，额度服务RED为4项4失败/0错误，容量Runner RED为2项2失败/0错误；最小实现后均GREEN。扩展矩阵核双容器同库竞争、5→2降额、等待重启/序次/回滚、原单QUERY预算/截止及迟到回调。末次定向架构/策略37项和4类集成34项通过，随后新增跨Connector/退役版本共享测试通过，并通过终态等待关闭反例取得2项行为RED后补齐关闭；最终组合于2026-10-19 01:08完成，verify退出0、BUILD SUCCESS，耗时23分46秒：供应链单测/架构2500项，16类集成/契约223项，失败/错误/跳过均0；额度7、容量11（含跨Connector/退役版本）、恢复40、冻结8、仁跃14、回调16/REST21、频控Timer8、五类迁移14、QNM12/仁跃24/华昇48。日志`.amp/in/artifacts/merchant-quota-combined.log`，本轮XML251+16份及summary保全在`merchant-quota-reports/`。仅后端机制本地通过；管理HTTP/前端/完整配置审计、物理HTTP多实例组合及容量、生产额度和逐家准入尚缺，C-04第20～22项为PARTIAL。生产新路径、C-04第24项PARTIAL、到店两项延期和实机授权边界不变。
 
 2026-10-19释放故障续作（基线91ab277d，仍未提交）：按共享额度设计§6.4补齐真实释放UPDATE后回滚、可信成功一次结算、资金双故障后重启纯本地补交、网络未知不重发及租约过期兜底；容量集成由11增至15项。固定单桶/60秒窗口诊断保留首因、持续计数和真实释放后的恢复，空租约不作为恢复；5项新纯测及旧逐次ERROR行为的3对1日志反例均已验证。最终02:32 verify退出0、BUILD SUCCESS，供应链单测/架构2505项/252类，11类相关集成/契约213项，另根配置28＋TraceFilter2共30项，均无失败/错误/跳过；本机证据`merchant-quota-release-regression.log`、`merchant-quota-release-logback-roots.log`及`merchant-quota-release-reports/summary.json`位于`.amp/in/artifacts/`，完整命令与夹具排障见docs/集成测试.md末尾。不累计此前223项或其它历史报告，不冒充全量MySQL/五类迁移门禁复验。真实多实例物理HTTP在途/动态调额/容量、管理HTTP/前端/完整审计及生产额度/供应商向量/重投准入仍缺，第20～22及24项维持PARTIAL；生产新路径继续关闭、到店两项继续延期，无推送、部署、共享迁移或真实供应商调用。
+
+
+## 20. 仁跃直充正式元数据准备（2026-10-23）
+
+用户确认最新官方目录且只接直充，批准独立详细设计与实施边界。新增无自动注册RenyueRechargeV2Metadata、connector/offer/extra三个空对象Schema、七行封闭映射/空错误表、两键凭据集及既有恢复画像；不启用生产、不改QNM/华昇/Composite或历史迁移。设计与计划分别见`2026-10-21-renyue-recharge-metadata-preparation-design.md`及`2026-10-21-renyue-recharge-metadata-preparation-plan.md`（同级specs/plans目录）。
+
+新4项纯合同先4失败/0错误再GREEN；7项真实MySQL配置生命周期、4项默认组件发现/隔离注册、1项真实Metadata HTTP/回调一次结算通过。14:28最终verify退出0，26分59秒，253类2509项单测/架构及14类189项相关集成/契约均无失败/错误/跳过；实际命令、夹具失败分类及新XML证据见docs/集成测试.md末尾。旧Timer测试及文档改动保留并随仁跃全20项复跑，前端未修改。
+
+本片仅本地准备完成，不是正式准入通过；最新文档未修正独立回执示例矛盾，重投合同、部分恢复/零交付依据、正式额度/SKU白名单、生产装配/启动门禁及实机验收仍缺。C-04第20～22及24维持PARTIAL，生产新路径继续关闭；完整MySQL门禁/两项到店延期不变。全部本地未提交，无推送、部署、共享数据库写入或真实供应商调用；无独立审查工具，逐文件自审完成。
+
+
+## 21. 独立回调本地接线（2026-10-31）
+
+接续Pi会话及本地后续Metadata准备，用户确认`2026-10-23-renyue-independent-callback-routing-design.md`后，按`2026-10-31-renyue-independent-callback-routing-plan.md`完成仁跃新单实际版本HTTPS回调地址的受理冻结、严格校验和Nginx模板接线。真实HTTP验证请求地址/签名、按发送路径回调两次一次结算、重启后不随当前base改变、错配置事务整体回滚；非仁跃/历史检查点/生产注册不变。额外修正原Timer双引擎验收准备阶段的一秒速度假设，扫描/消费仍用真实DB墙钟。
+
+行为RED为占位地址1项、纯URL43项及旧Nginx模板真实反例2项断言失败；最小实现后最终verify退出0/BUILD SUCCESS，25分19秒，254类2552项单测/架构和14类191项集成/契约全通过，另入口/日志5项和真实Nginx1.28.0根配置＋4项验收通过，失败/错误/跳过均0。证据与命令见docs/集成测试.md对应日期，268份组合XML/summary在`.amp/in/artifacts/codex-renyue-callback-regression-reports/`，不累计前轮结果。
+
+仅本地准备完成，全部改动未提交、未推送；无共享SQL/远端部署/探针/交易，不触碰旧卡管配置。生产新路径关闭，C-04第20～22及24仍PARTIAL；公网/部署版本/供应商认证向量与重投/正式额度及SKU白名单等门禁未解除，完整MySQL门禁与到店两项延期仍保留。

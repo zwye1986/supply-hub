@@ -73,6 +73,8 @@ import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengFlowCodes;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengFlowPolicy;
 import com.aifuli.module.supplychain.border.fulfillment.application.singlestep.SingleStepCheckpointCodec;
+import com.aifuli.module.supplychain.border.fulfillment.application.singlestep.RenyueCallbackUrl;
+import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentTargetFields;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentTimerTaskTypes;
@@ -844,8 +846,12 @@ public class FulfillmentAcceptanceLifecycle {
             throw new IllegalStateException("单步骤原供给内容与路由不一致");
         }
         String base = callbacks.getPublicCallbackBaseUrl();
-        String callback = (base.endsWith("/") ? base.substring(0, base.length() - 1) : base)
-                + (config.callbackPath().startsWith("/") ? config.callbackPath() : "/" + config.callbackPath());
+        // 仁跃必须在冻结前展开实际版本ID，发送/恢复阶段只读取冻结值，不按当前配置重算。
+        // 设计：docs/superpowers/specs/2026-10-23-renyue-independent-callback-routing-design.md#33-冻结和原单恢复。
+        String callback = RenyueSupplierAdapter.TYPE.equals(config.adapterType())
+                ? RenyueCallbackUrl.generate(base, config.callbackPath(), bOrder.getConnectorVersionId())
+                : (base.endsWith("/") ? base.substring(0, base.length() - 1) : base)
+                        + (config.callbackPath().startsWith("/") ? config.callbackPath() : "/" + config.callbackPath());
         var target = new SingleStepCheckpoint.TargetReference(request.getId(), request.getRequestNo(), request.getTargetSchemaVersion(),
                 HexFormat.of().formatHex(request.getTargetDigest()), request.getTargetKeyVersion());
         var business = new SingleStepCheckpoint.Business(bOrder.getBillno(), frozen.offer().getExternalSkuCode(), command.quantity(),

@@ -87,13 +87,62 @@ class RenyueSingleStepIntegrationTest {
     @Test void createThenAuthenticatedCallbackAndAckLossReplayCommitOnlyOnce() throws Exception {
         accept(); assertThat(runner().runExecute(op().getOperationNo(), "http-create")).isEqualTo("ACCEPTED");
         held(); assertThat(op().getRecoveryCount()).isZero();
+        var sent = form(server.takeRequest(5, TimeUnit.SECONDS).getBody().readUtf8());
+        assertThat(sent.get("CallbackUrl")).isEqualTo("https://platform.invalid" + path());
+        var signed = new TreeMap<>(sent); signed.remove("SignSecret");
+        var verifier = Signature.getInstance("SHA256withRSA"); verifier.initVerify(keys.getPublic());
+        verifier.update((canonical(signed) + "&MerchantKey=" + KEY).getBytes(StandardCharsets.UTF_8));
+        assertThat(verifier.verify(Base64.getDecoder().decode(sent.get("SignSecret")))).isTrue();
         String body = callback("2", "RY-original", mobile());
-        ack(body); ack(body + "&TimeStamp=9999999999");
+        // 回调使用真实请求携带的路径，禁止手工正确ID掩盖冻结地址错误。
+        String sentPath = URI.create(sent.get("CallbackUrl")).getRawPath();
+        for (String replay : List.of(body, body + "&TimeStamp=9999999999")) {
+            mvc.perform(post(sentPath).contentType("application/x-www-form-urlencoded").content(replay))
+                    .andExpect(status().isOk()).andExpect(content().string("success"));
+        }
         settled();
         assertThat(fixture.jdbc.queryForObject("SELECT external_order_no FROM sc_b_order", String.class)).isEqualTo("RY-original");
         assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_inbox_event WHERE status=20", Long.class)).isEqualTo(1);
         assertThat(server.getRequestCount()).isEqualTo(1);
     }
+    /** 设计：docs/superpowers/specs/2026-10-23-renyue-independent-callback-routing-design.md#33-冻结和原单恢复。 */
+    @Test void callbackUrlRemainsFrozenAfterRestartAndCurrentOriginChanges() throws Exception {
+        accept();
+        String original = "https://platform.invalid" + path();
+        fixture.reopenWith(Config.class); mvc = mvc();
+        fixture.context.getBean(com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCallbackProperties.class)
+                .setPublicCallbackBaseUrl("https://changed.invalid");
+        assertThat(runner().runExecute(op().getOperationNo(), "frozen-callback-restart")).isEqualTo("ACCEPTED");
+        assertThat(form(server.takeRequest(5, TimeUnit.SECONDS).getBody().readUtf8()).get("CallbackUrl")).isEqualTo(original);
+        assertThat(frozen().business().callbackUrl()).isEqualTo(original);
+        ack(callback("2", "RY-original", mobile())); settled();
+        assertThat(server.getRequestCount()).isEqualTo(1);
+    }
+
+    /** 配置错误在受理事务内拒绝，独立回执不等于业务已提交。
+     * 设计：docs/superpowers/specs/2026-10-23-renyue-independent-callback-routing-design.md#32-path及实际版本。
+     */
+    @ParameterizedTest @ValueSource(strings = {"WRONG_VERSION", "HTTP_ORIGIN"})
+    void invalidCallbackConfigurationRollsBackAcceptanceWithoutBusinessWrites(String invalid) {
+        if (invalid.equals("WRONG_VERSION")) {
+            long version = fixture.jdbc.queryForObject("SELECT id FROM sc_supplier_connector_version", Long.class);
+            fixture.jdbc.update("UPDATE sc_supplier_connector_version SET callback_path=?", "/callbacks/suppliers/renyue/" + (version + 1));
+        } else {
+            fixture.context.getBean(com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCallbackProperties.class)
+                    .setPublicCallbackBaseUrl("http://platform.invalid");
+        }
+        long before = fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event", Long.class);
+        assertThatThrownBy(this::accept).isInstanceOf(IllegalStateException.class).hasMessage("仁跃回调地址配置不符合契约");
+        for (String table : List.of("sc_supply_chain_order", "sc_fulfillment_request", "sc_b_order", "sc_fulfillment_operation",
+                "sc_fund_reservation", "sc_timer_task")) {
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM " + table, Long.class)).as(table).isZero();
+        }
+        assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event", Long.class)).isEqualTo(before);
+        assertThat(fixture.jdbc.queryForObject("SELECT frozen FROM sc_buyer_account", Long.class)).isZero();
+        assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type IN ('FREEZE','COMMIT','RELEASE')", Long.class)).isZero();
+        assertThat(server.getRequestCount()).isZero();
+    }
+
     @Test void createThenQueryUsesSameOriginalBillAndSettlesWithoutCallback() throws Exception {
         accept(); runner().runExecute(op().getOperationNo(), "create"); due();
         assertThat(runner().runRecovery(op().getOperationNo(), op().getExecutionGeneration(), "query")).isEqualTo("SUCCESS");
@@ -344,6 +393,155 @@ class RenyueSingleStepIntegrationTest {
         }
     }
 
+    /**
+     * 真实扫描/领取/工作池消费容量任务；不直接调用Handler，两worker均留下提交后的执行审计。
+     * 先分阶段受理/启停证明两个worker均执行，再双引擎竞争；不把HTTP到达误作结果事务提交。
+     * 设计：docs/superpowers/specs/2026-10-18-single-step-merchant-quota-design.md#82-真实timer双引擎接续验收2026-10-21。
+     */
+    @Test void realTimerEnginesConsumeRateWaitsAcrossWorkersWithoutDuplicateCreates() throws Exception {
+        configure(1, 5);
+        var orders = new ArrayList<HttpOrder>();
+        for (int i = 0; i < 2; i++) orders.add(acceptHttpOrder(i));
+        try (var peer = peer()) {
+            var firstEngine = timerEngine(fixture.context);
+            var secondEngine = timerEngine(peer);
+            try {
+                assertThat(execute(fixture.context, orders.get(0))).isEqualTo("ACCEPTED");
+                assertThat(prepareRateWait(peer, orders.get(1))).isEqualTo("CAPACITY_WAITING");
+                firstEngine.start();
+                awaitTimer(() -> {
+                    assertThat(successfulCapacityExecutions()).isGreaterThanOrEqualTo(1);
+                    assertThat(activeWaits()).isZero();
+                    assertThat(server.getRequestCount()).isEqualTo(2);
+                });
+                firstEngine.stop();
+                orders.add(acceptHttpOrder(2));
+                assertThat(prepareRateWait(peer, orders.get(2))).isEqualTo("CAPACITY_WAITING");
+                secondEngine.start();
+                awaitTimer(() -> assertThat(server.getRequestCount()).isEqualTo(3));
+                awaitTimer(() -> assertThat(activeWaits()).isZero());
+                secondEngine.stop();
+                assertThat(fixture.jdbc.queryForObject("SELECT COUNT(DISTINCT e.worker_id) FROM sc_timer_execution e JOIN sc_timer_task t ON t.id=e.task_id WHERE t.task_type='SINGLE_STEP_CAPACITY_WAKE' AND e.status=20", Long.class)).isEqualTo(2);
+                orders.add(acceptHttpOrder(3)); orders.add(acceptHttpOrder(4));
+                assertThat(prepareRateWait(fixture.context, orders.get(3))).isEqualTo("CAPACITY_WAITING");
+                assertThat(prepareRateWait(peer, orders.get(4))).isEqualTo("CAPACITY_WAITING");
+                firstEngine.start(); secondEngine.start();
+                awaitTimer(() -> {
+                    assertThat(server.getRequestCount()).isEqualTo(5);
+                    assertThat(activeWaits()).isZero();
+                    assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task WHERE task_type='SINGLE_STEP_CAPACITY_WAKE' AND status<>40", Long.class)).isZero();
+                });
+            } finally { firstEngine.stop(); secondEngine.stop(); }
+            assertThat(firstEngine.isRunning()).isFalse(); assertThat(secondEngine.isRunning()).isFalse();
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_operation WHERE execution_generation=1 AND recovery_count=0", Long.class)).isEqualTo(5);
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_merchant_call_lease WHERE released_at IS NULL", Long.class)).isZero();
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task WHERE task_type='SINGLE_STEP_CAPACITY_WAKE'", Long.class)).isEqualTo(successfulCapacityExecutions());
+            var bills = new ArrayList<String>();
+            for (int i = 0; i < 5; i++) {
+                var request = server.takeRequest(2, TimeUnit.SECONDS);
+                assertThat(request).isNotNull();
+                assertThat(request.getPath()).endsWith("getOrderRechargeInfo");
+                bills.add(form(request.getBody().readUtf8()).get("ThirdOrderNo"));
+            }
+            assertThat(bills).containsExactlyInAnyOrderElementsOf(orders.stream().map(HttpOrder::bill).toList());
+            assertFundsHeld(5000);
+        }
+    }
+
+    /**
+     * 重开等待方并先接可信回调，遗留任务仍由真实双扫描器完成，不重发采购或查询。
+     * 仅提前隔离库Timer到期点验证扫描链路，不声称验证原并发等待时长或OS进程重启。
+     * 设计：docs/superpowers/specs/2026-10-18-single-step-merchant-quota-design.md#82-真实timer双引擎接续验收2026-10-21。
+     */
+    @Test void realTimerConsumesStaleQueryWaitAfterRestartAndCommittedCallback() throws Exception {
+        configure(100, 1);
+        var original = acceptHttpOrder(0); var occupant = acceptHttpOrder(1);
+        assertThat(execute(fixture.context, original)).isEqualTo("ACCEPTED"); due();
+        try (var peer = peer(); var pool = Executors.newSingleThreadExecutor(); var http = new HeldHttp()) {
+            var inFlight = pool.submit(() -> execute(peer, occupant));
+            assertThat(http.arrival()).isEqualTo(occupant.bill());
+            assertThat(runner().runRecovery(original.operationNo(), 1L, "timer-query-wait")).isEqualTo("CAPACITY_WAITING");
+            long taskId = fixture.jdbc.queryForObject("SELECT id FROM sc_timer_task WHERE task_type='SINGLE_STEP_CAPACITY_WAKE'", Long.class);
+            http.release(occupant.bill()); assertThat(inFlight.get(5, TimeUnit.SECONDS)).isEqualTo("ACCEPTED");
+            String body = callback("2", "RY-timer-success", original.mobile(), original.bill());
+            fixture.reopenWith(Config.class); mvc = mvc();
+            String callbackPath = "/callbacks/suppliers/renyue/" + fixture.jdbc.queryForObject("SELECT connector_version_id FROM sc_b_order WHERE billno=?", Long.class, original.bill());
+            mvc.perform(post(callbackPath).contentType("application/x-www-form-urlencoded").content(body))
+                    .andExpect(status().isOk()).andExpect(content().string("success"));
+            fixture.jdbc.update("UPDATE sc_timer_task SET next_fire_at=DATE_SUB(NOW(3),INTERVAL 1 SECOND) WHERE id=?", taskId);
+            var a = timerEngine(fixture.context); var b = timerEngine(peer);
+            try {
+                a.start(); b.start();
+                awaitTimer(() -> {
+                    assertThat(fixture.jdbc.queryForObject("SELECT status FROM sc_timer_task WHERE id=?", Short.class, taskId)).isEqualTo((short) 40);
+                    assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_execution WHERE task_id=? AND status=20", Long.class, taskId)).isEqualTo(1);
+                });
+            } finally { a.stop(); b.stop(); }
+            assertThat(server.getRequestCount()).isEqualTo(2);
+            assertThat(operation(original).getExecutionGeneration()).isEqualTo(1);
+            assertThat(operation(original).getRecoveryCount()).isZero();
+            assertThat(activeWaits()).isZero();
+            assertThat(fixture.jdbc.queryForObject("SELECT SUM(committed_amount) FROM sc_fund_reservation", Long.class)).isEqualTo(1000);
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='COMMIT'", Long.class)).isEqualTo(1);
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='RELEASE'", Long.class)).isZero();
+        }
+    }
+
+    /**
+     * 真Metadata只在本场景显式装配；七行模板作为已发布测试种子，配置发布全过程由独立MySQL测试覆盖。
+     * 设计：docs/superpowers/specs/2026-10-21-renyue-recharge-metadata-preparation-design.md#52-真实mysql配置生命周期。
+     */
+    @Test void productionMetadataSupportsOriginalHttpAndCallbackWithOneCommit() throws Exception {
+        var metadata = new RenyueRechargeV2Metadata();
+        long version = fixture.jdbc.queryForObject("SELECT id FROM sc_supplier_connector_version", Long.class);
+        fixture.jdbc.update("DELETE FROM sc_status_mapping_definition WHERE connector_version_id=?", version);
+        int priority = 1;
+        for (var row : metadata.mappingTemplates().statusMappings()) {
+            fixture.jdbc.update("INSERT INTO sc_status_mapping_definition(connector_version_id,mapping_version,external_status,external_sub_status,business_phase,fact_type,terminal_flag,priority,status,published_at,created_by,created_at) VALUES(?,1,?,?,?,?,?,?,10,NOW(3),1,NOW(3))",
+                    version, row.externalStatus(), row.externalSubStatus(), row.businessPhase(), row.factType(), row.terminal() ? 1 : 0, priority++);
+        }
+        fixture.reopenWith(Config.class, ProductionMetadataConfig.class);
+        fixture.context.getBean(com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCallbackProperties.class)
+                .setPublicCallbackBaseUrl("https://platform.invalid");
+        // 重开后受理才冻结报价；重设原夹具的1000分报价，不能把默认9800分误记为业务扣款缺陷。
+        var prices = org.springframework.test.util.AopTestUtils.<com.aifuli.module.supplychain.tradecore.catalog.pricing.StandardPricingQuoteService>getUltimateTargetObject(
+                fixture.context.getBean(com.aifuli.module.supplychain.tradecore.catalog.pricing.StandardPricingQuoteService.class));
+        org.mockito.Mockito.when(prices.requireForProject(org.mockito.ArgumentMatchers.any())).thenReturn(
+                new com.aifuli.module.supplychain.tradecore.catalog.pricing.StandardPricingQuoteService.FrozenQuote(
+                        1L, 1L, 3L, 1000L, 1000L, 1000L, 0L, 1000L,
+                        "{\"taxIncluded\":false,\"taxRateCode\":\"NON_TAXABLE\",\"taxRateLabel\":\"不征税\"}", false, null));
+        mvc = mvc();
+        assertThat(fixture.context.getBean(AdapterMetadataRegistry.class).require(RenyueSupplierAdapter.TYPE)).isInstanceOf(RenyueRechargeV2Metadata.class);
+        accept(); assertThat(runner().runExecute(op().getOperationNo(), "real-metadata")).isEqualTo("ACCEPTED");
+        String body = callback("2", "RY-real-metadata", mobile()); ack(body); ack(body);
+        settled(); assertThat(op().getExecutionGeneration()).isEqualTo(1); assertThat(op().getRecoveryCount()).isZero();
+        assertThat(server.getRequestCount()).isEqualTo(1);
+        assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='RELEASE'", Long.class)).isZero();
+    }
+
+    private long activeWaits() { return fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_single_step_capacity_wait WHERE active_flag=1", Long.class); }
+    /** 仅准备认领固定时钟，finally恢复后扫描器继续用DB墙钟。
+     * 设计：docs/superpowers/specs/2026-10-18-single-step-merchant-quota-design.md#83-timer-验收准备阶段时钟围栏2026-10-31。
+     */
+    private String prepareRateWait(ConfigurableApplicationContext node, HttpOrder order) {
+        LocalDateTime lastAdmission = fixture.jdbc.queryForObject("SELECT MAX(admitted_at) FROM sc_supplier_merchant_call_lease", LocalDateTime.class);
+        time(node, lastAdmission);
+        try { return execute(node, order); }
+        finally { time(node, null); }
+    }
+
+    private long successfulCapacityExecutions() { return fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_execution e JOIN sc_timer_task t ON t.id=e.task_id WHERE t.task_type='SINGLE_STEP_CAPACITY_WAKE' AND e.status=20", Long.class); }
+    private static void awaitTimer(org.awaitility.core.ThrowingRunnable assertion) {
+        org.awaitility.Awaitility.await().pollInterval(java.time.Duration.ofMillis(20)).atMost(java.time.Duration.ofSeconds(12)).untilAsserted(assertion);
+    }
+    private static com.aifuli.module.supplychain.infrastructure.timer.TimerEngineLifecycle timerEngine(ConfigurableApplicationContext context) {
+        var engine = context.getBean(com.aifuli.module.supplychain.infrastructure.timer.TimerEngineLifecycle.class);
+        // 反例仅禁用夹具引擎，不改生产源码；任务必须因此保持待调度而令新测试失败。
+        context.getBean(com.aifuli.module.supplychain.infrastructure.timer.TimerEngineProperties.class)
+                .setEnabled(!Boolean.getBoolean("supply-chain.test.disable-quota-timer"));
+        return engine;
+    }
+
     private record HttpOrder(String operationNo, String bill, String mobile) { }
     private HttpOrder acceptHttpOrder(int index) {
         String buyerOrder = "RY-QUOTA-" + index; String mobile = "1380013800" + index;
@@ -462,8 +660,21 @@ class RenyueSingleStepIntegrationTest {
     private static Map<String, String> form(String body) { var f = new TreeMap<String, String>(); for (var part : body.split("&")) { var pair = part.split("=", 2); f.put(URLDecoder.decode(pair[0], StandardCharsets.UTF_8), URLDecoder.decode(pair[1], StandardCharsets.UTF_8)); } return f; }
 
     @Configuration(proxyBeanMethods = false)
-    @Import({SingleStepCallbackApplicationService.class, FrozenCredentialSetResolver.class})
+    @Import({SingleStepCallbackApplicationService.class, FrozenCredentialSetResolver.class,
+            com.aifuli.module.supplychain.infrastructure.timer.TimerClaimService.class})
     static class Config {
+        @Bean com.aifuli.module.supplychain.infrastructure.timer.TimerEngineProperties quotaTimerProperties() {
+            return new com.aifuli.module.supplychain.infrastructure.timer.TimerEngineProperties();
+        }
+        @Bean com.aifuli.module.supplychain.infrastructure.timer.TimerEngineLifecycle quotaTimerEngine(
+                com.aifuli.module.supplychain.infrastructure.timer.TimerClaimService claims, PersistentTimerHandlerRegistry handlers,
+                ObjectMapper json, com.aifuli.module.supplychain.infrastructure.timer.TimerEngineProperties properties, SupplyChainDatabaseClock clock) {
+            // ConfigurationProperties完成application.yaml绑定后再设夹具值，禁止refresh时提前自动扫描种子。
+            properties.setEnabled(false); properties.setScanInterval(java.time.Duration.ofMillis(50));
+            properties.setBatchSize(1); properties.setWorkerPoolSize(4);
+            properties.setLeaseDuration(java.time.Duration.ofSeconds(15)); properties.setRenewInterval(java.time.Duration.ofSeconds(5));
+            return new com.aifuli.module.supplychain.infrastructure.timer.TimerEngineLifecycle(claims, handlers, json, properties, clock);
+        }
         @Bean @Primary HttpQuotaClock httpQuotaClock(DataSource supplyChainDataSource) { return new HttpQuotaClock(supplyChainDataSource); }
         @Bean @Primary AdapterMetadataRegistry renyueRegistry() { return new AdapterMetadataRegistry(List.of(new QnmGameOrderV1Metadata(), new SingleStepFrozenConfigurationIntegrationTest.TestMetadata(), new TestRenyueMetadata())); }
         @Bean @Primary AdapterTypeAllowList renyueAllowList() { return new AdapterTypeAllowList(new MockEnvironment().withProperty("aifuli.supply-chain.connector.allowed-adapter-types", "TEST_SINGLE_STEP,QNM_GAME_ORDER_V1," + RenyueSupplierAdapter.TYPE)); }
@@ -476,6 +687,15 @@ class RenyueSingleStepIntegrationTest {
             public char[] resolve(CredentialItemDO item) { return (item.getItemKey().equals("merchantKey") ? KEY : Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded())).toCharArray(); }
         }; }
     }
+    @Configuration(proxyBeanMethods = false)
+    static class ProductionMetadataConfig {
+        // 用同名测试Bean替换而非添加第二份Primary，既有场景不受影响。
+        @Bean(name = "renyueRegistry") @Primary AdapterMetadataRegistry realMetadataRegistry() {
+            return new AdapterMetadataRegistry(List.of(new QnmGameOrderV1Metadata(),
+                    new SingleStepFrozenConfigurationIntegrationTest.TestMetadata(), new RenyueRechargeV2Metadata()));
+        }
+    }
+
     /** 仅本测试可控的毫秒时钟，未固定时仍读真实MySQL，不改变生产时间来源。 */
     static class HttpQuotaClock extends SupplyChainDatabaseClock {
         volatile LocalDateTime fixed;

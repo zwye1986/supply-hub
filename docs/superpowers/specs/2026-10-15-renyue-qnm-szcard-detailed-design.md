@@ -41,6 +41,8 @@
 
 每个新类型恰对应一个OperationExecutorPort实现和一个回调解析器，启动时检查新类型缺失/重复注册；沿用AdapterMetadataRegistry及CompositeOperationExecutor，不另建第二套执行路由。
 
+**仁跃元数据准备接续（2026-10-21设计、2026-10-23本地实施）**：用户已确认仅直充、先准备Metadata/封闭Schema/映射及本地发布约束的详细设计，不注册生产新路径。具体方案见[仁跃直充正式元数据与发布约束准备设计](2026-10-21-renyue-recharge-metadata-preparation-design.md)；采用无注册实现类＋隔离测试显式装配，不新增可启用的生产开关，不将现有AdapterTypeAllowList误当所有入口统一守卫。该切片不实施通用启动唯一性门禁、不修改旧Composite分派，生产装配仍待证据齐备后独立设计。官方最新目录核验见[官方文档审阅](2026-10-21-renyue-official-document-audit.md)，CREATE/QUERY及回调示例矛盾仍未消除；实现与验证证据见实施计划及docs/集成测试.md，不据此宣称正式准入完成。
+
 **T01分阶段实施边界（2026-10-16）**：现有AdapterMetadataRegistry只拒绝同名Metadata，CompositeOperationExecutor仅在执行时选择首个supports匹配项，尚无上述完整性/唯一性启动门禁。因此先完成§2.2公共映射钩子，不提前注册RENYUE/SZ_CARD或缩减QNM能力。三家Metadata、Schema、协议合同与执行/回调接线及对应门禁须按逐家完成条件一并放行；不能用元数据已出现证明协议可执行。当前阶段保留华昇全部判据和QNM原合同，不涉及数据库迁移、资金动作或供应商外呼。
 
 首期`capabilities={CREATE_RECHARGE,QUERY_ORDER,RECEIVE_CALLBACK}`；默认画像`QUERY_OR_CALLBACK/NONE/QUERY_ORDER/FORBIDDEN/SINGLE`。三家首期每单一个商品、一个手机号、一份，quantity固定1，不支持多份或自动拆单，已获用户确认；Offer数量规则须允许quantity=1，不新增min/max/step全部为1的强制限制。FIXED供价与CNY整数分已确认，调价发布新版本不改原单预期供价，禁止比例计价、实时浮动报价及厘价自动舍入，见SRS§4.1；REMOTE_ON_DEMAND按单采购、不预囤商品亦已确认，不新增逐单实时余额/库存准入，不排除商户账户预充值。余额、卡密和重放能力未实现不声明。
@@ -332,6 +334,8 @@ AgreedPrice只能精确分报价；例如884分传8.84，不自行将8.845元舍
 用现有合成密钥从公开入口测试确切字段集、秒/毫秒差异、原单号/外部号差异、分/元、特殊字符未预编码、额外字段不能覆盖及非直充步骤拒绝。签名期望串在测试人工固定，独立公钥验签，不调用生产canonical构造期望。先RED再GREEN，随后重跑供应链单测/架构；不因请求装配通过就关闭T04 HTTP、T05闭环或C-03，也不把回调重投次数猜成卡管已证明的供应商保证。
 
 #### 5.1.3 临时本地认证与HTTP闭环合同（2026-10-18用户批准）
+
+**独立回调接续（2026-10-23起草，2026-10-31用户确认实施）**：用户同意中台按单传独立CallbackUrl、旧卡管回调完全不动。已核对新单受理未替换`{connectorVersionId}`且测试环境Nginx缺仁跃入口，在受理冻结前只针对仁跃严格生成实际版本HTTPS URL，并补本地Nginx精确POST转发/非法路径404及真实HTTP断言；见[仁跃直充独立回调地址生成与入口接线设计](2026-10-23-renyue-independent-callback-routing-design.md)。不改变旧单冻结地址、QNM/华昇、认证/ACK或资金合同；远端部署/共享迁移/探针/模拟交易另行授权，不据本地路由已有即宣称公网可达。
 
 用户批准采用cardshop当前直充字段集完成本地隔离闭环；供应商自洽向量、比较规则和重投实测仍是发布门禁，不据此关闭C-02/C-03。创建回执取本次请求字段并排除CallbackUrl/SignSecret/ExpandParams/MobileNo；查询只取RegState和原ThirdOrderNo；回调只取OrderNo/RechargeAccount/RechargeStatus/StoreNo，三者均按ASCII字段排序并追加MerchantKey。解密结果按UTF-8原始字节精确比较，不trim/casefold、不猜旧字段集；临时数组finally擦除。认证前不输出可信状态；未知/非法报文不伪造NOT_FOUND，FAILURE不授予zeroDeliveryConfirmed，金额不取未认证扩展字段，实报缺失保持PENDING。
 
