@@ -4,6 +4,11 @@ import com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus;
 import com.aifuli.module.supplychain.border.order.domain.CardOrderSummaryPolicy;
 import com.aifuli.module.supplychain.border.fulfillment.application.RechargeFrequencyLifecycle;
 import com.aifuli.module.supplychain.border.fulfillment.application.SupplierOrderLifecycle;
+import com.aifuli.module.supplychain.border.fulfillment.application.ProjectStandardAssetQueryService;
+import com.aifuli.module.supplychain.border.fulfillment.application.ProjectStandardAssetPayloadDecoder;
+import com.aifuli.module.supplychain.border.fulfillment.application.ProjectStandardAssetAuditService;
+import com.aifuli.module.supplychain.border.fulfillment.application.ProjectStandardOrderQueryService;
+import com.aifuli.module.supplychain.border.order.application.OrderViewQueryService;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.BOrderDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentAssetDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentOperationDO;
@@ -48,6 +53,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -395,35 +402,100 @@ class HuashengSettlementIntegrationTest {
         assertThat(orderMapper.selectById(fixture.order().getId()).getOrderStatus()).isEqualTo(SupplyChainOrderStatus.PROCESSING.getCode());
     }
 
-    @Test
-    void executorTakeWithoutPriceMergesTrustedCheckpointAndCommitsRealLedger() throws Exception {
-        var fixture = seedAggregate("HS_TAKE_MERGE", AdapterStepCode.TAKE_CARD, 1000L);
-        storeCheckpoint(fixture, "10.0000");
-        var facade = org.mockito.Mockito.mock(com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCommunicationFacade.class);
-        var factory = org.mockito.Mockito.mock(HuashengCallContextFactory.class);
-        var card = HuashengType201AssetCodecTest.card("{\"type\":201,\"code\":\" TAKE_CODE \",\"pass\":\" TAKE_PASS \",\"validTime\":\"长期有效\"}");
-        var ctor = com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengTakeResponse.class
-                .getDeclaredConstructor(String.class, int.class, List.class);
-        ctor.setAccessible(true);
-        var response = ctor.newInstance(fixture.bOrder().getBillno(), 1, List.of(card));
-        org.mockito.Mockito.when(facade.take(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
-                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
-                .thenReturn(new com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCallResult.Parsed<>(response, List.of(), true));
-        var ticket = com.aifuli.module.supplychain.border.fulfillment.domain.OperationTicket.builder()
-                .operationNo(fixture.operation().getOperationNo()).billno(fixture.bOrder().getBillno())
-                .adapterType(HuashengType201AssetCodec.ADAPTER_TYPE).adapterStepCode(AdapterStepCode.TAKE_CARD)
-                .externalOrderNo(fixture.bOrder().getBillno()).quantity(1).timeoutSeconds(120).build();
-        var outcome = new HuashengOperationExecutor(facade, factory).execute(ticket);
-        assertThat(outcome.reportedSettlementAmount()).isNull();
-        assertThat(outcome.outcomeClass()).isEqualTo(OperationOutcomeClass.ACCEPTED);
-        var result = context.getBean(HuashengFulfillmentLifecycle.class)
-                .apply(createPermit(fixture.operation(), 1L, AdapterStepCode.TAKE_CARD), outcome, "trace-take");
-        assertThat(result.decision()).isEqualTo(HuashengFlowDecision.FINAL_SUCCESS);
-        assertThat(bOrderMapper.selectById(fixture.bOrder().getId()).getReportedSupplierSettlementAmount()).isEqualTo(1000L);
-        assertThat(operationMapper.selectById(fixture.operation().getId()).getResultClass()).isEqualTo(OperationOutcomeClass.SUCCEEDED.name());
-        assertFunds(fixture, "COMMIT", 1);
-        assertThat(assetMapper.selectList(new LambdaQueryWrapper<FulfillmentAssetDO>()
-                .eq(FulfillmentAssetDO::getBOrderId, fixture.bOrder().getId()))).hasSize(1);
+    @ParameterizedTest
+    @CsvSource({"201,TAKE_CODE,TAKE_PASS,,", "202,TAKE_CODE,TAKE_CODE,,", "203,TAKE_CODE,TAKE_PASS,TAKE_CRC,",
+            "301,https://example.invalid/take,https://example.invalid/take,,",
+            "302,https://example.invalid/take,TAKE_URL_PASS,,", "303,TAKE_CODE,https://example.invalid/take,TAKE_URL_PASS,TAKE_URL_PASS",
+            "304,TAKE_CODE,https://example.invalid/take,,"})
+    void executorTakeWithoutPriceMergesTrustedCheckpointAndCommitsRealLedger(int type, String code, String secret,
+            String checkCode, String urlPass) throws Exception {
+        for (boolean fromCallback : new boolean[]{false, true}) {
+            String suffix = "_" + type + "_" + fromCallback;
+            var fixture = seedAggregate("HS_SEVEN" + suffix, AdapterStepCode.TAKE_CARD, 1000L);
+            storeCheckpoint(fixture, "10.0000");
+            bindAcceptedVoucherReceipt(fixture);
+            var source = new ObjectMapper().createObjectNode().put("type", type)
+                    .put("code", "TAKE_CODE" + suffix).put("pass", "TAKE_PASS" + suffix).put("validTime", "长期有效");
+            if (type >= 301) source.put("url", "https://example.invalid/take" + suffix).put("urlPass", "TAKE_URL_PASS" + suffix);
+            if (type == 203) source.put("crc", "TAKE_CRC" + suffix);
+            var card = HuashengType201AssetCodecTest.card(source.toString());
+            if (fromCallback) {
+                callback(fixture, "seven-first" + suffix, "10.00", java.util.Optional.of(card), true);
+            } else {
+                var facade = org.mockito.Mockito.mock(com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCommunicationFacade.class);
+                var ctor = com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengTakeResponse.class
+                        .getDeclaredConstructor(String.class, int.class, List.class);
+                ctor.setAccessible(true);
+                var response = ctor.newInstance(fixture.bOrder().getBillno(), 1, List.of(card));
+                org.mockito.Mockito.when(facade.take(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                        .thenReturn(new com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCallResult.Parsed<>(response, List.of(), true));
+                var ticket = com.aifuli.module.supplychain.border.fulfillment.domain.OperationTicket.builder()
+                        .operationNo(fixture.operation().getOperationNo()).billno(fixture.bOrder().getBillno())
+                        .adapterType(HuashengType201AssetCodec.ADAPTER_TYPE).adapterStepCode(AdapterStepCode.TAKE_CARD)
+                        .externalOrderNo(fixture.bOrder().getBillno()).quantity(1).timeoutSeconds(120).build();
+                var outcome = new HuashengOperationExecutor(facade, org.mockito.Mockito.mock(HuashengCallContextFactory.class)).execute(ticket);
+                assertThat(outcome.reportedSettlementAmount()).isNull();
+                assertThat(outcome.outcomeClass()).isEqualTo(OperationOutcomeClass.ACCEPTED);
+                var result = context.getBean(HuashengFulfillmentLifecycle.class)
+                        .apply(createPermit(fixture.operation(), 1L, AdapterStepCode.TAKE_CARD), outcome, "trace-take");
+                assertThat(result.decision()).isEqualTo(HuashengFlowDecision.FINAL_SUCCESS);
+            }
+            assertThat(bOrderMapper.selectById(fixture.bOrder().getId()).getReportedSupplierSettlementAmount()).isEqualTo(1000L);
+            assertThat(operationMapper.selectById(fixture.operation().getId()).getResultClass()).isEqualTo(OperationOutcomeClass.SUCCEEDED.name());
+            assertFunds(fixture, "COMMIT", 1);
+            assertThat(assetMapper.selectList(new LambdaQueryWrapper<FulfillmentAssetDO>()
+                    .eq(FulfillmentAssetDO::getBOrderId, fixture.bOrder().getId()))).hasSize(1);
+            callback(fixture, "seven-duplicate" + suffix, "10.00", java.util.Optional.of(card), true);
+            assertFunds(fixture, "COMMIT", 1);
+            var projectContext = new com.aifuli.module.supplychain.infrastructure.security.ProjectCallContextAccessor.StandardProductContext(
+                    201L, testBuyerId, "test-seven", 1, com.aifuli.module.supplychain.api.auth.ProjectAuthOperations.STANDARD_ORDER_ASSET_QUERY);
+            var json = new ObjectMapper().findAndRegisterModules();
+            var project = json.valueToTree(context.getBean(ProjectStandardAssetQueryService.class)
+                    .query(projectContext, fixture.order().getBuyerOrderNo()).getAssets().getFirst());
+            var ctor = OrderViewQueryService.class.getConstructors()[0];
+            Object[] args = java.util.Arrays.stream(ctor.getParameterTypes()).map(dependency -> {
+                try { return context.getBean(dependency); }
+                catch (org.springframework.beans.BeansException absent) { return org.mockito.Mockito.mock(dependency); }
+            }).toArray();
+            var admin = (OrderViewQueryService) ctor.newInstance(args);
+            var adminCard = json.valueToTree(admin.get(fixture.order().getOrderNo(), "PLATFORM", 9001L)
+                    .items().getFirst().cardInfos().getFirst());
+            for (var output : List.of(project, adminCard)) {
+                assertThat(output.path("supplierCardType").intValue()).isEqualTo(type);
+                assertThat(output.path("cardCode").textValue()).isEqualTo(code + suffix);
+                assertThat(output.path("cardSecret").textValue()).isEqualTo(secret + suffix);
+                assertThat(output.path("checkCode").textValue()).isEqualTo(checkCode == null ? null : checkCode + suffix);
+                assertThat(output.path("urlPass").textValue()).isEqualTo(urlPass == null ? null : urlPass + suffix);
+                assertThat(output.path("validTimeRaw").textValue()).isEqualTo("长期有效");
+            }
+            for (var row : jdbcTemplate.queryForList("SELECT * FROM sc_fulfillment_call_log WHERE operation_id=?", fixture.operation().getId())) {
+                assertThat(decryptResult(fixture, row).path("cardTypes")).isEqualTo(json.readTree("[" + type + "]"));
+            }
+        }
+    }
+
+    private void bindAcceptedVoucherReceipt(AggregateFixture fixture) {
+        jdbcTemplate.update("UPDATE sc_fulfillment_request SET target_schema_code='VOUCHER_DELIVERY_TARGET' WHERE id=?", fixture.request().getId());
+        jdbcTemplate.update("""
+                INSERT INTO sc_fulfillment_acceptance_receipt
+                (id,receipt_no,project_id,buyer_id,buyer_order_no,buyer_sku_code,quantity,target_schema_code,target_digest,
+                invariant_fingerprint,request_fingerprint,listing_version_no,status,listing_version_id,result_order_id,
+                result_order_no,result_fulfillment_request_no,accepted_at,created_at,updated_at,version)
+                VALUES(?,?,201,?,?,'sku',1,'VOUCHER_DELIVERY_TARGET',?,?,?,1,10,100,?,?,?,CURRENT_TIMESTAMP(3),CURRENT_TIMESTAMP(3),CURRENT_TIMESTAMP(3),1)
+                """, fixture.order().getAcceptanceReceiptId(), "AR_" + fixture.order().getOrderNo(), testBuyerId,
+                fixture.order().getBuyerOrderNo(), new byte[32], new byte[32], new byte[32], fixture.order().getId(),
+                fixture.order().getOrderNo(), fixture.request().getRequestNo());
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode decryptResult(AggregateFixture fixture, Map<String, Object> row) throws Exception {
+        var aad = String.join("|", "HS_RESULT_V1", (String) row.get("call_no"), fixture.operation().getOperationNo(),
+                fixture.bOrder().getBOrderNo(), fixture.bOrder().getConnectorVersionId().toString(),
+                fixture.bOrder().getOfferVersionId().toString(), row.get("execution_generation").toString()).getBytes(StandardCharsets.UTF_8);
+        var plaintext = context.getBean(AesGcmEnvelopeCrypto.class).decrypt((byte[]) row.get("evidence_ciphertext"),
+                (String) row.get("evidence_key_version"), aad);
+        try { return new ObjectMapper().readTree(plaintext); }
+        finally { java.util.Arrays.fill(plaintext, (byte) 0); }
     }
 
     @Test
@@ -457,6 +529,100 @@ class HuashengSettlementIntegrationTest {
         assertThat(reservation.getReleasedAmount()).isZero();
         assertThat(orderMapper.selectById(fixture.order().getId()).getOrderStatus())
                 .isEqualTo(SupplyChainOrderStatus.PROCESSING.getCode());
+        assertThat(assetMapper.selectList(new LambdaQueryWrapper<FulfillmentAssetDO>()
+                .eq(FulfillmentAssetDO::getBOrderId, fixture.bOrder().getId()))).isEmpty();
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void executorFailureRetainsDiagnosticsAndOrderedAttemptsAcrossRecovery(boolean parsedCards) throws Exception {
+        var fixture = seedAggregate("HS_TAKE_DIAGNOSTIC_" + parsedCards, AdapterStepCode.TAKE_CARD, 20000L);
+        storeCheckpoint(fixture, null);
+        var token = new com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengExchangeEvidence(
+                com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengEndpoint.TOKEN,
+                java.util.OptionalInt.of(200), java.util.OptionalInt.of(0), 11, 37, 91, 1, false);
+        var take = new com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengExchangeEvidence(
+                com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengEndpoint.TAKE,
+                java.util.OptionalInt.of(202), java.util.OptionalInt.empty(), 79, 65, 129, 2, true);
+        var diagnostics = com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengDiagnosticProjector.toSafeDiagnostics(
+                com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengProtectedFailure.capture(
+                        com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengFailureDiagnostics.HuashengFailureKind.DATA_MISSING,
+                        new IllegalArgumentException("PRIVATE_RESPONSE_SENTINEL"), java.util.Optional.of(take)));
+        var facade = org.mockito.Mockito.mock(com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCommunicationFacade.class);
+        var response = org.mockito.Mockito.mock(com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengTakeResponse.class);
+        if (parsedCards) {
+            var link = HuashengType201AssetCodecTest.card("""
+                    {"type":303,"code":"PRIVATE_CODE_SENTINEL","url":"https://example.invalid/PRIVATE_URL_SENTINEL","urlPass":"PRIVATE_PASS_SENTINEL"}
+                    """);
+            var check = HuashengType201AssetCodecTest.card("""
+                    {"type":203,"code":"PRIVATE_CODE_SENTINEL","pass":"PRIVATE_PASS_SENTINEL","crc":"PRIVATE_CRC_SENTINEL"}
+                    """);
+            org.mockito.Mockito.when(response.orderSn()).thenReturn(fixture.bOrder().getBillno());
+            org.mockito.Mockito.when(response.num()).thenReturn(3);
+            org.mockito.Mockito.when(response.list()).thenReturn(List.of(link, check, link));
+        }
+        org.mockito.Mockito.when(facade.take(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                        org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(parsedCards
+                        ? new com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCallResult.Parsed<>(response, List.of(token, take), true)
+                        : new com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCallResult.InvalidResponse<>(diagnostics, List.of(token, take), true));
+        var ticket = com.aifuli.module.supplychain.border.fulfillment.domain.OperationTicket.builder()
+                .operationNo(fixture.operation().getOperationNo()).billno(fixture.bOrder().getBillno())
+                .adapterType(HuashengType201AssetCodec.ADAPTER_TYPE).adapterStepCode(AdapterStepCode.TAKE_CARD)
+                .externalOrderNo(fixture.bOrder().getBillno()).quantity(1).timeoutSeconds(120).build();
+        var outcome = new HuashengOperationExecutor(facade, org.mockito.Mockito.mock(HuashengCallContextFactory.class)).execute(ticket);
+        var flow = context.getBean(HuashengFulfillmentLifecycle.class);
+        var result = flow.apply(createPermit(fixture.operation(), 1L, AdapterStepCode.TAKE_CARD), outcome, "trace-diagnostics");
+        assertThat(result.decision()).isEqualTo(HuashengFlowDecision.WAIT_QUERY);
+
+        var row = jdbcTemplate.queryForMap("SELECT * FROM sc_fulfillment_call_log WHERE operation_id=?", fixture.operation().getId());
+        assertThat(row.get("stable_error_reason")).isEqualTo(parsedCards ? "CARD_COUNT_MISMATCH" : "DATA_MISSING");
+        assertThat(row.get("http_status")).isEqualTo(202);
+        assertThat(row.get("remote_code")).isNull();
+        assertThat(row.get("evidence_schema_version")).isEqualTo(1);
+        var aad = String.join("|", "HS_RESULT_V1", (String) row.get("call_no"), fixture.operation().getOperationNo(),
+                fixture.bOrder().getBOrderNo(), fixture.bOrder().getConnectorVersionId().toString(),
+                fixture.bOrder().getOfferVersionId().toString(), "1").getBytes(StandardCharsets.UTF_8);
+        var plaintext = context.getBean(AesGcmEnvelopeCrypto.class).decrypt((byte[]) row.get("evidence_ciphertext"),
+                (String) row.get("evidence_key_version"), aad);
+        try {
+            var json = new ObjectMapper().readTree(plaintext);
+            assertThat(json.path("failureReason").asText()).isEqualTo(parsedCards ? "CARD_COUNT_MISMATCH" : "DATA_MISSING");
+            if (parsedCards) assertThat(json.path("causeKind").isNull()).isTrue();
+            else assertThat(json.path("causeKind").asText()).isEqualTo("VALIDATION");
+            assertThat(json.path("rawErrorCode").isNull()).isTrue();
+            assertThat(json.path("cardTypes")).isEqualTo(new ObjectMapper().readTree(parsedCards ? "[303,203,303]" : "[]"));
+            assertThat(json.path("attempts")).isEqualTo(new ObjectMapper().readTree("""
+                    [{"endpoint":"TOKEN","httpStatus":200,"rawBusinessCode":0,"durationMs":11,
+                      "requestBytes":37,"responseBytes":91,"physicalSendCount":1,"wasBusinessCallStarted":false},
+                     {"endpoint":"TAKE","httpStatus":202,"rawBusinessCode":null,"durationMs":79,
+                      "requestBytes":65,"responseBytes":129,"physicalSendCount":2,"wasBusinessCallStarted":true}]
+                    """));
+            assertThat(new String(plaintext, StandardCharsets.UTF_8)).doesNotContain("PRIVATE_RESPONSE_SENTINEL",
+                    "PRIVATE_CODE_SENTINEL", "PRIVATE_URL_SENTINEL", "PRIVATE_PASS_SENTINEL", "PRIVATE_CRC_SENTINEL");
+        } finally {
+            java.util.Arrays.fill(plaintext, (byte) 0);
+        }
+
+        jdbcTemplate.update("UPDATE sc_fulfillment_operation SET next_recover_at=DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE id=?",
+                fixture.operation().getId());
+        var permit = flow.claimForRecovery(fixture.operation().getOperationNo());
+        assertThat(permit).isNotNull();
+        var query = new HuashengStepFact(HuashengStepFact.Endpoint.QUERY, HuashengStepFact.StepResult.RESULT_UNKNOWN,
+                fixture.bOrder().getBillno(), null, 1, null, null, HuashengStepFact.Status.UNKNOWN,
+                HuashengStepFact.RefundStatus.ABSENT, HuashengStepFact.IsTake.ABSENT, null, List.of());
+        assertThat(flow.apply(permit, OperationOutcome.builder().outcomeClass(OperationOutcomeClass.RESULT_UNKNOWN)
+                .protocolFact(query).build(), "trace-recovery").decision()).isEqualTo(HuashengFlowDecision.WAIT_QUERY);
+        var rows = jdbcTemplate.queryForList("SELECT * FROM sc_fulfillment_call_log WHERE operation_id=? ORDER BY id", fixture.operation().getId());
+        assertThat(rows).hasSize(2);
+        assertThat((byte[]) rows.get(0).get("evidence_ciphertext")).isEqualTo((byte[]) row.get("evidence_ciphertext"));
+        assertThat(rows.get(1).get("stable_error_reason")).isNull();
+        assertThat(rows.get(1).get("http_status")).isNull();
+        assertThat(decryptResult(fixture, rows.get(1)).path("cardTypes")).isEqualTo(new ObjectMapper().readTree("[]"));
+        var reservation = reservationMapper.selectByReference(testBuyerId, FundReferenceType.CARD_ORDER.code(), fixture.request().getRequestNo());
+        assertThat(reservation.getRemainingAmount()).isEqualTo(20000L);
+        assertThat(reservation.getCommittedAmount()).isZero();
+        assertThat(reservation.getReleasedAmount()).isZero();
         assertThat(assetMapper.selectList(new LambdaQueryWrapper<FulfillmentAssetDO>()
                 .eq(FulfillmentAssetDO::getBOrderId, fixture.bOrder().getId()))).isEmpty();
     }
@@ -699,6 +865,11 @@ class HuashengSettlementIntegrationTest {
     private void callback(AggregateFixture fixture, String nonce, String price, String code, String validTime, boolean success) {
         var card = success ? java.util.Optional.of(HuashengType201AssetCodecTest.card("{\"type\":201,\"code\":\"" + code
                 + "\",\"pass\":\" " + code + "_PASS \",\"validTime\":\"" + validTime + "\"}")) : java.util.Optional.<com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengProtocolCard>empty();
+        callback(fixture, nonce, price, card, success);
+    }
+
+    private void callback(AggregateFixture fixture, String nonce, String price,
+            java.util.Optional<com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengProtocolCard> card, boolean success) {
         var fact = new com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengCallbackFact(
                 databaseClock.toInstant(databaseClock.now()).getEpochSecond(), nonce, fixture.bOrder().getBillno(), fixture.bOrder().getBillno(), success ? 1 : 0,
                 ((com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengInternalAttempt.Parsed<com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengPrice>)
@@ -1036,7 +1207,11 @@ class HuashengSettlementIntegrationTest {
             HuashengFulfillmentLifecycle.class,
             HuashengCheckpointCodec.class,
             HuashengCallbackApplicationService.class,
-            HuashengCallbackInbox.class
+            HuashengCallbackInbox.class,
+            ProjectStandardAssetQueryService.class,
+            ProjectStandardAssetPayloadDecoder.class,
+            ProjectStandardAssetAuditService.class,
+            ProjectStandardOrderQueryService.class
     })
     static class TestConfig {
         @Bean

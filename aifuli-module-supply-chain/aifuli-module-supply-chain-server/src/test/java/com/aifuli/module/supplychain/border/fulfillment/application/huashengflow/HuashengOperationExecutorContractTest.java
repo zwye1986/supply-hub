@@ -2,13 +2,18 @@ package com.aifuli.module.supplychain.border.fulfillment.application.huashengflo
 
 import com.aifuli.module.supplychain.border.fulfillment.application.huasheng.*;
 import com.aifuli.module.supplychain.border.fulfillment.domain.*;
+import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengDiagnosticProjector;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengFailureDiagnostics;
+import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengProtectedFailure;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.*;
 import com.aifuli.module.supplychain.supplieradapter.metadata.HuashengOrderV1Metadata;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mockito;
 
 import java.io.IOException;
@@ -253,10 +258,90 @@ class HuashengOperationExecutorContractTest {
         assertThat(outcome2.outcomeClass()).isEqualTo(OperationOutcomeClass.RESULT_UNKNOWN);
 
         // 3. HuashengProtocolException
-        HuashengFailureDiagnostics d = Mockito.mock(HuashengFailureDiagnostics.class);
+        HuashengFailureDiagnostics d = HuashengDiagnosticProjector.toSafeDiagnostics(HuashengProtectedFailure.capture(
+                HuashengFailureDiagnostics.HuashengFailureKind.ENVELOPE_INVALID,
+                new IllegalArgumentException("PRIVATE_PROTOCOL_SENTINEL"), Optional.empty()));
         mockDispatcher.errorToThrow = HuashengProtocolException.fromDiagnostics(d);
         OperationOutcome outcome3 = executor.execute(ticket);
         assertThat(outcome3.outcomeClass()).isEqualTo(OperationOutcomeClass.RESULT_UNKNOWN);
+        assertThat(outcome3.externalErrorCode()).isEqualTo("ENVELOPE_INVALID");
+        assertThat(((HuashengStepFact) outcome3.protocolFact()).failureReason()).isEqualTo(HuashengStepFact.FailureReason.ENVELOPE_INVALID);
+        assertThat(((HuashengStepFact) outcome3.protocolFact()).causeKind()).isEqualTo(HuashengFailureDiagnostics.HuashengCauseKind.VALIDATION);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = HuashengFailureDiagnostics.HuashengFailureKind.class,
+            names = {"ENVELOPE_INVALID", "DATA_MISSING", "HTTP_ERROR", "TRANSPORT_FAILURE", "PREFLIGHT"})
+    void takeFailurePreservesSafeReasonWithoutInventingSupplierCode(
+            HuashengFailureDiagnostics.HuashengFailureKind kind) {
+        var diagnostics = HuashengDiagnosticProjector.toSafeDiagnostics(HuashengProtectedFailure.capture(
+                kind, kind == HuashengFailureDiagnostics.HuashengFailureKind.TRANSPORT_FAILURE
+                        ? new java.net.SocketTimeoutException("PRIVATE_RESPONSE_SENTINEL")
+                        : new IllegalArgumentException("PRIVATE_RESPONSE_SENTINEL"), Optional.empty()));
+        mockDispatcher.takeResultToReturn = switch (kind) {
+            case HTTP_ERROR -> new HuashengCallResult.HttpFailure<>(diagnostics, List.of(), true);
+            case TRANSPORT_FAILURE -> new HuashengCallResult.TransportFailure<>(diagnostics, List.of(), true);
+            case PREFLIGHT -> new HuashengCallResult.LocalFailure<>(diagnostics, List.of(), false);
+            default -> new HuashengCallResult.InvalidResponse<>(diagnostics, List.of(), true);
+        };
+
+        var outcome = executor.execute(createValidTicket(AdapterStepCode.TAKE_CARD));
+
+        assertThat(outcome.outcomeClass()).isEqualTo(OperationOutcomeClass.RESULT_UNKNOWN);
+        assertThat(outcome.externalErrorCode()).isEqualTo(kind.name());
+        assertThat(((HuashengStepFact) outcome.protocolFact()).rawErrorCode()).isNull();
+        assertThat(((HuashengStepFact) outcome.protocolFact()).failureReason().name()).isEqualTo(kind.name());
+        assertThat(((HuashengStepFact) outcome.protocolFact()).cardTypes()).isEmpty();
+        assertThat(((HuashengStepFact) outcome.protocolFact()).causeKind()).isEqualTo(
+                kind == HuashengFailureDiagnostics.HuashengFailureKind.TRANSPORT_FAILURE
+                        ? HuashengFailureDiagnostics.HuashengCauseKind.TIMEOUT : HuashengFailureDiagnostics.HuashengCauseKind.VALIDATION);
+        assertThat(outcome.externalErrorMessage()).doesNotContain("PRIVATE_RESPONSE_SENTINEL");
+        assertThat(outcome.assets()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"T203,1,ASSET_CONVERSION_FAILED", "T201,2,CARD_COUNT_MISMATCH", "T201,1,ASSET_CONVERSION_FAILED"})
+    void takeAssetRejectionsHaveDistinctSafeReasons(HuashengCardType type, int count, String expectedReason) {
+        var card = Mockito.mock(HuashengProtocolCard.class);
+        Mockito.when(card.type()).thenReturn(type);
+        Mockito.when(card.code()).thenThrow(new IllegalArgumentException("PRIVATE_CARD_SENTINEL"));
+        var response = Mockito.mock(HuashengTakeResponse.class);
+        Mockito.when(response.orderSn()).thenReturn("HS_ORDER_999");
+        Mockito.when(response.num()).thenReturn(count);
+        Mockito.when(response.list()).thenReturn(count == 1 ? List.of(card) : List.of(card, card));
+        mockDispatcher.takeResultToReturn = new HuashengCallResult.Parsed<>(response, List.of(), true);
+
+        var outcome = executor.execute(createValidTicket(AdapterStepCode.TAKE_CARD));
+
+        assertThat(outcome.outcomeClass()).isEqualTo(OperationOutcomeClass.RESULT_UNKNOWN);
+        assertThat(outcome.externalErrorCode()).isEqualTo(expectedReason);
+        assertThat(((HuashengStepFact) outcome.protocolFact()).failureReason().name()).isEqualTo(expectedReason);
+        assertThat(((HuashengStepFact) outcome.protocolFact()).cardTypes())
+                .containsExactlyElementsOf(java.util.Collections.nCopies(count, type.rawValue()));
+        assertThat(((HuashengStepFact) outcome.protocolFact()).rawErrorCode()).isNull();
+        assertThat(outcome.externalErrorMessage()).doesNotContain("PRIVATE_CARD_SENTINEL");
+        assertThat(outcome.assets()).isEmpty();
+    }
+
+    @Test
+    void unexpectedTakeExceptionDoesNotLeakMessageToResultOrLogs() {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(HuashengOperationExecutor.class);
+        var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            mockDispatcher.errorToThrow = new IllegalStateException("PRIVATE_EXCEPTION_SENTINEL");
+            var outcome = executor.execute(createValidTicket(AdapterStepCode.TAKE_CARD));
+            assertThat(outcome.externalErrorCode()).isEqualTo("EXECUTION_FAILURE");
+            assertThat(outcome.externalErrorMessage()).doesNotContain("PRIVATE_EXCEPTION_SENTINEL");
+            assertThat(logs.list).allSatisfy(event -> {
+                assertThat(event.getFormattedMessage()).doesNotContain("PRIVATE_EXCEPTION_SENTINEL");
+                assertThat(event.getThrowableProxy()).isNull();
+            });
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
     }
 
     private HuashengOrderResponse createMockOrderResponse(String orderSn, String outOrderSn) {

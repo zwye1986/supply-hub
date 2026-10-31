@@ -14,5 +14,7 @@ public enum HuashengFlowTrigger {
     /** 准备阶段 watchdog 触发。 */
     PREPARATION_WATCHDOG,
     /** 外部异步可信回调触发。 */
-    CALLBACK
+    CALLBACK,
+    /** 受控人工原单取卡；设计：docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md#142-执行可信资产和资金原子性。 */
+    MANUAL_TAKE
 }

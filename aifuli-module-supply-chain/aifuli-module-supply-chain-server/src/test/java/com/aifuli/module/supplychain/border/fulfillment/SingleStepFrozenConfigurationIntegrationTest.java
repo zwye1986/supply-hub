@@ -222,9 +222,13 @@ class SingleStepFrozenConfigurationIntegrationTest {
         long connectorAggregateVersion = jdbc.queryForObject("SELECT version FROM sc_supplier_connector", Long.class);
         context.getBean(ConnectorPublicationService.class).publish(new ConnectorPublicationService.PublishConnectorCommand(
                 "CON_QNM", nextConnector, connectorAggregateVersion, 1L, "隔离测试新版本", "test", null, null));
+        // 本场景只验历史冻结，先准备已生效商业修订，禁止用技术发布入口覆盖当前条款。
+        // 商业公开保存另由dev集成验收；本种子不冒充管理端保存流程。
+        // 设计：docs/superpowers/specs/2026-10-31-dev-merge-compatibility-design.md#6-冻结配置验收夹具对齐。
+        jdbc.update("UPDATE sc_supplier_offer SET commercial_revision=1,price_mode='FIXED',offer_supply_mode='API_DIRECT',draft_unit_price=999,external_sku_code='SKU-NEW',draft_min_quantity=1,draft_max_quantity=10,version=version+1");
         var offer = context.getBean(SupplierOfferMapper.class).selectList(null).getFirst();
         long nextOffer = context.getBean(SupplierOfferPublicationService.class).publish(new SupplierOfferPublicationService.PublishOfferCommand(
-                offer.getOfferNo(), offer.getVersion(), "SKU-NEW", 999, nextConnector, "INV_QNM", 1, 10, 3,
+                offer.getOfferNo(), offer.getVersion(), "SKU-NEW", 999, nextConnector, "INV_QNM", 1, 10, 1,
                 "CREATE_RECHARGE", "QUERY_OR_CALLBACK", "NONE", "QUERY_ORDER", "FORBIDDEN", "SINGLE", "{}",
                 LocalDateTime.now().minusMinutes(1), null, "隔离测试调价", 1L, "test", null, null)).offerVersionId();
         context.getBean(ConnectorPublicationService.class).retire(new ConnectorPublicationService.RetireConnectorVersionCommand(

@@ -333,8 +333,8 @@ class HuashengCallbackParserTest {
 
     @ParameterizedTest
     @ValueSource(ints = {203, 301, 302, 303, 304})
-    @DisplayName("拒绝201／202以外的卡型")
-    void rejectsOtherCardTypesForSuccess(int cardType) {
+    @DisplayName("验签成功回调支持新增五型且保留独立凭证")
+    void acceptsOtherDocumentedCardTypesForSuccess(int cardType) {
         String otherCardJson = "{\n" +
                 "  \"timestamp\": 1700000000,\n" +
                 "  \"nonce\": \"nonce1\",\n" +
@@ -343,20 +343,21 @@ class HuashengCallbackParserTest {
                 "  \"num\": 1,\n" +
                 "  \"totalPrice\": \"10.00\",\n" +
                 "  \"status\": \"SUCCESS\",\n" +
-                "  \"list\": [{\"type\": " + cardType + ", \"code\": \"C\", \"pass\": \"P\", \"url\": \"http://example.com\", \"crc\": \"CRC\"}]\n" +
+                "  \"list\": [{\"type\": " + cardType + ", \"code\": \"C\", \"pass\": \"P\", \"url\": \"https://example.invalid\", \"crc\": \"CRC\", \"urlPass\": \"UP\"}]\n" +
                 "}";
         String cipherHex = encrypt(otherCardJson);
         String sign = sign(cipherHex);
 
-        assertThatThrownBy(() -> HuashengCallbackParser.parse(
+        var fact = HuashengCallbackParser.parse(
                 cipherHex.getBytes(StandardCharsets.UTF_8),
                 APP_ID,
                 sign,
                 APP_ID,
                 publicKey,
                 APP_SECRET
-        )).isInstanceOf(HuashengCallbackParseException.class)
-                .hasMessageContaining("201");
+        );
+        assertThat(fact.card().orElseThrow().type()).isEqualTo(HuashengCardType.fromRawValue(cardType).orElseThrow());
+        assertThat(fact.card().orElseThrow().urlPass().asOptional()).contains("UP");
     }
 
     @Test

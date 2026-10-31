@@ -454,9 +454,12 @@ public class FulfillmentAcceptanceLifecycle {
                 ? PURCHASE_LIMIT_SKIP_REMARK : null;
         // 建单/资金前经独立新RR视图Reader复核真实项目资格：仅CONFIRMED通过，用其RoutingSnapshot
         // 持久化路由，不在本事务旧RR快照再次route。设计 §7.2「下单顺序」第6步、§3「最终受理」。
+        // 经济资格必须使用本订单永久冻结分销单价；当前项目涨价不能授权历史亏损订单，反向也不能改签。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
         CurrentSupplyEligibilityReader.ProjectEligibility eligibility =
                 eligibilityReader.readProject(new RoutingInput(command.buyerId(), command.projectId(),
-                        listing.sku().getId(), listing.sku().getFulfillmentType(), command.quantity(), now, Map.of()));
+                        listing.sku().getId(), listing.sku().getFulfillmentType(), command.quantity(), now, Map.of(),
+                        null, frozenQuote.distributionUnitPriceCents()));
         if (eligibility.qualification() != SupplyQualification.CONFIRMED) {
             throw rejection(receiptId, listing.version().getId(), AcceptanceReceiptStatus.REJECTED_RETRYABLE,
                     AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER);
@@ -521,7 +524,8 @@ public class FulfillmentAcceptanceLifecycle {
         }
         inject(AcceptanceFailureInjector.Stage.REQUEST_ATTACHED);
 
-        RoutingPersistence routingPersistence = persistRouting(command, order, fulfillmentRequest, routing, now);
+        RoutingPersistence routingPersistence = persistRouting(command, order, fulfillmentRequest, routing,
+                frozenQuote.distributionUnitPriceCents(), now);
         inject(AcceptanceFailureInjector.Stage.ROUTING_RECORDED);
 
         BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now, numbers.billno());
@@ -720,6 +724,7 @@ public class FulfillmentAcceptanceLifecycle {
     private RoutingPersistence persistRouting(PreparedAcceptance command, SupplyChainOrderDO order,
                                               FulfillmentRequestDO request,
                                               SupplierRoutingApplicationService.RoutingSnapshot routing,
+                                              long distributionUnitPriceCents,
                                               LocalDateTime now) {
         List<RoutingCandidate> candidates = routing.decision().orderedCandidates();
         SupplierRoutingRoundDO round = SupplierRoutingRoundDO.builder()
@@ -732,8 +737,9 @@ public class FulfillmentAcceptanceLifecycle {
                 .routingType(RoutingType.STANDARD_PRODUCT.code()).orderId(order.getId())
                 .fulfillmentRequestId(request.getId()).roundSequence(1)
                 .policyId(routing.policyId()).policyVersionId(routing.policyVersionId())
-                .matchedRuleId(routing.ruleId()).routingInputDigest(routingInputDigest(command, routing))
-                .snapshotSchemaVersion(1).factSnapshotJson(factSnapshotJson(routing))
+                .matchedRuleId(routing.ruleId())
+                .routingInputDigest(routingInputDigest(command, routing, distributionUnitPriceCents))
+                .snapshotSchemaVersion(1).factSnapshotJson(factSnapshotJson(routing, distributionUnitPriceCents))
                 .candidateCount(candidates.size()).decisionStatus(RoutingDecisionStatus.SELECTED.getCode())
                 .decisionReasonCode(routing.decision().reasonCode())
                 .decisionReasonMessage("按已发布路由规则选中首个合格供应商")
@@ -1115,14 +1121,20 @@ public class FulfillmentAcceptanceLifecycle {
     }
 
     private byte[] routingInputDigest(PreparedAcceptance command,
-                                      SupplierRoutingApplicationService.RoutingSnapshot routing) {
+                                      SupplierRoutingApplicationService.RoutingSnapshot routing,
+                                      long distributionUnitPriceCents) {
         String canonical = command.buyerCode() + '|' + command.buyerSkuCode() + '|'
                 + command.quantity() + '|' + routing.policyVersionNo() + '|'
-                + HexFormat.of().formatHex(routing.configDigest());
+                + HexFormat.of().formatHex(routing.configDigest()) + '|' + distributionUnitPriceCents;
         return sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
-    private String factSnapshotJson(SupplierRoutingApplicationService.RoutingSnapshot routing) {
+    /**
+     * 防亏损的订单冻结输入与候选决策一同留证，不以最新项目价重建历史诊断。
+     * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     */
+    private String factSnapshotJson(SupplierRoutingApplicationService.RoutingSnapshot routing,
+                                    long distributionUnitPriceCents) {
         List<Map<String, Object>> candidates = new ArrayList<>();
         for (RoutingCandidate candidate : routing.decision().orderedCandidates()) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -1132,7 +1144,8 @@ public class FulfillmentAcceptanceLifecycle {
             item.put("rejectionReasons", candidate.rejectionReasons());
             candidates.add(item);
         }
-        return writeJson(Map.of("schemaVersion", 1, "candidates", candidates));
+        return writeJson(Map.of("schemaVersion", 1, "distributionUnitPriceCents", distributionUnitPriceCents,
+                "candidates", candidates));
     }
 
     private String checkResultJson(RoutingCandidate candidate) {

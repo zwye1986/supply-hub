@@ -766,7 +766,9 @@ class StandardProjectHttpClosureIntegrationTest {
         StandardPricingQuoteReqDTO request = rpcQuoteRequest(PROJECT_A_CODE, orderNo, SKU_VOUCHER_CODE);
         var manager = server.getBean("supplyChainTransactionManager", org.springframework.transaction.PlatformTransactionManager.class);
         var transaction = new org.springframework.transaction.support.TransactionTemplate(manager);
-        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var oldSnapshotTransaction = new org.springframework.transaction.support.TransactionTemplate(manager);
+        oldSnapshotTransaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_REPEATABLE_READ);
         assertThat(jdbc.queryForObject("SELECT @@transaction_isolation", String.class)).isEqualTo("REPEATABLE-READ");
         RrPause pause = new RrPause(new java.util.concurrent.CountDownLatch(1), new java.util.concurrent.CountDownLatch(1));
         rrPause = pause;
@@ -779,13 +781,13 @@ class StandardProjectHttpClosureIntegrationTest {
                 server.getBean(BuyerProjectMapper.class).selectByIdForUpdate(PROJECT_A_ID);
                 var issued = quoteService.quote(request);
                 future.set(executor.submit(() -> {
-                    try { second.set(quoteService.quote(request)); }
+                    try { second.set(oldSnapshotTransaction.execute(ignored -> quoteService.quote(request))); }
                     catch (Throwable failure) { rpcError.set(failure); }
                 }));
                 try { assertThat(pause.resolved().await(15, java.util.concurrent.TimeUnit.SECONDS)).isTrue(); }
                 catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException(interrupted); }
                 return issued;
-            }); // first提交之后，RPC仍保留真实BuyerResolver建立的旧RR一致性快照。
+            }); // 首次签发遵循RC写协议；并发重放仍保留真实BuyerResolver建立的旧RR一致性快照。
             pause.release().countDown();
             future.get().get(15, java.util.concurrent.TimeUnit.SECONDS);
             assertThat(rpcError.get()).as("RPC当前读不能漏掉已提交永久报价").isNull();
@@ -975,6 +977,7 @@ class StandardProjectHttpClosureIntegrationTest {
         var future = new java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<CommonResult<Map<String, Object>>>>();
         var transaction = new org.springframework.transaction.support.TransactionTemplate(server.getBean(
                 "supplyChainTransactionManager", org.springframework.transaction.PlatformTransactionManager.class));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         try {
             var rpc = transaction.execute(status -> {
                 server.getBean(BuyerProjectMapper.class).selectByIdForUpdate(PROJECT_A_ID);
@@ -1347,7 +1350,8 @@ class StandardProjectHttpClosureIntegrationTest {
         String skuCode = String.format("SKU_001_%03d", BRIDGE_SKU_SEQUENCE.incrementAndGet());
         var catalog = server.getBean(ProductCatalogCommandService.class);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, "SPU_001", "真实DRAFT卡券", FulfillmentType.VOUCHER_CODE.code(), 10000L, "CNY", 1L));
-        catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        // 准备存量ACTIVE SKU，不预置受理目录或价格；DRAFT在此指尚未发布的受理目录。
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code=?", skuCode);
         var sku = server.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
         // 同原fixture明确设置真实商品市场价输入；目录与定价版本全部由应用命令生成。
         sku.setMarketPrice(10000L); server.getBean(PlatformSkuMapper.class).updateById(sku);
@@ -2390,11 +2394,10 @@ class StandardProjectHttpClosureIntegrationTest {
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
                 "SPU_001", "BRD_001", "CAT_001", "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "闭环卡券SPU", null, null, "测试卡券", FulfillmentType.VOUCHER_CODE.code(), 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 SKU_VOUCHER_CODE, "SPU_001", "闭环卡券100", FulfillmentType.VOUCHER_CODE.code(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus(SKU_VOUCHER_CODE, CatalogEntityStatus.ACTIVE, 1L);
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code=?", SKU_VOUCHER_CODE);
 
         String listingVoucher = catalog.createBuyerListing(new ProductCatalogCommandService.CreateBuyerListingCommand(
                 BUYER_CODE, SKU_VOUCHER_CODE, BUYER_SKU_VOUCHER, 1L));
@@ -2408,11 +2411,10 @@ class StandardProjectHttpClosureIntegrationTest {
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
                 "SPU_002", "BRD_001", "CAT_001", "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "闭环直充SPU", null, null, "测试直充", FulfillmentType.DIRECT_RECHARGE.code(), 1L));
-        catalog.changeSpuStatus("SPU_002", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 SKU_DIRECT_CODE, "SPU_002", "闭环直充100", FulfillmentType.DIRECT_RECHARGE.code(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus(SKU_DIRECT_CODE, CatalogEntityStatus.ACTIVE, 1L);
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code=?", SKU_DIRECT_CODE);
 
         String listingDirect = catalog.createBuyerListing(new ProductCatalogCommandService.CreateBuyerListingCommand(
                 BUYER_CODE, SKU_DIRECT_CODE, BUYER_SKU_DIRECT, 1L));

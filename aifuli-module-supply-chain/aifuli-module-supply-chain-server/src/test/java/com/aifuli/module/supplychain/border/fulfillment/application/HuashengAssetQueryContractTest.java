@@ -95,6 +95,42 @@ class HuashengAssetQueryContractTest {
     }
 
     @ParameterizedTest
+    @CsvSource({"203,C203,P203,CRC203,", "301,https://example.invalid/301,https://example.invalid/301,,",
+            "302,https://example.invalid/302,UP302,,", "303,C303,https://example.invalid/303,UP303,UP303",
+            "304,C304,https://example.invalid/304,,"})
+    void bothAuthorizedOutputsDeliverAllRequiredCredentials(int type, String code, String secret,
+            String checkCode, String urlPass) throws Exception {
+        var source = json.createObjectNode().put("adapterType", "HUA_SHENG_ORDER_V1").put("type", type);
+        switch (type) {
+            case 203 -> source.put("code", code).put("pass", secret).put("crc", checkCode);
+            case 301 -> source.put("url", code);
+            case 302 -> source.put("url", code).put("urlPass", secret);
+            case 303 -> source.put("code", code).put("url", secret).put("urlPass", urlPass);
+            case 304 -> source.put("code", code).put("url", secret);
+            default -> throw new AssertionError();
+        }
+        source.put("validTime", "长期有效");
+        var payload = json.createObjectNode().put("payloadSchemaVersion", 1).put("assetType", "CARD_CODE_SECRET")
+                .put("cardCode", code).put("cardSecret", secret);
+        payload.set("supplierPayload", source);
+        save(json.writeValueAsString(payload));
+        var project = json.valueToTree(db.assets().query(db.assetContext(3, 2), "order").getAssets().getFirst());
+        var adminCard = adminAssets().path("cardInfos").get(0);
+        for (var output : List.of(project, adminCard)) {
+            assertThat(output.path("cardCode").textValue()).isEqualTo(code);
+            assertThat(output.path("cardSecret").textValue()).isEqualTo(secret);
+            assertThat(output.path("supplierCardType").intValue()).isEqualTo(type);
+            assertThat(output.path("checkCode").textValue()).isEqualTo(checkCode);
+            assertThat(output.path("urlPass").textValue()).isEqualTo(urlPass);
+            assertThat(output.path("validTimeRaw").textValue()).isEqualTo("长期有效");
+            assertThat(output.has("supplierPayload")).isFalse();
+        }
+        assertThat(db.jdbc.queryForList("SELECT result_status FROM sc_sensitive_access_audit"))
+                .hasSize(3).allSatisfy(row -> assertThat(row.get("result_status")).isEqualTo(10));
+        assertThat(plaintexts).hasSize(2).allSatisfy(bytes -> assertThat(bytes).containsOnly((byte) 0));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {",\"validTime\":[]", ",\"validTime\":{}", ",\"validTime\":201",
             ",\"validTime\":false", ",\"validTime\":null,\"validTime\":\"长期有效\"",
             ",\"unexpected\":\"delivery-secret\""})

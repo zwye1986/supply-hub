@@ -33,6 +33,7 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.BuyerProductPrici
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.TaxMetadata;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PlatformSkuPricingInitializationEvent;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.ProjectListingPricingInitializationEvent;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.CredentialSlotDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.InventorySourceDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierConnectorDO;
@@ -226,7 +227,9 @@ class BuyerSelectionCatalogSweepIntegrationTest {
         String skuCode = "SKU_%03d_200".formatted(sequence);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, spuCode(),
                 "损坏SKU" + sequence, "DIRECT_RECHARGE", 1000L, "CNY", 1L));
-        catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        // 同 buildFixture：仅种存量已上架状态，不测试首次商业激活。
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE sku_code=?",
+                CatalogEntityStatus.ACTIVE.getCode(), skuCode);
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
         jdbc.update("UPDATE sc_platform_sku SET market_price=1000, suggested_sale_price=1000 WHERE id=?", sku.getId());
         LocalDateTime now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
@@ -265,6 +268,7 @@ class BuyerSelectionCatalogSweepIntegrationTest {
         for (String table : List.of("sc_buyer_catalog_change", "sc_buyer_listing_availability",
                 "sc_buyer_listing_version", "sc_buyer_listing",
                 "sc_buyer_sku_pricing_version", "sc_buyer_sku_pricing", "sc_buyer_product",
+                "sc_project_sku_pricing_version", "sc_project_sku_pricing",
                 "sc_project_listing_version", "sc_project_listing", "sc_buyer_project",
                 "sc_supplier_offer_version", "sc_supplier_offer", "sc_inventory_source",
                 "sc_supplier_connector_version", "sc_supplier_connector", "sc_credential_slot",
@@ -292,10 +296,13 @@ class BuyerSelectionCatalogSweepIntegrationTest {
         catalog.changeCategoryStatus(category, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(spuCode, brand, category,
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", spuCode, null, null, "不可自动撤销", 1L));
-        catalog.changeSpuStatus(spuCode, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, spuCode, "扫描SKU" + suffix,
                 "DIRECT_RECHARGE", 1000L, "CNY", 1L));
-        catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        // 独占测试库直接准备存量 ACTIVE SKU，不借用父 SPU 开关或草稿人工上架入口。
+        // 首次商业激活由 SupplierOfferLifecycleIntegrationTest 覆盖；见
+        // docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#41-首次自动上架。
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE sku_code=?",
+                CatalogEntityStatus.ACTIVE.getCode(), skuCode);
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
         jdbc.update("UPDATE sc_platform_sku SET market_price=1000, suggested_sale_price=1000 WHERE id=?", sku.getId());
         product = BuyerProductDO.builder().buyerProductCode("EP" + suffix).buyerId(buyer.getId())
@@ -343,6 +350,10 @@ class BuyerSelectionCatalogSweepIntegrationTest {
                 .publishedBy(1L).publishedAt(now).createdAt(now).build();
         context.getBean(ProjectListingVersionMapper.class).insert(version);
         jdbc.update("UPDATE sc_project_listing SET current_version_id=? WHERE id=?", version.getId(), listing.getId());
+        // 目录资格必须读取本项目真实当前定价版本，不借用旧 PLT 商业快照中的金额。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+        context.getBean(GenericBatchPricingService.class).initializeProjectListing(
+                new ProjectListingPricingInitializationEvent(listing.getId(), 1L, false));
     }
 
     private SupplierDO supply(String code) {

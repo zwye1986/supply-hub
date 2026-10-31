@@ -24,7 +24,17 @@ public final class HuashengDiagnosticProjector {
      */
     public static HuashengFailureDiagnostics toSafeDiagnostics(HuashengProtectedFailure failure) {
         java.util.Objects.requireNonNull(failure,"缺少内部失败值");
-        Throwable original = failure.originalCauseForInternalInspection();
+        return new HuashengFailureDiagnostics(failure.failureKind(), HuashengFailureReasonCode.valueOf(failure.failureKind().name()),
+            classifyCause(failure.originalCauseForInternalInspection()), failure.safeEvidence());
+    }
+
+    /**
+     * 将本地异常直接类型投影为安全枚举，供履约层复用，避免引入内部失败carrier。
+     * 不读取message/toString/cause/stack，不保存或向外返回异常引用；匹配顺序与原诊断投影一致。
+     * 设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#112-步骤事实与安全投影。
+     */
+    public static HuashengCauseKind classifyCause(Throwable original) {
+        java.util.Objects.requireNonNull(original,"缺少内部原因");
         HuashengCauseKind kind;
         if (original instanceof com.fasterxml.jackson.core.JsonProcessingException) kind=HuashengCauseKind.JSON_PARSE;
         else if (original instanceof java.net.SocketTimeoutException) kind=HuashengCauseKind.TIMEOUT;
@@ -32,7 +42,6 @@ public final class HuashengDiagnosticProjector {
         else if (original instanceof java.security.GeneralSecurityException) kind=HuashengCauseKind.CRYPTO;
         else if (original instanceof IllegalArgumentException || original instanceof ArithmeticException) kind=HuashengCauseKind.VALIDATION;
         else kind=HuashengCauseKind.OTHER;
-        return new HuashengFailureDiagnostics(failure.failureKind(), HuashengFailureReasonCode.valueOf(failure.failureKind().name()),
-            kind, failure.safeEvidence());
+        return kind;
     }
 }

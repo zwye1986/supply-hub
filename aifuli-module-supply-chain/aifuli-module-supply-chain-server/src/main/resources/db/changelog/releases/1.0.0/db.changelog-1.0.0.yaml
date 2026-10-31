@@ -863,6 +863,47 @@ databaseChangeLog:
             splitStatements: true
             stripComments: false
   - changeSet:
+      id: 068-sku-suggested-price-state
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 068-sku-suggested-price-state.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+  - changeSet:
+      id: 069-invoice-phone-optional
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 069-invoice-phone-optional.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+  - changeSet:
+      id: 070-sku-shelf-commercial-offer
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 070-sku-shelf-commercial-offer.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
+  - changeSet:
+      id: 071-huasheng-case-retake
+      author: codex
+      changes:
+        - sqlFile:
+            path: 071-huasheng-case-retake.sql
+            relativeToChangelogFile: true
+            splitStatements: true
+            stripComments: false
+
+  - changeSet:
       id: 068-case-action-time-comments
       author: supply-chain
       changes:
@@ -888,6 +929,16 @@ databaseChangeLog:
       changes:
         - sqlFile:
             path: 070-merchant-quota-audit.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+  - changeSet:
+      id: 072-merge-case-action-time-comments-alignment
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 072-merge-case-action-time-comments-alignment.sql
             relativeToChangelogFile: true
             encoding: UTF-8
             splitStatements: true

@@ -93,7 +93,7 @@ class InstoreProjectCashierRouteMigrationIntegrationTest {
         // updateRemaining已应用截至070的72个changeSet（含历史同编号独立变更），重跑不再新增。
         long changeSetCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class);
-        assertThat(changeSetCount).isEqualTo(72L);
+        assertThat(changeSetCount).isEqualTo(77L);
         updateRemaining(dataSource);
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(changeSetCount);

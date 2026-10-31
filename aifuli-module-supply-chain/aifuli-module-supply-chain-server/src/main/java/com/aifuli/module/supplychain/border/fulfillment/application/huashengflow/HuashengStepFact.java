@@ -2,6 +2,7 @@ package com.aifuli.module.supplychain.border.fulfillment.application.huashengflo
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentInternalOnlySerializer;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentProtocolFact;
+import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengFailureDiagnostics.HuashengCauseKind;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengSecurityReason;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 
@@ -41,6 +42,14 @@ public final class HuashengStepFact implements FulfillmentProtocolFact {
         ABSENT, N, Y
     }
 
+    /** 安全失败细因，仅用于诊断，不参与供应商业务码与资金决策。设计：2026-10-13 华昇错误分类设计 §11.2。 */
+    public enum FailureReason {
+        MONEY_INVALID, ENVELOPE_INVALID, DATA_MISSING, IDENTITY_MISMATCH, QUANTITY_MISMATCH,
+        STATE_CONFLICT, CARD_PAYLOAD_INVALID, RESPONSE_TOO_LARGE, PREFLIGHT, HTTP_ERROR, TRANSPORT_FAILURE,
+        INVALID_RESPONSE, LOCAL_FAILURE, EXECUTION_FAILURE, CARD_COUNT_MISMATCH, UNSUPPORTED_CARD_TYPE,
+        ASSET_CONVERSION_FAILED
+    }
+
     /** 物理外呼安全尝试观察事实（不包含明文报文、密钥或 Throwable）。 */
     @JsonSerialize(using = FulfillmentInternalOnlySerializer.class)
     public record AttemptObservation(
@@ -77,6 +86,11 @@ public final class HuashengStepFact implements FulfillmentProtocolFact {
     private final HuashengSecurityReason securityReason;
     /** 供应商诊断编号；仅接收无控制字符且不超过128字符的合法编号，不替换平台 traceId。 */
     private final String supplierTraceId;
+    /** 只承载封闭枚举，旧调用者缺省为空，不保存异常或自由文本。设计：2026-10-13 华昇错误分类设计 §11.2。 */
+    private final FailureReason failureReason;
+    private final HuashengCauseKind causeKind;
+    /** 已可信解析的协议数字卡型，保序且保留重复；不携带卡值。设计：2026-10-29-huasheng-seven-card-delivery-design.md §6。 */
+    private final List<Integer> cardTypes;
 
     public HuashengStepFact(
             Endpoint endpoint,
@@ -113,6 +127,35 @@ public final class HuashengStepFact implements FulfillmentProtocolFact {
             HuashengSecurityReason securityReason,
             String supplierTraceId
     ) {
+        this(endpoint, resultClass, outOrderSn, orderSn, num, totalPriceRaw, totalPriceMinorUnits,
+                status, refundStatus, isTake, protectedAssetPayload, attempts, rawErrorCode, securityReason,
+                supplierTraceId, null, null);
+    }
+
+    /**
+     * 带安全诊断的步骤事实入口；不改变旧构造与业务判据，诊断不得持有原始异常或卡值。
+     * 设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#112-步骤事实与安全投影。
+     */
+    public HuashengStepFact(
+            Endpoint endpoint, StepResult resultClass, String outOrderSn, String orderSn, int num,
+            String totalPriceRaw, Long totalPriceMinorUnits, Status status, RefundStatus refundStatus,
+            IsTake isTake, byte[] protectedAssetPayload, List<AttemptObservation> attempts,
+            Integer rawErrorCode, HuashengSecurityReason securityReason, String supplierTraceId,
+            FailureReason failureReason, HuashengCauseKind causeKind
+    ) {
+        this(endpoint, resultClass, outOrderSn, orderSn, num, totalPriceRaw, totalPriceMinorUnits,
+                status, refundStatus, isTake, protectedAssetPayload, attempts, rawErrorCode, securityReason,
+                supplierTraceId, failureReason, causeKind, List.of());
+    }
+
+    /** 完整诊断入口；旧构造不推测卡型，数字列表防御复制。设计同 §6。 */
+    public HuashengStepFact(
+            Endpoint endpoint, StepResult resultClass, String outOrderSn, String orderSn, int num,
+            String totalPriceRaw, Long totalPriceMinorUnits, Status status, RefundStatus refundStatus,
+            IsTake isTake, byte[] protectedAssetPayload, List<AttemptObservation> attempts,
+            Integer rawErrorCode, HuashengSecurityReason securityReason, String supplierTraceId,
+            FailureReason failureReason, HuashengCauseKind causeKind, List<Integer> cardTypes
+    ) {
         this.endpoint = Objects.requireNonNull(endpoint, "endpoint is required");
         this.resultClass = Objects.requireNonNull(resultClass, "resultClass is required");
         this.outOrderSn = Objects.requireNonNull(outOrderSn, "outOrderSn is required");
@@ -131,6 +174,9 @@ public final class HuashengStepFact implements FulfillmentProtocolFact {
         this.rawErrorCode = rawErrorCode;
         this.securityReason = securityReason;
         this.supplierTraceId = supplierTraceId == null || supplierTraceId.isEmpty() ? null : supplierTraceId;
+        this.failureReason = failureReason;
+        this.causeKind = causeKind;
+        this.cardTypes = cardTypes == null ? List.of() : List.copyOf(cardTypes);
     }
 
     public Endpoint endpoint() { return endpoint; }
@@ -148,6 +194,9 @@ public final class HuashengStepFact implements FulfillmentProtocolFact {
     public Integer rawErrorCode() { return rawErrorCode; }
     public HuashengSecurityReason securityReason() { return securityReason; }
     public String supplierTraceId() { return supplierTraceId; }
+    public FailureReason failureReason() { return failureReason; }
+    public HuashengCauseKind causeKind() { return causeKind; }
+    public List<Integer> cardTypes() { return cardTypes; }
 
     @Override
     public String toString() {

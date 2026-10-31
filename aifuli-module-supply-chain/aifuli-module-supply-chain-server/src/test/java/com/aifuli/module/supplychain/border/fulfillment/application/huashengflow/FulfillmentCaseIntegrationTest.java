@@ -31,6 +31,7 @@ class FulfillmentCaseIntegrationTest {
     static ConfigurableApplicationContext context;
     FulfillmentCaseAdminService admin;
     FulfillmentCaseVerifyExecutionService verify;
+    FulfillmentCaseRetakeExecutionService retake;
     FulfillmentCaseActionMapper actions;
     FulfillmentOperationMapper operations;
     JdbcTemplate jdbc;
@@ -52,12 +53,385 @@ class FulfillmentCaseIntegrationTest {
     @BeforeEach void setup() {
         admin = context.getBean(FulfillmentCaseAdminService.class);
         verify = context.getBean(FulfillmentCaseVerifyExecutionService.class);
+        retake = context.getBean(FulfillmentCaseRetakeExecutionService.class);
         actions = context.getBean(FulfillmentCaseActionMapper.class);
         operations = context.getBean(FulfillmentOperationMapper.class);
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
         reset(context.getBean(HuashengOperationExecutor.class));
         context.getBean(TestClock.class).offsetSeconds = 0;
         fixture = seed();
+    }
+
+    /** §14.1：供应商成功但缺卡只能核实原单，绝不能开放失败释放。 */
+    @Test void supplierSucceededMissingAssetCanVerifyButStillCannotConfirmFailure() {
+        successfulMissingAsset();
+        assertThat(admin.getCaseDetail(fixture.caseDo.getCaseNo()).canConfirmFailure()).isFalse();
+        String action = submit();
+        assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("RECEIVED");
+        assertThat(admin.getCaseDetail(fixture.caseDo.getCaseNo()).canConfirmFailure()).isFalse();
+        assertThatThrownBy(() -> confirm(action)).isInstanceOf(IllegalStateException.class);
+        assertFundsUntouched();
+    }
+
+    /** §14.2：外呼之外均为真实事务；重投不重取，交付与原预留提交恰一次，Case仍活动。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {201, 202, 203, 301, 302, 303, 304})
+    void retakeOrchestrationDeliversAssetAndCommitsOriginalReservationExactlyOnce(int cardType) {
+        successfulMissingAsset();
+        String query = successfulVerify(HuashengStepFact.RefundStatus.ABSENT);
+        String action = submitTake(query);
+        when(context.getBean(HuashengOperationExecutor.class).execute(any())).thenAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            OperationTicket ticket = call.getArgument(0);
+            assertThat(ticket.traceId()).isNotBlank().isNotEqualTo(action).isNotEqualTo("fixture-upstream");
+            assertThat(org.slf4j.MDC.get("traceId")).isEqualTo(ticket.traceId());
+            assertThat(org.slf4j.MDC.get("executionId")).isNotBlank().isNotEqualTo(ticket.traceId());
+            assertThat(org.slf4j.MDC.get("originTraceId")).isEqualTo("fixture-earlier-origin");
+            assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("STARTED");
+            assertThat(operations.selectById(fixture.operation.getId()).getStatus())
+                    .isEqualTo(SupplierOrderOperationStatus.MANUAL.getCode());
+            return takeOutcome(cardType);
+        });
+        Map<String, String> originalMdc = org.slf4j.MDC.getCopyOfContextMap();
+        var callerMdc = Map.of("traceId", "fixture-upstream", "originTraceId", "fixture-earlier-origin",
+                "callerKey", "fixture-value");
+        org.slf4j.MDC.setContextMap(callerMdc);
+        try {
+            retake.executeRetake(action);
+            assertThat(org.slf4j.MDC.getCopyOfContextMap()).isEqualTo(callerMdc);
+            retake.executeRetake(action);
+            assertThat(org.slf4j.MDC.getCopyOfContextMap()).isEqualTo(callerMdc);
+        } finally {
+            if (originalMdc == null) org.slf4j.MDC.clear(); else org.slf4j.MDC.setContextMap(originalMdc);
+        }
+        verify(context.getBean(HuashengOperationExecutor.class), times(1)).execute(any());
+        assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("SUCCEEDED");
+        assertThat(actions.selectByActionNo(action).getEvidenceCiphertext()).isNotEmpty();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_asset WHERE b_order_id=?", Long.class,
+                fixture.bOrder.getId())).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT committed_amount FROM sc_fund_reservation WHERE reference_no=?", Long.class,
+                fixture.request.getRequestNo())).isEqualTo(9600L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE reference_no=? AND entry_type='COMMIT'", Long.class,
+                fixture.request.getRequestNo())).isEqualTo(1L);
+        assertThat(context.getBean(FulfillmentRequestMapper.class).selectById(fixture.request.getId()).getStatus())
+                .isEqualTo(FulfillmentRequestStatus.SUCCEEDED.getCode());
+        assertThat(context.getBean(BOrderMapper.class).selectById(fixture.bOrder.getId()).getReportedSupplierSettlementAmount()).isEqualTo(20000L);
+        assertThat(context.getBean(FulfillmentExceptionCaseMapper.class).selectById(fixture.caseDo.getId()).getActiveCaseFlag()).isEqualTo(1);
+    }
+
+    @Test void retakeRequiresSameCaseFreshAuthenticatedSuccessfulVerification() {
+        successfulMissingAsset();
+        assertThatThrownBy(() -> submitTake(id())).isInstanceOf(RuntimeException.class);
+        String query = successfulVerify(HuashengStepFact.RefundStatus.NONE);
+        jdbc.update("UPDATE sc_fulfillment_case_action SET fresh_until=DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE action_no=?", query);
+        assertThatThrownBy(() -> submitTake(query)).isInstanceOf(IllegalStateException.class);
+        jdbc.update("UPDATE sc_fulfillment_case_action SET fresh_until=DATE_ADD(CURRENT_TIMESTAMP(3), INTERVAL 1 MINUTE), evidence_ciphertext=X'00' WHERE action_no=?", query);
+        assertThatThrownBy(() -> submitTake(query)).isInstanceOf(RuntimeException.class);
+        assertFundsUntouched();
+    }
+
+    @Test void retakeRejectsOtherOriginalOrderVerificationAndRefund() {
+        successfulMissingAsset();
+        String originalQuery = successfulVerify(HuashengStepFact.RefundStatus.ABSENT);
+        FixtureData original = fixture;
+        fixture = seed();
+        successfulMissingAsset();
+        assertThatThrownBy(() -> submitTake(originalQuery)).isInstanceOf(IllegalStateException.class);
+        String refundQuery = successfulVerify(HuashengStepFact.RefundStatus.SUCCESS);
+        assertThatThrownBy(() -> submitTake(refundQuery)).isInstanceOf(IllegalStateException.class);
+        assertFundsUntouched();
+        fixture = original;
+        assertFundsUntouched();
+    }
+
+    @Test void retakeRejectsReleasedReservationAndChangedGeneration() {
+        successfulMissingAsset();
+        String query = successfulVerify(HuashengStepFact.RefundStatus.ABSENT);
+        long generation = operations.selectById(fixture.operation.getId()).getExecutionGeneration();
+        jdbc.update("UPDATE sc_fulfillment_operation SET execution_generation=execution_generation+1 WHERE id=?", fixture.operation.getId());
+        assertThatThrownBy(() -> submitTake(query)).isInstanceOf(IllegalStateException.class);
+        jdbc.update("UPDATE sc_fulfillment_operation SET execution_generation=? WHERE id=?", generation, fixture.operation.getId());
+        var order = context.getBean(SupplyChainOrderMapper.class).selectById(fixture.bOrder.getOrderId());
+        context.getBean(com.aifuli.module.supplychain.tradecore.account.application.FundReservationService.class)
+                .releaseByReference(fixture.request.getBuyerId(), "CARD_ORDER", fixture.request.getRequestNo(),
+                        order.getOrderNo(), "fixture-release", "fixture-release");
+        assertThatThrownBy(() -> submitTake(query)).isInstanceOf(IllegalStateException.class);
+        assertThat(jdbc.queryForObject("SELECT committed_amount FROM sc_fund_reservation WHERE reference_no=?", Long.class,
+                fixture.request.getRequestNo())).isZero();
+    }
+
+    @Test void retakeStartedMarkerPreventsTimerReplayAndExpiredLeaseCannotApplyLateAssets() {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.ABSENT));
+        assertThat(retake.markRetakeStarted(action)).isNotNull();
+        assertThat(retake.markRetakeStarted(action)).isNull();
+        long generation = operations.selectById(fixture.operation.getId()).getExecutionGeneration();
+        jdbc.update("UPDATE sc_fulfillment_case_action SET lease_until=DATE_SUB(CURRENT_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE action_no=?", action);
+        retake.finalizeExpiredRetake(action);
+        retake.finalizeExpiredRetake(action);
+        retake.recordRetakeResult(action, takeOutcome());
+        retake.completeRetake(action);
+        assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("UNKNOWN");
+        assertThat(actions.selectByActionNo(action).getActiveIntentFlag()).isNull();
+        assertThat(actions.selectByActionNo(action).getEvidenceCiphertext()).isNotEmpty();
+        assertThat(operations.selectById(fixture.operation.getId()).getExecutionGeneration()).isGreaterThan(generation);
+        assertThat(retake.markRetakeStarted(action)).isNull();
+        assertFundsUntouched();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_asset WHERE b_order_id=?", Long.class,
+                fixture.bOrder.getId())).isZero();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ASSET", "AUDIT", "LEDGER", "ACTION"})
+    void retakePersistenceFailureRollsBackDeliveryButPreservesEncryptedSupplierResult(String failureBoundary) {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.ABSENT));
+        retake.markRetakeStarted(action);
+        retake.recordRetakeResult(action, takeOutcome());
+        byte[] evidence = actions.selectByActionNo(action).getEvidenceCiphertext();
+        String table = switch (failureBoundary) {
+            case "ASSET" -> "sc_fulfillment_asset";
+            case "AUDIT" -> "sc_order_status_log";
+            case "LEDGER" -> "sc_account_ledger";
+            case "ACTION" -> "sc_fulfillment_case_action";
+            default -> throw new IllegalArgumentException("未知测试失败边界");
+        };
+        String condition = switch (failureBoundary) {
+            case "ASSET" -> "b_order_id <> " + fixture.bOrder.getId();
+            case "AUDIT" -> "order_id <> " + fixture.bOrder.getOrderId();
+            case "LEDGER" -> "reference_no <> '" + fixture.request.getRequestNo() + "' OR entry_type <> 'COMMIT'";
+            case "ACTION" -> "action_no <> '" + action + "' OR execution_status <> 'SUCCEEDED'";
+            default -> throw new IllegalArgumentException("未知测试失败边界");
+        };
+        jdbc.execute("ALTER TABLE " + table + " ADD CONSTRAINT ck_retake_fixture_rollback CHECK (" + condition + ")");
+        try {
+            try { retake.completeRetake(action); } catch (RuntimeException expected) { retake.completeRetakeUnknown(action); }
+            assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("UNKNOWN");
+            assertThat(actions.selectByActionNo(action).getEvidenceCiphertext()).isEqualTo(evidence).isNotEmpty();
+            assertThat(context.getBean(FulfillmentRequestMapper.class).selectById(fixture.request.getId()).getStatus())
+                    .isNotEqualTo(FulfillmentRequestStatus.SUCCEEDED.getCode());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_asset WHERE b_order_id=?", Long.class,
+                    fixture.bOrder.getId())).isZero();
+            assertFundsUntouched();
+        } finally { jdbc.execute("ALTER TABLE " + table + " DROP CHECK ck_retake_fixture_rollback"); }
+    }
+
+    @Test void retakeSameFingerprintIsIdempotentButChangedReasonIsRejected() {
+        successfulMissingAsset();
+        String query = successfulVerify(HuashengStepFact.RefundStatus.ABSENT);
+        String action = id();
+        long generation = operations.selectById(fixture.operation.getId()).getExecutionGeneration();
+        var command = new FulfillmentCaseAdminService.RetryTakeCommand(fixture.caseDo.getCaseNo(), action, query,
+                0L, generation, "原单取卡", 7L);
+        assertThat(admin.retryTake(command).actionNo()).isEqualTo(action);
+        assertThat(jdbc.queryForObject("SELECT request_reason FROM sc_fulfillment_case_action WHERE action_no=?",
+                String.class, action)).isEqualTo(command.reason());
+        assertThat(admin.retryTake(command).actionNo()).isEqualTo(action);
+        assertThatThrownBy(() -> admin.retryTake(new FulfillmentCaseAdminService.RetryTakeCommand(command.caseNo(), action,
+                query, 0L, generation, "不同原因", 7L))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_case_action WHERE action_no=?", Long.class, action)).isEqualTo(1L);
+    }
+
+    @Test void retakeClaimRechecksReservationAfterCommandWasAccepted() {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.NONE));
+        var order = context.getBean(SupplyChainOrderMapper.class).selectById(fixture.bOrder.getOrderId());
+        context.getBean(com.aifuli.module.supplychain.tradecore.account.application.FundReservationService.class)
+                .releaseByReference(fixture.request.getBuyerId(), "CARD_ORDER", fixture.request.getRequestNo(),
+                        order.getOrderNo(), "fixture-release", "fixture-release");
+        try { assertThat(retake.markRetakeStarted(action)).isNull(); }
+        catch (IllegalStateException expected) { /* 拒绝可以在认领边界直接上抛，但绝不能写STARTED。 */ }
+        assertThat(actions.selectByActionNo(action).getExecutionStatus()).isNotEqualTo("STARTED");
+        verifyNoInteractions(context.getBean(HuashengOperationExecutor.class));
+    }
+
+    @Test void retakeCooldownIsIndependentOfQueryCooldownAndDoesNotConsumeAnExtraClaim() {
+        successfulMissingAsset();
+        String first = submitTake(successfulVerify(HuashengStepFact.RefundStatus.NONE));
+        context.getBean(TestClock.class).offsetSeconds += 30;
+        assertThat(retake.markRetakeStarted(first)).isNotNull();
+        retake.completeRetakeUnknown(first);
+        context.getBean(TestClock.class).offsetSeconds += 31;
+        String query = successfulVerify(HuashengStepFact.RefundStatus.NONE);
+        // QUERY已满60秒；TAKE距上次认领只有31秒，仍应独立拒绝。
+        assertThatThrownBy(() -> submitTake(query)).isInstanceOf(IllegalStateException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_case_action WHERE b_order_id=? AND take_started_flag=1",
+                Long.class, fixture.bOrder.getId())).isEqualTo(1L);
+        context.getBean(TestClock.class).offsetSeconds += 30;
+        String second = submitTake(query);
+        assertThat(retake.markRetakeStarted(second)).isNotNull();
+        retake.completeRetakeUnknown(second);
+        assertFundsUntouched();
+    }
+
+    @Test void retakeBudgetSurvivesUnknownCompletionAndEnforcesSixtySecondCooldown() {
+        successfulMissingAsset();
+        String first = submitTake(successfulVerify(HuashengStepFact.RefundStatus.NONE));
+        assertThat(retake.markRetakeStarted(first)).isNotNull();
+        retake.completeRetakeUnknown(first);
+        // UNKNOWN消耗永久预算，必须重新核实；原单核实与TAKE的60秒限制都不能被新action绕过。
+        assertThatThrownBy(this::submit).isInstanceOf(IllegalStateException.class);
+        for (int attempt = 1; attempt < 3; attempt++) {
+            context.getBean(TestClock.class).offsetSeconds += 61;
+            String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.NONE));
+            assertThat(retake.markRetakeStarted(action)).isNotNull();
+            retake.completeRetakeUnknown(action);
+        }
+        context.getBean(TestClock.class).offsetSeconds += 61;
+        String query = successfulVerify(HuashengStepFact.RefundStatus.NONE);
+        assertThatThrownBy(() -> submitTake(query)).isInstanceOf(IllegalStateException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_case_action WHERE b_order_id=? AND take_started_flag=1",
+                Long.class, fixture.bOrder.getId())).isEqualTo(3L);
+        assertFundsUntouched();
+    }
+
+    /** §14.2：调用诊断失败不能回滚已独立保存的完整TAKE返回。 */
+    @Test void retakeCallDiagnosticFailurePreservesFullActionEvidenceAndStopsDelivery() throws Exception {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.ABSENT));
+        var outcome = takeOutcome();
+        when(context.getBean(HuashengOperationExecutor.class).execute(any())).thenReturn(outcome);
+        jdbc.execute("ALTER TABLE sc_fulfillment_call_log ADD CONSTRAINT ck_retake_diagnostic_rollback CHECK (operation_id <> "
+                + fixture.operation.getId() + " OR endpoint_code <> 'TAKE')");
+        try {
+            assertThat(retake.executeRetake(action)).isEqualTo("TAKE_UNKNOWN");
+            assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("UNKNOWN");
+            assertRecordedTakePayload(action, outcome.assets().getFirst().protectedPayload());
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_asset WHERE b_order_id=?", Long.class,
+                    fixture.bOrder.getId())).isZero();
+            assertFundsUntouched();
+        } finally { jdbc.execute("ALTER TABLE sc_fulfillment_call_log DROP CHECK ck_retake_diagnostic_rollback"); }
+    }
+
+    /** 合法大字段的双份投影再经Base64编码后会超过BLOB上限，必须完整留证与交付。 */
+    @Test void retakeLongCredentialsPersistCompleteEvidenceBeyondBlobLimitAndDeliver() throws Exception {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.ABSENT));
+        var asset = new HuashengType201AssetCodec().toFact(HuashengType201AssetCodecTest.card(
+                "{\"type\":201,\"code\":\"" + "C".repeat(14000) + "\",\"pass\":\"" + "P".repeat(14000) + "\"}"));
+        var outcome = takeOutcome(asset);
+        when(context.getBean(HuashengOperationExecutor.class).execute(any())).thenReturn(outcome);
+        assertThat(retake.executeRetake(action)).isEqualTo("TAKE_COMPLETED");
+        assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("SUCCEEDED");
+        assertThat(actions.selectByActionNo(action).getEvidenceCiphertext().length).isGreaterThan(65535);
+        assertRecordedTakePayload(action, asset.protectedPayload());
+        var saved = context.getBean(FulfillmentAssetMapper.class).selectList(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FulfillmentAssetDO>()
+                        .eq(FulfillmentAssetDO::getBOrderId, fixture.bOrder.getId()));
+        assertThat(saved).hasSize(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE reference_no=? AND entry_type='COMMIT'",
+                Long.class, fixture.request.getRequestNo())).isEqualTo(1L);
+    }
+
+    @Test void previousRetakeAssetEvidenceBlocksNewTakeEvenAfterFreshSuccessfulQuery() {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.NONE));
+        retake.markRetakeStarted(action);
+        retake.recordRetakeResult(action, takeOutcome());
+        retake.completeRetakeUnknown(action);
+        context.getBean(TestClock.class).offsetSeconds += 61;
+        String freshQuery = successfulVerify(HuashengStepFact.RefundStatus.NONE);
+        assertThatThrownBy(() -> submitTake(freshQuery)).isInstanceOf(IllegalStateException.class);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_case_action WHERE b_order_id=? AND command_type='RETRY_TAKE'",
+                Long.class, fixture.bOrder.getId())).isEqualTo(1L);
+        assertFundsUntouched();
+    }
+
+    /** 回调先取得真实聚合锁并完成资产资金后，人工迟到返回只留证，不覆盖先交付的资产。 */
+    @Test void callbackWinsBeforeRetakeReturnAndLateRetakeCannotOverwriteOrCommitTwice() {
+        successfulMissingAsset();
+        String action = submitTake(successfulVerify(HuashengStepFact.RefundStatus.NONE));
+        retake.markRetakeStarted(action);
+        jdbc.update("UPDATE sc_fulfillment_operation SET business_send_possible_at=CURRENT_TIMESTAMP(3) WHERE id=?", fixture.operation.getId());
+        var callbackAsset = new HuashengType201AssetCodec().toFact(HuashengType201AssetCodecTest.card(
+                "{\"type\":201,\"code\":\"callback-code\",\"pass\":\"callback-secret\"}"));
+        var callback = new HuashengStepFact(HuashengStepFact.Endpoint.CALLBACK, HuashengStepFact.StepResult.ACCEPTED,
+                fixture.bOrder.getBillno(), fixture.bOrder.getBillno(), 1, "200.00", 20000L, HuashengStepFact.Status.SUCCESS,
+                HuashengStepFact.RefundStatus.ABSENT, HuashengStepFact.IsTake.Y, callbackAsset.protectedPayload(), List.of());
+        context.getBean(HuashengFulfillmentLifecycle.class).applyCallback(fixture.bOrder.getId(), callback,
+                List.of(callbackAsset), "fixture-callback-first");
+        var saved = context.getBean(FulfillmentAssetMapper.class).selectList(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<FulfillmentAssetDO>()
+                        .eq(FulfillmentAssetDO::getBOrderId, fixture.bOrder.getId()));
+        assertThat(saved).hasSize(1);
+        byte[] winningCiphertext = saved.getFirst().getEncryptedPayload();
+        retake.recordRetakeResult(action, takeOutcome());
+        retake.completeRetake(action);
+        assertThat(actions.selectByActionNo(action).getExecutionStatus()).isEqualTo("UNKNOWN");
+        assertThat(actions.selectByActionNo(action).getEvidenceCiphertext()).isNotEmpty();
+        assertThat(context.getBean(FulfillmentAssetMapper.class).selectById(saved.getFirst().getId()).getEncryptedPayload())
+                .isEqualTo(winningCiphertext);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_asset WHERE b_order_id=?", Long.class,
+                fixture.bOrder.getId())).isEqualTo(1L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE reference_no=? AND entry_type='COMMIT'",
+                Long.class, fixture.request.getRequestNo())).isEqualTo(1L);
+    }
+
+    void assertRecordedTakePayload(String actionNo, byte[] expectedPayload) throws Exception {
+        var action = actions.selectByActionNo(actionNo);
+        byte[] aad = String.join("|", "HS_CASE_TAKE_EVIDENCE", actionNo, action.getCaseNo(), action.getOperationNo(),
+                fixture.bOrder.getConnectorVersionId().toString(), fixture.bOrder.getOfferVersionId().toString(),
+                action.getActualGeneration().toString()).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] plain = context.getBean(com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort.class)
+                .decrypt(action.getEvidenceCiphertext(), action.getEvidenceKeyVersion(), aad);
+        try {
+            var evidence = context.getBean(com.fasterxml.jackson.databind.ObjectMapper.class).readTree(plain);
+            assertThat(evidence.path("completeAsset").asBoolean()).isTrue();
+            assertThat(Base64.getDecoder().decode(evidence.path("assetPayload").asText())).isEqualTo(expectedPayload);
+        } finally { Arrays.fill(plain, (byte) 0); }
+    }
+
+    String successfulVerify(HuashengStepFact.RefundStatus refund) {
+        String action = submit();
+        assertThat(verify.markVerifyStarted(action)).isNotNull();
+        verify.completeVerify(action, new HuashengStepFact(HuashengStepFact.Endpoint.QUERY, HuashengStepFact.StepResult.ACCEPTED,
+                fixture.bOrder.getBillno(), fixture.bOrder.getBillno(), 1, "200.00", 20000L, HuashengStepFact.Status.SUCCESS,
+                refund, HuashengStepFact.IsTake.Y, null, List.of()));
+        return action;
+    }
+
+    String submitTake(String query) {
+        String action = id();
+        admin.retryTake(new FulfillmentCaseAdminService.RetryTakeCommand(fixture.caseDo.getCaseNo(), action, query,
+                0L, operations.selectById(fixture.operation.getId()).getExecutionGeneration(), "受控原单取卡测试", 7L));
+        return action;
+    }
+
+    OperationOutcome takeOutcome() { return takeOutcome(201); }
+
+    OperationOutcome takeOutcome(int cardType) {
+        String source = "{\"type\":" + cardType + ",\"code\":\"fixture-code\""
+                + (cardType == 202 ? "" : ",\"pass\":\"fixture-secret\"")
+                + (cardType == 203 ? ",\"crc\":\"fixture-crc\"" : "")
+                + (cardType >= 301 ? ",\"url\":\"https://fixture.invalid/card\",\"urlPass\":\"fixture-url-pass\"" : "") + "}";
+        var asset = new HuashengType201AssetCodec().toFact(HuashengType201AssetCodecTest.card(source));
+        return takeOutcome(asset);
+    }
+
+    OperationOutcome takeOutcome(OperationAssetFact asset) {
+        var fact = new HuashengStepFact(HuashengStepFact.Endpoint.TAKE, HuashengStepFact.StepResult.ACCEPTED,
+                fixture.bOrder.getBillno(), fixture.bOrder.getBillno(), 1, "200.00", 20000L, HuashengStepFact.Status.SUCCESS,
+                HuashengStepFact.RefundStatus.ABSENT, HuashengStepFact.IsTake.Y, asset.protectedPayload(), List.of());
+        return OperationOutcome.builder().outcomeClass(OperationOutcomeClass.ACCEPTED).protocolFact(fact)
+                .externalOrderNo(fixture.bOrder.getBillno()).assets(List.of(asset)).build();
+    }
+
+    void successfulMissingAsset() {
+        jdbc.update("UPDATE sc_supply_chain_order SET order_status=?, business_stage=? WHERE id=?",
+                com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus.MANUAL.getCode(),
+                com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderTypes.STAGE_CARD_MANUAL, fixture.bOrder.getOrderId());
+        jdbc.update("UPDATE sc_fulfillment_request SET active_b_order_id=? WHERE id=?", fixture.bOrder.getId(), fixture.request.getId());
+        jdbc.update("UPDATE sc_b_order SET fulfillment_status=?, external_order_no=? WHERE id=?",
+                com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus.SUCCEEDED.getCode(), fixture.bOrder.getBillno(), fixture.bOrder.getId());
+        jdbc.update("UPDATE sc_fulfillment_exception_case SET reason_code=? WHERE id=?",
+                FulfillmentExceptionReasonCodes.HUASHENG_RECOVERY_LIMIT, fixture.caseDo.getId());
+    }
+
+    void assertFundsUntouched() {
+        assertThat(jdbc.queryForObject("SELECT remaining_amount FROM sc_fund_reservation WHERE reference_no=?", Long.class,
+                fixture.request.getRequestNo())).isEqualTo(9600L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE reference_no=? AND entry_type IN ('COMMIT','RELEASE')",
+                Long.class, fixture.request.getRequestNo())).isZero();
     }
 
     @Test void orchestrationCommitsStartedBeforeSingleOutsideTransactionQueryAndPersistsEncryptedEvidence() {
@@ -269,7 +643,7 @@ class FulfillmentCaseIntegrationTest {
         assertThat(operations.selectById(fixture.operation.getId()).getExecutionGeneration()).isGreaterThan(generation);
         assertThat(admin.getCaseDetail(fixture.caseDo.getCaseNo()).canConfirmFailure()).isFalse();
         assertThatThrownBy(() -> confirm(old)).isInstanceOf(IllegalStateException.class);
-        // 供应商已成功，不再具备人工失败核实资格；不能用新命令重新取得释放入口。
+        // 非恢复到限Case仍不能利用成功事实重新取得核实或失败释放入口。
         assertThatThrownBy(this::submit).isInstanceOf(IllegalStateException.class);
         assertThat(jdbc.queryForObject("SELECT remaining_amount FROM sc_fund_reservation WHERE reference_no=?", Long.class, fixture.request.getRequestNo())).isEqualTo(9600L);
     }
@@ -466,7 +840,7 @@ class FulfillmentCaseIntegrationTest {
     record FixtureData(BOrderDO bOrder, FulfillmentOperationDO operation, FulfillmentExceptionCaseDO caseDo, FulfillmentRequestDO request) { }
 
     @Configuration(proxyBeanMethods = false)
-    @Import({HuashengSettlementIntegrationTest.TestConfig.class, FulfillmentCaseAdminService.class, FulfillmentCaseVerifyExecutionService.class})
+    @Import({HuashengSettlementIntegrationTest.TestConfig.class, FulfillmentCaseAdminService.class, FulfillmentCaseVerifyExecutionService.class, FulfillmentCaseRetakeExecutionService.class})
     static class Config {
         @Bean @Primary TestClock testClock(@org.springframework.beans.factory.annotation.Qualifier("supplyChainDataSource") DataSource source) {
             return new TestClock(source);
@@ -485,7 +859,11 @@ class FulfillmentCaseIntegrationTest {
         }
         @Bean FulfillmentOperationTicketFactory tickets() {
             var factory = mock(FulfillmentOperationTicketFactory.class);
-            when(factory.createForHuasheng(any(), any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(mock(OperationTicket.class));
+            when(factory.createForHuasheng(any(), any(), any(), any(), any(), any(), any(), any(), any()))
+                    .thenAnswer(call -> OperationTicket.builder()
+                            .operationNo(call.getArgument(0, FulfillmentOperationDO.class).getOperationNo())
+                            .billno(call.getArgument(1, BOrderDO.class).getBillno())
+                            .adapterType(HuashengOrderV1Metadata.TYPE).traceId(call.getArgument(8, String.class)).build());
             return factory;
         }
         @Bean HuashengOperationExecutor executor() { return mock(HuashengOperationExecutor.class); }

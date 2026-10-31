@@ -38,6 +38,7 @@ class RenyueMetadataIntegrationTest {
         properties.put("aifuli.supply-chain.datasource.password", MYSQL.getPassword());
         properties.put("aifuli.supply-chain.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver");
         properties.put("aifuli.supply-chain.connector.allowed-hosts", "renyue.example.com");
+        properties.put("aifuli.supply-chain.connector.allowed-adapter-types", "RENYUE_RECHARGE_V2,QNM_GAME_ORDER_V1");
         properties.put("aifuli.supply-chain.security.key-version", "v1");
         properties.put("aifuli.supply-chain.security.envelope-key-base64", Base64.getEncoder().encodeToString(new byte[32]));
         properties.put("aifuli.supply-chain.security.fingerprint-key-base64", Base64.getEncoder().encodeToString(new byte[32]));
@@ -153,7 +154,16 @@ class RenyueMetadataIntegrationTest {
             ConnectorValidationService.class, ConnectorValidationRecordService.class, ConnectorPublicationService.class,
             PublishedConnectorConfigurationResolver.class, AdapterMetadataRegistry.class, ClosedJsonSchemaValidator.class,
             RenyueRechargeV2Metadata.class, QnmGameOrderV1Metadata.class, AesGcmEnvelopeCrypto.class,
-            DefaultCredentialSetResolver.class, SupplierEndpointPolicy.class})
+            DefaultCredentialSetResolver.class, SupplierEndpointPolicy.class,
+            // dev发布流程登记真实物化任务，补齐夹具依赖，不把生产依赖改成可选。
+            // 设计：docs/superpowers/specs/2026-10-31-dev-merge-compatibility-design.md#4-验收与兼容修复边界。
+            AdapterTypeAllowList.class,
+            com.aifuli.module.supplychain.testsupport.SupplierEligibilityTestConfiguration.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProductSellabilityService.class,
+            SupplierOfferPublicationService.class,
+            com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer.class,
+            com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class,
+            com.aifuli.module.supplychain.infrastructure.ledger.DefaultAppendScheduleIdentityLedgerService.class})
     static class Config {
         @Bean ObjectMapper json() { return new ObjectMapper().findAndRegisterModules(); }
         @Bean CredentialItemResolver syntheticProvider() { return new CredentialItemResolver() {

@@ -23,6 +23,8 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -33,6 +35,12 @@ import static org.mockito.Mockito.when;
  * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#33-商品分类树管理无限级同级防重与层级重算}。
  */
 class CategoryCommandServiceTest {
+    static {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(new org.apache.ibatis.session.Configuration(), ""),
+                com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO.class);
+    }
+
 
     private final ProductCategoryMapper categoryMapper = mock(ProductCategoryMapper.class);
     private final PlatformSpuMapper spuMapper = mock(PlatformSpuMapper.class);
@@ -103,6 +111,75 @@ class CategoryCommandServiceTest {
         assertThat(last.getProductType()).isEqualTo("EQUITY_PRODUCT");
         assertThat(last.getTypeCodes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "DINING");
         assertThat(last.getDescription()).isEqualTo("多类型说明");
+    }
+
+    /** 新建子分类完整继承父级多选及顺序，请求中的其它类型不能覆盖或追加。 */
+    @Test
+    void createChildInheritsAllParentTypesDespiteConflictingRequest() {
+        ProductCategoryDO parent = ProductCategoryDO.builder()
+                .id(10L).categoryCode("CAT_001").categoryNodeNo((short) 7).categoryLevel((short) 1)
+                .status(CatalogEntityStatus.ACTIVE.getCode()).productType("MOVIE")
+                .typeCodes(List.of("MOVIE", "EQUITY_PRODUCT")).build();
+        when(categoryMapper.selectByCodeForUpdate("CAT_001")).thenReturn(parent);
+        when(scopedBusinessCodeService.allocateChild(any(), anyLong(), anyInt(), any(), any()))
+                .thenReturn(new com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService.Allocation(
+                        "CAT_007_001", 1));
+        for (String type : List.of("MOVIE", "EQUITY_PRODUCT", "DINING")) {
+            when(productTypeValidationService.requireActiveForUpdate(type))
+                    .thenReturn(ProductTypeDO.builder().typeCode(type).build());
+        }
+
+        service.create(new CategoryCommandService.CreateCommand(
+                null, "子分类", "DINING", List.of("DINING"), null, "CAT_001", null, null, null, 1L));
+
+        ArgumentCaptor<ProductCategoryDO> captor = ArgumentCaptor.forClass(ProductCategoryDO.class);
+        verify(categoryMapper).insert(captor.capture());
+        assertThat(captor.getValue().getProductType()).isEqualTo("MOVIE");
+        assertThat(captor.getValue().getTypeCodes()).containsExactly("MOVIE", "EQUITY_PRODUCT");
+        assertThat(captor.getValue().getParentId()).isEqualTo(10L);
+        assertThat(captor.getValue().getCategoryLevel()).isEqualTo((short) 2);
+    }
+
+    /** 历史父分类仅有兼容单值时，子分类不传类型也能继承并写入列表。 */
+    @Test
+    void createChildInheritsLegacyParentProductTypeWithoutRequestType() {
+        ProductCategoryDO parent = ProductCategoryDO.builder()
+                .id(10L).categoryCode("CAT_001").categoryNodeNo((short) 7).categoryLevel((short) 1)
+                .status(CatalogEntityStatus.ACTIVE.getCode()).productType("EQUITY_PRODUCT").build();
+        when(categoryMapper.selectByCodeForUpdate("CAT_001")).thenReturn(parent);
+        when(scopedBusinessCodeService.allocateChild(any(), anyLong(), anyInt(), any(), any()))
+                .thenReturn(new com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService.Allocation(
+                        "CAT_007_001", 1));
+        when(productTypeValidationService.requireActiveForUpdate("EQUITY_PRODUCT"))
+                .thenReturn(ProductTypeDO.builder().typeCode("EQUITY_PRODUCT").build());
+
+        service.create(new CategoryCommandService.CreateCommand(
+                null, "兼容子分类", null, null, null, "CAT_001", null, null, null, 1L));
+
+        ArgumentCaptor<ProductCategoryDO> captor = ArgumentCaptor.forClass(ProductCategoryDO.class);
+        verify(categoryMapper).insert(captor.capture());
+        assertThat(captor.getValue().getProductType()).isEqualTo("EQUITY_PRODUCT");
+        assertThat(captor.getValue().getTypeCodes()).containsExactly("EQUITY_PRODUCT");
+    }
+
+    /** 父分类缺少类型时不能使用请求类型补齐父级缺失的业务事实。 */
+    @Test
+    void createChildRejectsParentWithoutProductTypesEvenWhenRequestHasType() {
+        ProductCategoryDO parent = ProductCategoryDO.builder()
+                .id(10L).categoryCode("CAT_001").categoryNodeNo((short) 7).categoryLevel((short) 1)
+                .status(CatalogEntityStatus.ACTIVE.getCode()).build();
+        when(categoryMapper.selectByCodeForUpdate("CAT_001")).thenReturn(parent);
+        when(scopedBusinessCodeService.allocateChild(any(), anyLong(), anyInt(), any(), any()))
+                .thenReturn(new com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService.Allocation(
+                        "CAT_007_001", 1));
+        when(productTypeValidationService.requireActiveForUpdate("DINING"))
+                .thenReturn(ProductTypeDO.builder().typeCode("DINING").build());
+
+        assertThatThrownBy(() -> service.create(new CategoryCommandService.CreateCommand(
+                null, "无继承来源", "DINING", null, "CAT_001", null, null, null, 1L)))
+                .isInstanceOf(ServiceException.class)
+                .extracting(ex -> ((ServiceException) ex).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.CATEGORY_PRODUCT_TYPE_REQUIRED.getCode());
     }
 
     @Test
@@ -242,7 +319,7 @@ class CategoryCommandServiceTest {
         assertThat(child.getParentId()).isEqualTo(10L);
         assertThat(child.getCategoryLevel()).isEqualTo((short) 3);
         assertThat(child.getCategoryName()).isEqualTo("仅改名");
-        verify(categoryMapper, never()).selectList(any());
+        verify(categoryMapper).selectList(any()); // 仅分类写锁，不执行子树迁移
     }
 
     /** 显式传空字符串请求挂到根，必须拒绝。 */
@@ -309,4 +386,48 @@ class CategoryCommandServiceTest {
                 .extracting(ex -> ((ServiceException) ex).getCode())
                 .isEqualTo(CATEGORY_HAS_CHILDREN.getCode());
     }
+    @Test
+    void disableAndDeleteParentReportGrandchildProductBeforeChildrenRestriction() {
+        ProductCategoryDO parent = category(10L, null, "CAT_004", "吃喝玩乐");
+        ProductCategoryDO child = category(20L, 10L, "CAT_016_001", "吃");
+        ProductCategoryDO grandchild = category(30L, 20L, "CAT_020_001", "孙分类");
+        when(categoryMapper.selectByCodeForUpdate("CAT_004")).thenReturn(parent);
+        when(categoryMapper.selectList(any())).thenReturn(List.of(parent, child, grandchild));
+        when(categoryMapper.selectCount(any())).thenReturn(1L);
+        when(spuMapper.selectList(any())).thenReturn(List.of(
+                com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO.builder()
+                        .primaryCategoryId(99L).secondaryCategoryIds(List.of(30L))
+                        .status(CatalogEntityStatus.INACTIVE.getCode()).build()));
+
+        assertThatThrownBy(() -> service.changeStatus("CAT_004", CatalogEntityStatus.INACTIVE, 1L))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("禁用")
+                .hasMessageContaining("CAT_004").hasMessageContaining("CAT_020_001");
+        assertThatThrownBy(() -> service.delete("CAT_004", 1L))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("删除")
+                .hasMessageContaining("CAT_020_001");
+        assertThat(parent.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        verify(categoryMapper, never()).updateById(any(ProductCategoryDO.class));
+    }
+
+    @Test
+    void disableAllowsEmptySubtreeAndArchivedProductDoesNotBlock() {
+        ProductCategoryDO parent = category(10L, null, "CAT_PARENT", "父分类");
+        ProductCategoryDO child = category(20L, 10L, "CAT_CHILD", "子分类");
+        when(categoryMapper.selectByCodeForUpdate("CAT_PARENT")).thenReturn(parent);
+        when(categoryMapper.selectList(any())).thenReturn(List.of(parent, child));
+        when(spuMapper.selectList(any())).thenReturn(List.of(
+                com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO.builder()
+                        .primaryCategoryId(20L).status(CatalogEntityStatus.ARCHIVED.getCode()).build()));
+        when(categoryMapper.updateById(any(ProductCategoryDO.class))).thenReturn(1);
+        when(clock.now()).thenReturn(LocalDateTime.now());
+        service.changeStatus("CAT_PARENT", CatalogEntityStatus.INACTIVE, 1L);
+        assertThat(parent.getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
+        assertThat(child.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+    }
+
+    private static ProductCategoryDO category(Long id, Long parentId, String code, String name) {
+        return ProductCategoryDO.builder().id(id).parentId(parentId).categoryCode(code).categoryName(name)
+                .status(CatalogEntityStatus.ACTIVE.getCode()).version(0L).build();
+    }
+
 }

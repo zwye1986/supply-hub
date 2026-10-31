@@ -76,12 +76,56 @@ class SupplierCooperativeProductServiceTest {
                 mock(PlatformSettlementPriceVersionMapper.class),
                 businessNoGenerator, eventPublisher, categoryCoverageService,
                 publicationService, eligibilityService);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "shelfService",
+                mock(com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService.class));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMapper",
+                mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper.class));
     }
 
     /** 用给定类目快照构建真实归属判定器（与生产同一实现），避免在命中规则上再打 mock。 */
     private void stubCategoryTree(List<ProductCategoryDO> categories) {
         when(categoryCoverageService.loadResolver())
                 .thenReturn(new ProductCategoryCoverageService.CoverageResolver(categories));
+    }
+
+    @Test
+    void commercialSaveAcceptsDraftSkuWithoutConnectorAndMakesOfferEffective() {
+        stubCreatePath();
+        when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
+                .id(11L).skuCode("MOVIE_100").spuId(21L)
+                .status(CatalogEntityStatus.DRAFT.getCode()).build());
+        when(businessNoGenerator.next(BusinessNoPrefixes.OFR)).thenReturn("OFR_IMMEDIATE");
+        service.createPublished("SPL_A", List.of(externalLine()), 1L);
+        var captured = ArgumentCaptor.forClass(SupplierOfferDO.class);
+        verify(offerMapper).insert(captured.capture());
+        assertThat(captured.getValue().getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+        verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(11L));
+    }
+
+    @Test
+    void oldBusinessShelfEndpointIsRejectedWithMigrationMessage() {
+        assertThatThrownBy(() -> service.changeOfferStatus("SPL_A", "OFR_1", OfferStatus.PUBLISHED, 1L))
+                .hasMessageContaining("合作保存");
+        verifyNoInteractions(publicationService);
+    }
+
+    @Test
+    void scopeRetirementWritesAllStatesBeforePublishingSortedDistinctSkuEvents() {
+        var supplier = SupplierDO.builder().id(9L).supplierCode("SPL_A").build();
+        var scope = SupplierSupplyScopeDO.builder().id(88L).build();
+        var a = SupplierOfferDO.builder().id(1L).supplyScopeId(88L).platformSkuId(30L).status(OfferStatus.PUBLISHED.getCode()).build();
+        var b = SupplierOfferDO.builder().id(2L).supplyScopeId(88L).platformSkuId(10L).status(OfferStatus.SUSPENDED.getCode()).build();
+        var c = SupplierOfferDO.builder().id(3L).supplyScopeId(88L).platformSkuId(30L).status(OfferStatus.SUSPENDED.getCode()).build();
+        when(offerMapper.selectList(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(a, b, c));
+        service.retireForScopeChanges(supplier, List.of(scope), java.util.Set.of(88L), 7L);
+        var order = org.mockito.Mockito.inOrder(offerMapper, eventPublisher);
+        order.verify(offerMapper).updateById(a);
+        order.verify(offerMapper).updateById(b);
+        order.verify(offerMapper).updateById(c);
+        order.verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(10L));
+        order.verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(30L));
+        order.verifyNoMoreInteractions();
+        assertThat(List.of(a, b, c)).allSatisfy(offer -> assertThat(offer.getStatus()).isEqualTo(OfferStatus.RETIRED.getCode()));
     }
 
     @Test
@@ -95,12 +139,13 @@ class SupplierCooperativeProductServiceTest {
         ArgumentCaptor<SupplierOfferDO> captor = ArgumentCaptor.forClass(SupplierOfferDO.class);
         verify(offerMapper).insert(captor.capture());
         SupplierOfferDO inserted = captor.getValue();
-        assertThat(inserted.getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
+        assertThat(inserted.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+        assertThat(inserted.getCommercialRevision()).isEqualTo(1L);
         assertThat(inserted.getDraftMaxQuantity()).isEqualTo(100L);
         assertThat(inserted.getDraftMinQuantity()).isEqualTo(1L);
         assertThat(inserted.getStabilityScore()).isEqualTo(OfferFulfillmentScore.DEFAULT);
         assertThat(inserted.getTimelinessScore()).isEqualTo(OfferFulfillmentScore.DEFAULT);
-        verifyNoInteractions(eventPublisher);
+        verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(11L));
     }
 
     /**
@@ -134,6 +179,100 @@ class SupplierCooperativeProductServiceTest {
         verify(offerMapper, never()).insert(any(SupplierOfferDO.class));
     }
 
+    /** 编码占用是业务拒绝，新增与编辑必须在写入前给出当前前端可展示的明确文案。 */
+    @Test
+    void createRejectsExternalCodeOccupiedByAnotherSkuBeforeInsert() {
+        stubCreatePath();
+        stubExternalCodeConflict();
+        assertExternalConflict(() -> service.createPublished("SPL_A", List.of(externalLine()), 1L),
+                "合作商品「MOVIE_200」");
+        verify(offerMapper, never()).insert(any(SupplierOfferDO.class));
+    }
+
+    @Test
+    void editRejectsExternalCodeOccupiedByAnotherSkuBeforeUpdate() {
+        stubCreatePath();
+        stubSupplierAndOffer(OfferStatus.SUSPENDED);
+        stubExternalCodeConflict();
+        assertExternalConflict(() -> service.updateCommercial("SPL_A", "OFR_1", externalLine(), 1L),
+                "合作商品「MOVIE_200」");
+        verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
+    }
+
+    @Test
+    void missingHistoricalSkuStillReportsOccupyingOfferBusinessNumber() {
+        stubCreatePath();
+        stubExternalCodeConflict();
+        when(skuMapper.selectById(12L)).thenReturn(null);
+        assertExternalConflict(() -> service.createPublished("SPL_A", List.of(externalLine()), 1L),
+                "合作商品「OFR_OTHER」");
+    }
+
+    @Test
+    void externalIndexInsertRaceBecomesBusinessRejectionWithOriginalCause() {
+        stubCreatePath();
+        var duplicate = duplicate("sc_supplier_offer.uk_sc_supplier_offer_external_sku", "EXT");
+        when(offerMapper.insert(any(SupplierOfferDO.class))).thenThrow(duplicate);
+        assertExternalConflict(() -> service.createPublished("SPL_A", List.of(externalLine()), 1L),
+                "其他合作商品");
+        assertThatThrownBy(() -> service.createPublished("SPL_A", List.of(externalLine()), 1L))
+                .hasCause(duplicate);
+    }
+
+    @Test
+    void externalIndexUpdateRaceBecomesBusinessRejection() {
+        stubCreatePath();
+        stubSupplierAndOffer(OfferStatus.SUSPENDED);
+        when(offerMapper.updateById(any(SupplierOfferDO.class)))
+                .thenThrow(duplicate("uk_sc_supplier_offer_external_sku", "EXT"));
+        assertExternalConflict(() -> service.updateCommercial("SPL_A", "OFR_1", externalLine(), 1L),
+                "其他合作商品");
+    }
+
+    @Test
+    void otherUniqueIndexIsNotMisclassifiedEvenWhenValueContainsExternalIndexName() {
+        stubCreatePath();
+        var duplicate = duplicate("sc_supplier_offer.uk_sc_supplier_offer_no",
+                "for key 'sc_supplier_offer.uk_sc_supplier_offer_external_sku'");
+        when(offerMapper.insert(any(SupplierOfferDO.class))).thenThrow(duplicate);
+        assertThatThrownBy(() -> service.createPublished("SPL_A", List.of(externalLine()), 1L))
+                .isSameAs(duplicate);
+    }
+
+    @Test
+    void nonMysqlOrUnverifiedDuplicateIsNotMisclassified() {
+        stubCreatePath();
+        var duplicate = new org.springframework.dao.DuplicateKeyException(
+                "for key 'sc_supplier_offer.uk_sc_supplier_offer_external_sku'",
+                new java.sql.SQLException("for key 'uk_sc_supplier_offer_external_sku'", "23000", 999));
+        when(offerMapper.insert(any(SupplierOfferDO.class))).thenThrow(duplicate);
+        assertThatThrownBy(() -> service.createPublished("SPL_A", List.of(externalLine()), 1L))
+                .isSameAs(duplicate);
+    }
+
+    private void stubExternalCodeConflict() {
+        when(offerMapper.selectOne(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class)))
+                .thenReturn(SupplierOfferDO.builder().id(78L).supplierId(9L).offerNo("OFR_OTHER")
+                        .platformSkuId(12L).externalSkuCode("EXT").status(OfferStatus.SUSPENDED.getCode()).build());
+        when(skuMapper.selectById(12L)).thenReturn(PlatformSkuDO.builder().id(12L).skuCode("MOVIE_200").build());
+    }
+
+    private static DraftLine externalLine() {
+        return new DraftLine("MOVIE_100", "FIXED", 9800L, null, null, "API_DIRECT", 100L, 1L, "EXT");
+    }
+
+    private static org.springframework.dao.DuplicateKeyException duplicate(String key, String value) {
+        return new org.springframework.dao.DuplicateKeyException("Mapper写入失败",
+                new java.sql.SQLIntegrityConstraintViolationException(
+                        "Duplicate entry '" + value + "' for key '" + key + "'", "23000", 1062));
+    }
+
+    private static void assertExternalConflict(Runnable action, String owner) {
+        assertThatThrownBy(action::run).isInstanceOf(ServiceException.class)
+                .hasMessage("供应商商品编码「EXT」已被" + owner + "占用，下架商品仍占用编码，请核对后修改。")
+                .extracting(ex -> ((ServiceException) ex).getCode()).isEqualTo(1_050_001_183);
+    }
+
     @Test
     void patchStatusRejectsRetiredAndUnknown() {
         stubSupplierAndOffer(OfferStatus.PUBLISHED);
@@ -158,7 +297,7 @@ class SupplierCooperativeProductServiceTest {
 
         verify(offerMapper).updateById(any(SupplierOfferDO.class));
         verify(offerVersionMapper, never()).insert(any(com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferVersionDO.class));
-        verifyNoInteractions(eventPublisher);
+        verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(11L));
     }
 
     @Test
@@ -210,8 +349,51 @@ class SupplierCooperativeProductServiceTest {
         verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
     }
 
+    /** 可售品类不参与供货准入，新增与编辑均沿用唯一配置及其供货上限。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.NullSource
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"PHYSICAL", ""})
+    void createAndUpdateIgnoreSpuSellableCategory(String sellableCategory) {
+        stubCreatePath();
+        stubSupplierAndOffer(OfferStatus.SUSPENDED);
+        when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder()
+                .id(21L).sellableCategory(sellableCategory).productType("MOVIE")
+                .productClassification("MOVIE_TICKET").status(CatalogEntityStatus.ACTIVE.getCode()).build());
+        when(businessNoGenerator.next(BusinessNoPrefixes.OFR)).thenReturn("OFR_CROSS_CATEGORY");
+        DraftLine line = new DraftLine("MOVIE_100", "FIXED", 9800L, null, null,
+                "API_DIRECT", null, null, "external");
+
+        org.assertj.core.api.Assertions.assertThatCode(() -> {
+            service.createPublished("SPL_A", List.of(line), 1L);
+            service.updateCommercial("SPL_A", "OFR_1", line, 1L);
+        }).doesNotThrowAnyException();
+
+        ArgumentCaptor<SupplierOfferDO> inserted = ArgumentCaptor.forClass(SupplierOfferDO.class);
+        verify(offerMapper).insert(inserted.capture());
+        assertThat(inserted.getValue().getSupplyScopeId()).isEqualTo(101L);
+        assertThat(inserted.getValue().getDraftMaxQuantity()).isEqualTo(100L);
+        verify(offerMapper).updateById(any(SupplierOfferDO.class));
+        verify(eventPublisher, org.mockito.Mockito.times(2)).publishEvent(new PricingDependencyChangedEvent(11L));
+    }
+
     @Test
-    void rejectsWhenSpuMissingAnyOfTheThreeCodes() {
+    void differentSellableCategoriesWithSameTypeAndClassificationAreConflicting() {
+        stubCreatePath();
+        when(scopeMapper.selectBySupplierId(9L)).thenReturn(List.of(
+                SupplierSupplyScopeDO.builder().id(101L).sellableCategory("MOVIE").productType("MOVIE")
+                        .productClassification("MOVIE_TICKET").maxQuantity(100L).build(),
+                SupplierSupplyScopeDO.builder().id(102L).sellableCategory("PHYSICAL").productType("MOVIE")
+                        .productClassification("MOVIE_TICKET").maxQuantity(200L).build()));
+        assertThatThrownBy(() -> service.createPublished("SPL_A", List.of(
+                new DraftLine("MOVIE_100", "FIXED", 9800L, null, null, "API_DIRECT", null, null, "external")), 1L))
+                .isInstanceOf(ServiceException.class)
+                .hasFieldOrPropertyWithValue("code",
+                        com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_SCOPE_CONFLICT.getCode());
+        verify(offerMapper, never()).insert(any(SupplierOfferDO.class));
+    }
+
+    @Test
+    void rejectsWhenSpuMissingProductType() {
         stubCreatePath();
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder()
                 .id(21L).sellableCategory("MOVIE").productType(null).productClassification("MOVIE_TICKET")
@@ -369,6 +551,30 @@ class SupplierCooperativeProductServiceTest {
                         .status(CatalogEntityStatus.ACTIVE.getCode()).build()));
     }
 
+    @Test
+    void dynamicSuggestedPriceMissingRejectsDiscountDespitePositiveCompatibilityAmount() {
+        stubCreatePath();
+        stubSupplierAndOffer(OfferStatus.PUBLISHED);
+        when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
+                .id(11L).skuCode("MOVIE_100").spuId(21L).suggestedSalePrice(9600L)
+                .suggestedSalePriceRuleJson(new com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule(
+                        com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.Mode.CUSTOM,
+                        com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.Base.SUPPLY_PRICE,
+                        new java.math.BigDecimal("100"),
+                        com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.Operator.ADD,
+                        java.math.BigDecimal.ZERO, null, null))
+                .status(CatalogEntityStatus.ACTIVE.getCode()).build());
+        DraftLine line = new DraftLine("MOVIE_100", "DISCOUNT", null, 9000, 10000L,
+                "API_DIRECT", 80L, 1L, "external");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "suggestedSalePriceResolver",
+                new com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver(eligibilityService,
+                        mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.SkuSuggestedPriceStateMapper.class)));
+        assertThatThrownBy(() -> service.updateCommercial("SPL_A", "OFR_1", line, 1L))
+                .isInstanceOf(ServiceException.class)
+                .hasMessage("折扣模式要求SKU销售建议价大于0，请先在商品中心配置");
+        verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
+    }
+
     /** 销售建议价来自SKU；旧L1为空或不同均不能改变新响应字段。 */
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"9600,8000", "9600,", "0,8000", ",8000"})
@@ -430,7 +636,7 @@ class SupplierCooperativeProductServiceTest {
         service.updateCommercial("SPL_A", "OFR_1", line, 1L);
         verify(offerMapper).insert(any(SupplierOfferDO.class));
         verify(offerMapper).updateById(any(SupplierOfferDO.class));
-        verifyNoInteractions(eventPublisher);
+        verify(eventPublisher, org.mockito.Mockito.times(2)).publishEvent(new PricingDependencyChangedEvent(11L));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -489,29 +695,20 @@ class SupplierCooperativeProductServiceTest {
     }
 
     @Test
-    void changeOfferStatusPublishedDelegatesToListOnShelf() {
-        service.changeOfferStatus("SPL_A", "OFR_1", OfferStatus.PUBLISHED, 2L);
-        // 委派时按管理端同一约定补齐非空 traceId（outbox trace_id 非空），其余字段透传。
-        verify(publicationService).listOnShelf(org.mockito.ArgumentMatchers.argThat(command ->
-                "SPL_A".equals(command.supplierCode()) && "OFR_1".equals(command.offerNo())
-                        && command.validTo() == null && Long.valueOf(2L).equals(command.operatorId())
-                        && command.traceId() != null && command.traceId().startsWith("admin-")
-                        && command.correlationId() == null && command.causationId() == null));
+    void changeOfferStatusPublishedRejectsMigrationWithoutPublishing() {
+        assertThatThrownBy(() -> service.changeOfferStatus("SPL_A", "OFR_1", OfferStatus.PUBLISHED, 2L))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("合作保存");
+        verifyNoInteractions(publicationService);
         verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
     }
 
     @Test
-    void changeOfferStatusSuspendedLocksSupplierUpdatesStatusAndPublishesEvent() {
+    void changeOfferStatusSuspendedRejectsMigrationWithoutChangingBusinessState() {
         stubSupplierAndOffer(OfferStatus.PUBLISHED);
-        when(offerMapper.updateById(any(SupplierOfferDO.class))).thenReturn(1);
-
-        service.changeOfferStatus("SPL_A", "OFR_1", OfferStatus.SUSPENDED, 2L);
-
-        verify(supplierMapper).selectByCodeForUpdate("SPL_A");
-        ArgumentCaptor<SupplierOfferDO> captor = ArgumentCaptor.forClass(SupplierOfferDO.class);
-        verify(offerMapper).updateById(captor.capture());
-        assertThat(captor.getValue().getStatus()).isEqualTo(OfferStatus.SUSPENDED.getCode());
-        verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(11L));
+        assertThatThrownBy(() -> service.changeOfferStatus("SPL_A", "OFR_1", OfferStatus.SUSPENDED, 2L))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("SKU上下架");
+        verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test

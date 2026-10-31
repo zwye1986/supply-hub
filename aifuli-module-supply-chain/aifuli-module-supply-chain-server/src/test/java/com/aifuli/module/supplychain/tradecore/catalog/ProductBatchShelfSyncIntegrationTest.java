@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog;
 
+import com.aifuli.framework.common.exception.ServiceException;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
@@ -21,12 +22,21 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapp
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityType;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.SkuUnshelveReason;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.UnshelveMode;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.TaxMetadata;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
+import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO;
+import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
+import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
+import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferPriceMode;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.SupplyMode;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.lang.reflect.InvocationTargetException;
@@ -52,6 +62,8 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -66,14 +78,16 @@ import org.testcontainers.containers.MySQLContainer;
 
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_BATCH_INPUT_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CONCURRENT_UPDATE;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_STATUS_TRANSITION_NOT_ALLOWED;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * 同步上架组内原子、组间独立及成员锁顺序的真实 MySQL/Liquibase 证明。
- * 设计见 {@code docs/superpowers/specs/2026-10-11-platform-product-batch-shelf-sync-design.md#4-分组事务与并发}。
+ * SKU分组恢复上架的组内原子、组间独立及成员锁顺序的真实 MySQL/Liquibase 证明。
+ * SPU不承担销售状态；草稿不能人工上架，恢复只需真实生效商业供给，不要求技术配置。
+ * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#44-批量与删除粒度}。
  * 本类固定启动独立 MySQL 8.4 容器，不连接外部业务数据库；真实 Mapper 与事务仅在指定边界加入时序/更新冲突钩子。
  * 商品、品牌与分类由真实发号器分配，用例数据天然不重叠，执行顺序无关。
  */
@@ -91,6 +105,7 @@ class ProductBatchShelfSyncIntegrationTest {
     private static PlatformTransactionManager transactionManager;
     private static Long brandId;
     private static Long categoryId;
+    private static Long supplierId;
 
     private static final String SUPPLIER_TYPE_STANDARD = "STANDARD_SUPPLIER";
     private static final AtomicInteger SPU_SEQUENCE = new AtomicInteger();
@@ -116,6 +131,12 @@ class ProductBatchShelfSyncIntegrationTest {
                 "批量上下架逐项独立事务回归", null, 0, (short) 1,
                 CatalogEntityStatus.ACTIVE.getCode(), 1L));
         categoryId = categoryService.detail(categoryCode).getId();
+        var supplier = SupplierDO.builder()
+                .supplierCode("SHELF_SYNC_SUPPLIER").supplierName("SKU恢复事务供给").shortName("恢复供给")
+                .supplierType(SUPPLIER_TYPE_STANDARD).status(SupplierStatus.ACTIVE.getCode())
+                .version(0L).createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build();
+        context.getBean(SupplierMapper.class).insert(supplier);
+        supplierId = supplier.getId();
     }
 
     @AfterAll
@@ -147,19 +168,61 @@ class ProductBatchShelfSyncIntegrationTest {
                 null, null, "VIRTUAL", 1L, 100L, CatalogEntityStatus.DRAFT.getCode(), lines, 1L));
     }
 
+    private static JdbcTemplate jdbc() {
+        return new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+    }
+
+    /**
+     * 仅在独占测试库准备已下架存量SKU；不通过草稿人工上架伪造商业首次激活。
+     * 真实Offer身份有当前商业修订，无连接器、能力、库存来源或执行版本，资格必须由真实SQL解析。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#32-正常合作供给与执行资格分开。
+     */
+    private static String createRecoverableSpu(int count) {
+        String code = createDraftSpu(count);
+        assertDraftGroup(code);
+        for (var sku : members(code)) {
+            seedCommercialSupply(sku);
+            setStoredSkuStatus(sku, CatalogEntityStatus.INACTIVE);
+        }
+        return code;
+    }
+
+    private static void seedCommercialSupply(PlatformSkuDO sku) {
+        String offerCode = "SYNC_" + sku.getId();
+        context.getBean(SupplierOfferMapper.class).insert(SupplierOfferDO.builder()
+                .offerNo(offerCode).offerCode(offerCode).supplierId(supplierId).platformSkuId(sku.getId())
+                .externalSkuCode(offerCode).priceMode(OfferPriceMode.FIXED.name()).draftUnitPrice(8_000L)
+                .offerSupplyMode(SupplyMode.API_DIRECT.name()).draftMinQuantity(1L).draftMaxQuantity(100L)
+                .commercialRevision(1L).status(OfferStatus.PUBLISHED.getCode()).version(0L)
+                .createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
+    }
+
+    private static void setStoredSkuStatus(PlatformSkuDO sku, CatalogEntityStatus target) {
+        boolean inactive = target == CatalogEntityStatus.INACTIVE;
+        assertThat(jdbc().update("UPDATE sc_platform_sku SET status = ?, unshelve_mode = ?, unshelve_reason = ? WHERE id = ?",
+                target.getCode(), inactive ? UnshelveMode.SYSTEM_UNSHELVE.getCode() : null,
+                inactive ? SkuUnshelveReason.NO_NORMAL_SUPPLIER.name() : null, sku.getId())).isEqualTo(1);
+    }
+
     private static BatchStatusCommand sync(String... codes) {
         return new BatchStatusCommand(List.of(codes), List.of(), CatalogEntityStatus.ACTIVE.getCode(), null, 1L, true);
     }
 
     @Test
-    void activatesDraftInactiveAndActiveMembersButLeavesArchivedUntouched() {
+    void restoresInactiveAndActiveMembersWithoutTechnicalConfigurationAndLeavesArchivedUntouched() {
         String code = createDraftSpu(4);
         var rows = members(code);
-        commandService.changeSpuStatus(code, CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSkuStatus(rows.get(1).getSkuCode(), CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSkuStatus(rows.get(1).getSkuCode(), CatalogEntityStatus.INACTIVE, 1L);
-        commandService.changeSkuStatus(rows.get(2).getSkuCode(), CatalogEntityStatus.ACTIVE, 1L);
+        for (var sku : rows.subList(0, 3)) {
+            seedCommercialSupply(sku);
+            setStoredSkuStatus(sku, CatalogEntityStatus.INACTIVE);
+        }
+        setStoredSkuStatus(rows.get(2), CatalogEntityStatus.ACTIVE);
         commandService.changeSkuStatus(rows.get(3).getSkuCode(), CatalogEntityStatus.ARCHIVED, 1L);
+        var parentBefore = spuMapper.selectByCode(code);
+        assertThat(jdbc().queryForObject("SELECT COUNT(*) FROM sc_supplier_connector WHERE supplier_id = ?",
+                Long.class, supplierId)).isZero();
+        assertThat(jdbc().queryForObject("SELECT COUNT(*) FROM sc_supplier_offer WHERE supplier_id = ? AND current_version_id IS NOT NULL",
+                Long.class, supplierId)).isZero();
         BatchStatusResult result = commandService.batchChangeStatus(sync(code));
         assertThat(result.succeeded()).containsExactly(code);
         assertThat(result.groups()).singleElement().satisfies(group -> {
@@ -168,36 +231,61 @@ class ProductBatchShelfSyncIntegrationTest {
         });
         assertThat(members(code).subList(0, 3)).allSatisfy(row -> assertThat(row.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode()));
         assertThat(skuMapper().selectByCode(rows.get(3).getSkuCode()).getStatus()).isEqualTo(CatalogEntityStatus.ARCHIVED.getCode());
+        assertThat(spuMapper.selectByCode(code)).usingRecursiveComparison().isEqualTo(parentBefore);
     }
 
     @Test
-    void invalidSchemaRejectsWholeGroupAndKeepsOtherGroupCommitted() {
-        String good = createDraftSpu(2);
-        String bad = createDraftSpu(2);
+    void missingNormalSupplyRejectsWholeGroupAndKeepsOtherGroupCommitted() {
+        String good = createRecoverableSpu(2);
+        String bad = createRecoverableSpu(2);
         var badRows = members(bad);
-        TransactionTemplate tx = new TransactionTemplate(transactionManager);
-        tx.executeWithoutResult(status -> {
-            var invalid = skuMapper().selectByCodeForUpdate(badRows.get(1).getSkuCode());
-            invalid.setResultSchemaCode("DEFAULT");
-            skuMapper().updateById(invalid);
-        });
+        assertThat(jdbc().update("UPDATE sc_supplier_offer SET status = ? WHERE platform_sku_id = ?",
+                OfferStatus.RETIRED.getCode(), badRows.get(1).getId())).isEqualTo(1);
         BatchStatusResult result = commandService.batchChangeStatus(sync(good, bad));
         assertThat(result.succeeded()).containsExactly(good);
         assertThat(result.failed()).singleElement().satisfies(item -> {
             assertThat(item.code()).isEqualTo(bad);
             assertThat(item.failedEntityType()).isEqualTo(CatalogEntityType.SKU);
             assertThat(item.failedEntityCode()).isEqualTo(badRows.get(1).getSkuCode());
+            assertThat(item.errorCode()).isEqualTo(PRODUCT_STATUS_TRANSITION_NOT_ALLOWED.getCode());
         });
-        assertThat(spuMapper.selectByCode(good).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        assertUnchangedDraftParent(good);
         assertThat(members(good)).allSatisfy(row -> assertThat(row.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode()));
-        assertDraftGroup(bad);
+        assertInactiveGroup(bad);
     }
 
-    /** 故障发生在父与第一个SKU已经UPDATE之后，真实MySQL事务必须回滚整组。 */
+    @ParameterizedTest(name = "草稿拒绝整组，显式同步模式={0}")
+    @ValueSource(booleans = {false, true})
+    void draftMemberRejectsWholeGroupEvenWithNormalSupply(boolean syncMode) {
+        String good = createRecoverableSpu(1);
+        String bad = createDraftSpu(2);
+        var rows = members(bad);
+        rows.forEach(ProductBatchShelfSyncIntegrationTest::seedCommercialSupply);
+        setStoredSkuStatus(rows.getFirst(), CatalogEntityStatus.INACTIVE);
+
+        BatchStatusResult result = commandService.batchChangeStatus(new BatchStatusCommand(
+                List.of(good, bad), List.of(), CatalogEntityStatus.ACTIVE.getCode(), null, 1L, syncMode));
+
+        assertThat(result.succeeded()).containsExactly(good);
+        assertThat(result.failed()).singleElement().satisfies(item -> {
+            assertThat(item.code()).isEqualTo(bad);
+            if (syncMode) {
+                assertThat(item.failedEntityType()).isEqualTo(CatalogEntityType.SKU);
+                assertThat(item.failedEntityCode()).isEqualTo(rows.get(1).getSkuCode());
+            }
+            assertThat(item.errorCode()).isEqualTo(PRODUCT_STATUS_TRANSITION_NOT_ALLOWED.getCode());
+        });
+        assertThat(members(bad)).extracting(PlatformSkuDO::getStatus)
+                .containsExactly(CatalogEntityStatus.INACTIVE.getCode(), CatalogEntityStatus.DRAFT.getCode());
+        assertUnchangedDraftParent(bad);
+        assertThat(members(good).getFirst().getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+    }
+
+    /** 故障发生在第一个SKU已经UPDATE之后，真实MySQL事务必须回滚整组，不写SPU状态。 */
     @Test
     void databaseFailureAfterFirstSkuWriteRollsBackGroupAndPropagatesCause() {
-        String good = createDraftSpu(1);
-        String bad = createDraftSpu(2);
+        String good = createRecoverableSpu(1);
+        String bad = createRecoverableSpu(2);
         long failId = members(bad).get(1).getId();
         var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
         String trigger = "sc_sync_failure_" + failId;
@@ -207,24 +295,45 @@ class ProductBatchShelfSyncIntegrationTest {
             assertThatThrownBy(() -> commandService.batchChangeStatus(sync(good, bad)))
                     .isInstanceOf(DataAccessException.class)
                     .hasStackTraceContaining("同步第二SKU写入故障");
-            assertDraftGroup(bad);
-            assertThat(spuMapper.selectByCode(good).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+            assertInactiveGroup(bad);
+            assertUnchangedDraftParent(good);
             assertThat(members(good).getFirst().getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
         } finally {
             jdbc.execute("DROP TRIGGER " + trigger);
         }
     }
 
-    @Test
-    void synchronizedShelvingClearsPersistedUnshelveMode() {
-        String code = createDraftSpu(1);
-        commandService.changeSpuStatus(code, CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSpuStatus(code, CatalogEntityStatus.INACTIVE, 1L);
-        assertThat(spuMapper.selectByCode(code).getUnshelveMode())
-                .isEqualTo(com.aifuli.module.supplychain.tradecore.catalog.domain.UnshelveMode.MANUAL_UNSHELVE.getCode());
-        assertThat(commandService.batchChangeStatus(sync(code)).succeeded()).containsExactly(code);
-        assertThat(spuMapper.selectByCode(code).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
-        assertThat(spuMapper.selectByCode(code).getUnshelveMode()).isNull();
+    @ParameterizedTest(name = "上架真实SQL清空SKU下架标记，SPU同步分组={0}")
+    @ValueSource(booleans = {false, true})
+    void shelvingClearsPersistedSkuUnshelveModeAndReasonButDoesNotWriteParent(boolean syncGroup) {
+        String code = createRecoverableSpu(2);
+        var rows = members(code);
+        commandService.changeSkuStatus(rows.getFirst().getSkuCode(), CatalogEntityStatus.INACTIVE, 1L);
+        assertThat(skuMapper().selectByCode(rows.getFirst().getSkuCode()).getUnshelveMode())
+                .isEqualTo(UnshelveMode.MANUAL_UNSHELVE.getCode());
+        assertThat(skuMapper().selectByCode(rows.getFirst().getSkuCode()).getUnshelveReason())
+                .isEqualTo(SkuUnshelveReason.MANUAL.name());
+        assertThat(skuMapper().selectByCode(rows.get(1).getSkuCode()).getUnshelveMode())
+                .isEqualTo(UnshelveMode.SYSTEM_UNSHELVE.getCode());
+        assertThat(skuMapper().selectByCode(rows.get(1).getSkuCode()).getUnshelveReason())
+                .isEqualTo(SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
+        // 遗留父级下架不再阻断SKU恢复，父资料及历史标记均不得被兼容接口重写。
+        assertThat(jdbc().update("UPDATE sc_platform_spu SET status = ?, unshelve_mode = ? WHERE spu_code = ?",
+                CatalogEntityStatus.INACTIVE.getCode(), UnshelveMode.MANUAL_UNSHELVE.getCode(), code)).isEqualTo(1);
+        var parentBefore = spuMapper.selectByCode(code);
+        List<String> skuCodes = rows.stream().map(PlatformSkuDO::getSkuCode).toList();
+        var result = commandService.batchChangeStatus(syncGroup ? sync(code) : new BatchStatusCommand(
+                List.of(), skuCodes, CatalogEntityStatus.ACTIVE.getCode(), null, 1L));
+        assertThat(result.succeeded()).containsExactlyElementsOf(syncGroup ? List.of(code) : skuCodes);
+        assertThat(members(code)).allSatisfy(row -> {
+            assertThat(row.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+            assertThat(row.getUnshelveMode()).isNull();
+            assertThat(row.getUnshelveReason()).isNull();
+        });
+        assertThat(jdbc().queryForObject("SELECT COUNT(*) FROM sc_platform_sku WHERE spu_id = ? "
+                + "AND status = ? AND unshelve_mode IS NULL AND unshelve_reason IS NULL",
+                Long.class, parentBefore.getId(), CatalogEntityStatus.ACTIVE.getCode())).isEqualTo(2L);
+        assertThat(spuMapper.selectByCode(code)).usingRecursiveComparison().isEqualTo(parentBefore);
     }
 
     @Test
@@ -242,8 +351,8 @@ class ProductBatchShelfSyncIntegrationTest {
      * 修复前writer持B、sync持A形成环；修复后writer先持A，sync仅等待，writer顺序完成后双方均提交。
      */
     private static void assertReverseBatchAndSyncBothCommit(boolean pricing) throws Exception {
-        String code = createDraftSpu(2);
-        commandService.batchChangeStatus(sync(code));
+        String code = createRecoverableSpu(2);
+        assertThat(commandService.batchChangeStatus(sync(code)).succeeded()).containsExactly(code);
         List<String> reverse = members(code).reversed().stream().map(PlatformSkuDO::getSkuCode).toList();
         CountDownLatch writerFirstLock = new CountDownLatch(1);
         CountDownLatch syncLockAttempt = new CountDownLatch(1);
@@ -310,16 +419,27 @@ class ProductBatchShelfSyncIntegrationTest {
         }
     }
 
-    /** Mapper报告第二规格更新0行时，已写父/首SKU在真实事务中回滚，失败回执定位第二SKU。 */
+    /** Mapper报告第二规格更新0行时，已写首SKU在真实事务中回滚，失败回执定位第二SKU。 */
     @Test
     void concurrentUpdateBusinessFailureAfterFirstWriteRollsBackWholeGroup() throws Exception {
-        String first = createDraftSpu(1);
-        String failed = createDraftSpu(2);
+        String first = createRecoverableSpu(1);
+        String failed = createRecoverableSpu(2);
+        String firstWrittenSku = members(failed).getFirst().getSkuCode();
         String failedSku = members(failed).get(1).getSkuCode();
+        AtomicBoolean firstWritten = new AtomicBoolean();
         ProductCatalogCommandService wrapped = withSkuInterceptor((method, args, invoke) -> {
-            if (method.getName().equals("updateById") && args[0] instanceof PlatformSkuDO row
-                    && failedSku.equals(row.getSkuCode())) return 0;
-            return invoke.call();
+            if (method.getName().equals("update") && args[0] instanceof PlatformSkuDO row
+                    && failedSku.equals(row.getSkuCode())) {
+                assertThat(firstWritten).isTrue();
+                return 0;
+            }
+            Object result = invoke.call();
+            if (method.getName().equals("update") && args[0] instanceof PlatformSkuDO row
+                    && firstWrittenSku.equals(row.getSkuCode())) {
+                assertThat(result).isEqualTo(1);
+                firstWritten.set(true);
+            }
+            return result;
         });
         BatchStatusResult result = wrapped.batchChangeStatus(sync(first, failed));
         assertThat(result.succeeded()).containsExactly(first);
@@ -327,25 +447,27 @@ class ProductBatchShelfSyncIntegrationTest {
             assertThat(item.failedEntityCode()).isEqualTo(failedSku);
             assertThat(item.errorCode()).isEqualTo(PRODUCT_CONCURRENT_UPDATE.getCode());
         });
-        assertDraftGroup(failed);
-        assertThat(spuMapper.selectByCode(first).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        assertInactiveGroup(failed);
+        assertUnchangedDraftParent(first);
         assertThat(members(first).getFirst().getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
     }
 
     @Test
-    void supplierSelectionFiltersBothLevelsBeforePagingAndRejectsConflictingStatus() {
+    void supplierSelectionIncludesThreeSkuStatesAndIgnoresLegacyParentStatusBeforePaging() {
         String keyword = "准入" + SPU_SEQUENCE.incrementAndGet();
         String draftParent = createDraftSpu(1);
         String inactiveParent = createDraftSpu(1);
         String draftSku = createDraftSpu(1);
         String ready = createDraftSpu(2);
-        commandService.changeSkuStatus(members(draftParent).getFirst().getSkuCode(), CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSpuStatus(inactiveParent, CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSpuStatus(inactiveParent, CatalogEntityStatus.INACTIVE, 1L);
-        commandService.changeSkuStatus(members(inactiveParent).getFirst().getSkuCode(), CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSpuStatus(draftSku, CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSpuStatus(ready, CatalogEntityStatus.ACTIVE, 1L);
-        commandService.changeSkuStatus(members(ready).getFirst().getSkuCode(), CatalogEntityStatus.ACTIVE, 1L);
+        setStoredSkuStatus(members(draftParent).getFirst(), CatalogEntityStatus.ACTIVE);
+        setStoredSkuStatus(members(inactiveParent).getFirst(), CatalogEntityStatus.INACTIVE);
+        setStoredSkuStatus(members(ready).getFirst(), CatalogEntityStatus.ACTIVE);
+        commandService.changeSkuStatus(members(ready).get(1).getSkuCode(), CatalogEntityStatus.ARCHIVED, 1L);
+        // SQL只准备迁移后的历史父级值；选品资格不再依赖这些旧销售开关。
+        jdbc().update("UPDATE sc_platform_spu SET status = ? WHERE spu_code = ?",
+                CatalogEntityStatus.INACTIVE.getCode(), inactiveParent);
+        jdbc().update("UPDATE sc_platform_spu SET status = ? WHERE spu_code = ?",
+                CatalogEntityStatus.ACTIVE.getCode(), draftSku);
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         tx.executeWithoutResult(status -> {
             for (String code : List.of(draftParent, inactiveParent, draftSku, ready)) {
@@ -359,28 +481,49 @@ class ProductBatchShelfSyncIntegrationTest {
                     .status(SupplierStatus.ACTIVE.getCode())
                     .version(0L).createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build();
             context.getBean(SupplierMapper.class).insert(supplier);
+            // 新增合作选品仍须命中真实供货范围；仅放开SKU三态，不绕过范围过滤。
+            context.getBean(SupplierSupplyScopeMapper.class).insert(SupplierSupplyScopeDO.builder()
+                    .supplierId(supplier.getId()).sellableCategory("EQUITY").productType("EQUITY_PRODUCT")
+                    .productClassification("VIRTUAL_CARD").minQuantity(1L).maxQuantity(100L)
+                    .version(0L).createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build());
         });
         var queries = context.getBean(ProductCatalogQueryService.class);
         var eligible = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
                 null, keyword, null, null, null, null, null, null, null, null, null, null,
                 keyword, null, null, 1, 1, null, true));
-        assertThat(eligible.getTotal()).isEqualTo(1L);
-        assertThat(eligible.getList()).singleElement().satisfies(parent -> {
-            assertThat(parent.spuCode()).isEqualTo(ready);
-            assertThat(parent.skus()).hasSize(1);
-            assertThat(parent.skus().getFirst().status()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
-        });
-        var conflicting = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+        assertThat(eligible.getTotal()).isEqualTo(4L);
+        assertThat(eligible.getList()).hasSize(1);
+        var allStates = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                null, keyword, null, null, null, null, null, null, null, null, null, null,
+                keyword, null, null, 1, 20, null, true));
+        assertThat(allStates.getTotal()).isEqualTo(4L);
+        assertThat(allStates.getList()).extracting(ProductCatalogQueryService.ProductManagementSpuItem::spuCode)
+                .containsExactlyInAnyOrder(draftParent, inactiveParent, draftSku, ready);
+        assertThat(allStates.getList()).allSatisfy(parent -> assertThat(parent.skus()).hasSize(1));
+        assertThat(allStates.getList().stream().flatMap(parent -> parent.skus().stream()).toList())
+                .extracting(ProductCatalogQueryService.ProductManagementSkuItem::status)
+                .containsExactlyInAnyOrder(CatalogEntityStatus.ACTIVE.getCode(), CatalogEntityStatus.INACTIVE.getCode(),
+                        CatalogEntityStatus.DRAFT.getCode(), CatalogEntityStatus.ACTIVE.getCode());
+        var drafts = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
                 null, keyword, null, null, null, CatalogEntityStatus.DRAFT.getCode(), null, null, null, null, null, null,
                 keyword, null, null, 1, 20, null, true));
-        assertThat(conflicting.getTotal()).isZero();
-        assertThat(conflicting.getList()).isEmpty();
+        assertThat(drafts.getTotal()).isEqualTo(1L);
+        assertThat(drafts.getList()).singleElement().satisfies(parent -> {
+            assertThat(parent.spuCode()).isEqualTo(draftSku);
+            assertThat(parent.skus()).singleElement().satisfies(sku ->
+                    assertThat(sku.status()).isEqualTo(CatalogEntityStatus.DRAFT.getCode()));
+        });
+        var inactive = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                null, keyword, null, null, null, CatalogEntityStatus.INACTIVE.getCode(), null, null, null, null, null, null,
+                keyword, null, null, 1, 20, null, true));
+        assertThat(inactive.getTotal()).isEqualTo(1L);
+        assertThat(inactive.getList()).singleElement().satisfies(parent -> assertThat(parent.spuCode()).isEqualTo(inactiveParent));
         var ordinary = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
                 null, keyword, null, null, null, CatalogEntityStatus.ACTIVE.getCode(), null, null, null, null, null, null,
                 null, null, null, 1, 20, null, false));
-        assertThat(ordinary.getTotal()).isEqualTo(3L);
+        assertThat(ordinary.getTotal()).isEqualTo(2L);
         assertThat(ordinary.getList()).extracting(ProductCatalogQueryService.ProductManagementSpuItem::spuCode)
-                .containsExactlyInAnyOrder(draftParent, inactiveParent, ready);
+                .containsExactlyInAnyOrder(draftParent, ready);
     }
 
     @Test
@@ -395,19 +538,19 @@ class ProductBatchShelfSyncIntegrationTest {
 
     @Test
     void synchronizedGroupCommitSurvivesOuterRollback() {
-        String code = createDraftSpu(2);
+        String code = createRecoverableSpu(2);
         TransactionTemplate outer = new TransactionTemplate(transactionManager);
         assertThatThrownBy(() -> outer.executeWithoutResult(status -> {
             assertThat(commandService.batchChangeStatus(sync(code)).succeeded()).containsExactly(code);
             throw new IllegalStateException("外层回滚");
         })).hasMessage("外层回滚");
-        assertThat(spuMapper.selectByCode(code).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        assertUnchangedDraftParent(code);
         assertThat(members(code)).allSatisfy(row -> assertThat(row.getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode()));
     }
 
     @Test
     void memberAddedAfterPlanningRejectsGroupInsteadOfOmittingNewSku() throws Exception {
-        String code = createDraftSpu(1);
+        String code = createRecoverableSpu(1);
         AtomicBoolean injected = new AtomicBoolean();
         ProductCatalogCommandService wrapped = withSkuInterceptor((method, args, invoke) -> {
             Object result = invoke.call();
@@ -422,7 +565,9 @@ class ProductBatchShelfSyncIntegrationTest {
                 .isEqualTo(PRODUCT_CONCURRENT_UPDATE.getCode()));
         assertThat(result.groups().getFirst().skuCodes()).hasSize(1);
         assertThat(members(code)).hasSize(2);
-        assertDraftGroup(code);
+        assertThat(members(code)).extracting(PlatformSkuDO::getStatus)
+                .containsExactly(CatalogEntityStatus.INACTIVE.getCode(), CatalogEntityStatus.DRAFT.getCode());
+        assertUnchangedDraftParent(code);
     }
 
     @Test
@@ -445,31 +590,37 @@ class ProductBatchShelfSyncIntegrationTest {
         assertThat(skuMapper().selectByCode(archived).getStatus()).isEqualTo(CatalogEntityStatus.ARCHIVED.getCode());
     }
 
-    /** 新增入口在同步已锁父行时等待；提交后新增草稿保持独立，下一次同步才处理它。 */
+    /** 新增入口在同步已锁父行时等待；提交后新规格仍为草稿，后续同步也不能绕过首次合作激活。 */
     @Test
     void concurrentSkuCreationWaitsForParentLockWithoutDeadlocking() throws Exception {
-        String code = createDraftSpu(1);
+        String code = createRecoverableSpu(1);
         assertWriterWaitsForGroupCommit(code, () -> commandService.createSku(
                 new ProductCatalogCommandService.CreateSkuCommand(null, code, "等待父锁规格", "DIRECT_RECHARGE", 100L, "CNY", 1L)));
         assertThat(members(code)).hasSize(2);
+        assertThat(members(code).getFirst().getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
+        assertThat(members(code).get(1).getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode());
+        assertThat(commandService.batchChangeStatus(sync(code)).failed()).singleElement().satisfies(item ->
+                assertThat(item.errorCode()).isEqualTo(PRODUCT_STATUS_TRANSITION_NOT_ALLOWED.getCode()));
         assertThat(members(code).get(1).getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode());
     }
 
     @Test
-    void concurrentSkuArchivalWaitsForParentLockWithoutDeadlocking() throws Exception {
-        String code = createDraftSpu(1);
+    void concurrentSkuArchivalWaitsForParentLockThenRejectsNonDraftWithoutDeadlocking() throws Exception {
+        String code = createRecoverableSpu(1);
         String skuCode = members(code).getFirst().getSkuCode();
         assertWriterWaitsForGroupCommit(code, () -> {
-            commandService.changeSkuStatus(skuCode, CatalogEntityStatus.ARCHIVED, 1L);
+            assertThatThrownBy(() -> commandService.changeSkuStatus(skuCode, CatalogEntityStatus.ARCHIVED, 1L))
+                    .isInstanceOf(ServiceException.class)
+                    .hasFieldOrPropertyWithValue("code", PRODUCT_STATUS_TRANSITION_NOT_ALLOWED.getCode());
             return skuCode;
         });
-        assertThat(spuMapper.selectByCode(code).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
-        assertThat(skuMapper().selectByCode(skuCode).getStatus()).isEqualTo(CatalogEntityStatus.ARCHIVED.getCode());
+        assertUnchangedDraftParent(code);
+        assertThat(skuMapper().selectByCode(skuCode).getStatus()).isEqualTo(CatalogEntityStatus.ACTIVE.getCode());
     }
 
     @Test
     void concurrentCompositeEditWaitsForParentLockAndPreservesExistingSkuStatus() throws Exception {
-        String code = createDraftSpu(1);
+        String code = createRecoverableSpu(1);
         String kept = members(code).getFirst().getSkuCode();
         SaveSpuCommand edit = new SaveSpuCommand(code, "并发编辑商品", null, brandId, categoryId, List.of(),
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", null, List.of(), null, null, "VIRTUAL", 1L, 100L, null,
@@ -511,8 +662,24 @@ class ProductBatchShelfSyncIntegrationTest {
     }
 
     private static void assertDraftGroup(String code) {
-        assertThat(spuMapper.selectByCode(code).getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode());
+        assertUnchangedDraftParent(code);
         assertThat(members(code)).allSatisfy(row -> assertThat(row.getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode()));
+    }
+
+    private static void assertInactiveGroup(String code) {
+        assertUnchangedDraftParent(code);
+        assertThat(members(code)).allSatisfy(row -> {
+            assertThat(row.getStatus()).isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
+            assertThat(row.getUnshelveMode()).isEqualTo(UnshelveMode.SYSTEM_UNSHELVE.getCode());
+            assertThat(row.getUnshelveReason()).isEqualTo(SkuUnshelveReason.NO_NORMAL_SUPPLIER.name());
+        });
+    }
+
+    private static void assertUnchangedDraftParent(String code) {
+        var parent = spuMapper.selectByCode(code);
+        assertThat(parent.getStatus()).isEqualTo(CatalogEntityStatus.DRAFT.getCode());
+        assertThat(parent.getVersion()).isZero();
+        assertThat(parent.getUnshelveMode()).isNull();
     }
 
     @FunctionalInterface
@@ -539,7 +706,10 @@ class ProductBatchShelfSyncIntegrationTest {
         var constructor = serviceType.getConstructors()[0];
         Object[] dependencies = Arrays.stream(constructor.getParameterTypes())
                 .map(type -> type == PlatformSkuMapper.class ? proxy : type.isInstance(context) ? context : context.getBean(type)).toArray();
-        return serviceType.cast(constructor.newInstance(dependencies));
+        T service = serviceType.cast(constructor.newInstance(dependencies));
+        // 手工构造只替换Mapper时序边界；@Resource字段仍须注入上下文中的真实供给资格与建议价服务。
+        context.getAutowireCapableBeanFactory().autowireBean(service);
+        return service;
     }
 
     private static ConfigurableApplicationContext applicationContext() {

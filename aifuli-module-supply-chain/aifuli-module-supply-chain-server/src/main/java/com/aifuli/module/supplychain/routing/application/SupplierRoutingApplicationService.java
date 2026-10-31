@@ -108,6 +108,10 @@ public class SupplierRoutingApplicationService {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     /** 候选淘汰原因：供货价高于规则配置的最高可接受供货价。 */
     public static final String REJECT_PRICE_OVER_THRESHOLD = "PRICE_OVER_THRESHOLD";
+    /** 候选淘汰原因：当前执行成本高于本次可信分销结算单价；零利润不在此列。 */
+    public static final String REJECT_NEGATIVE_MARGIN = "NEGATIVE_MARGIN";
+    /** 候选淘汰原因：没有可信结算价；不得把缺价解释成关闭防亏损。 */
+    public static final String REJECT_DISTRIBUTION_PRICE_NOT_READY = "DISTRIBUTION_PRICE_NOT_READY";
     /** 候选淘汰原因：供应商与平台 SKU 的自然日累计供货配额已耗尽。 */
     public static final String REJECT_DAILY_QUOTA_EXCEEDED = "DAILY_QUOTA_EXCEEDED";
     /** 候选淘汰原因：供应商不覆盖订单收货行政区划。 */
@@ -390,6 +394,9 @@ public class SupplierRoutingApplicationService {
                         .stream().map(SupplierDeliveryRegionDO::getAdcode).toList(), input.deliveryAdcode())) {
             structuralReasons.add(REJECT_DELIVERY_REGION_UNCOVERED);
         }
+        // resolveOffer 先经共享执行资格守卫核对当前商业修订与冻结字段；只使用守卫通过的执行成本。
+        // 不在守卫前缓存身份价格，也不回退旧版本建单。见
+        // docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
         Eligibility eligibility = evaluateEligibility(configured, input, supplier.getSupplierCode(),
                 resolved == null ? null : resolved.version().getSupplierSettlementUnitPrice(),
                 maxSupplyPriceCents, structuralReasons);
@@ -446,8 +453,7 @@ public class SupplierRoutingApplicationService {
             return null;
         }
         if (!Objects.equals(offer.getSupplierId(), supplier.getId())
-                || !Objects.equals(offer.getPlatformSkuId(), input.platformSkuId())
-) {
+                || !Objects.equals(offer.getPlatformSkuId(), input.platformSkuId())) {
             throw new IllegalStateException("Published offer has broken ownership or version pointer");
         }
         if (offer.getCurrentVersionId() == null) {
@@ -505,6 +511,13 @@ public class SupplierRoutingApplicationService {
                                                    Long unitPrice, Long maxSupplyPriceCents,
                                                    List<String> structuralReasons) {
         List<String> reasons = new ArrayList<>(structuralReasons);
+        // 逐候选、排序前过滤，FIXED／指定／动态及备选共享同一硬底线；规则价格上限是独立条件。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#64-每个候选防亏损而非仅看最低价。
+        if (input.distributionUnitPriceCents() == null) {
+            reasons.add(REJECT_DISTRIBUTION_PRICE_NOT_READY);
+        } else if (unitPrice != null && unitPrice > input.distributionUnitPriceCents()) {
+            reasons.add(REJECT_NEGATIVE_MARGIN);
+        }
         if (maxSupplyPriceCents != null && unitPrice != null && unitPrice > maxSupplyPriceCents) {
             reasons.add(REJECT_PRICE_OVER_THRESHOLD);
         }

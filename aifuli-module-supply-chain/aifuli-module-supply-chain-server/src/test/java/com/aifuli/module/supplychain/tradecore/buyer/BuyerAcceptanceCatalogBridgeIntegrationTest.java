@@ -69,10 +69,11 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
         context.getBean("supplyChainSqlSessionFactory", org.apache.ibatis.session.SqlSessionFactory.class)
                 .getConfiguration().addInterceptor(sqlBarrier);
-        seedCatalog(catalog);
+        seedCatalog(catalog, context.getBean(CategoryCommandService.class));
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand("SKU_001_101", "SPU_001", "第二SKU",
                 FulfillmentType.DIRECT_RECHARGE.name(), 10000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_101", CatalogEntityStatus.ACTIVE, 1L);
+        // 桥接回归以存量已上架SKU为前提；DRAFT受理目录仍由真实选品入口生成，不伪造目录状态。
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code IN ('SKU_001_100','SKU_001_101')");
         context.getBean(GenericBatchPricingService.class).initializePlatformDefaults(
                 new PlatformSkuPricingInitializationEvent(List.of("SKU_001_100", "SKU_001_101"), 1L));
     }
@@ -623,12 +624,13 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshTransactionalWorker.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogAdminCoordinator.class})
     static class Config { }
-    private static void seedCatalog(ProductCatalogCommandService catalog) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
-        catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
-                "CAT_001", "权益商品", null, 0, 1L));
+        categories.create(new CategoryCommandService.CreateCommand(
+                "CAT_001", "权益商品", "MOVIE", null, null, 0, (short) 1,
+                CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
                 "CAT_001_001", "卡券", "CAT_001", 0, 1L));
@@ -640,11 +642,9 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static CreateBuyerCommand createCommand(String name, String legalEntity, String creditCode,

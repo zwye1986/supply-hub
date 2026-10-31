@@ -125,7 +125,7 @@ public class BuyerSelectionCatalogRefreshTransactionalWorker {
         boolean sellable = sku != null && sku.getStatus() != null
                 && sku.getStatus() == CatalogEntityStatus.ACTIVE.getCode()
                 && spu != null && spu.getStatus() != null
-                && spu.getStatus() == CatalogEntityStatus.ACTIVE.getCode();
+                && spu.getStatus() != CatalogEntityStatus.ARCHIVED.getCode();
         CurrentSupplyEligibilityReader.BuyerEligibility eligibility = productActive
                 ? eligibilityReader.readBuyer(listing.getBuyerProductId()) : null;
 

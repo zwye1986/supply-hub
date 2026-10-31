@@ -28,6 +28,20 @@ bash script/deploy/supplyhub-test/deploy-pro143.sh system
 bash script/deploy/supplyhub-test/install-nginx-pro197.sh
 ```
 
+## 阿里云原生 OSS 与内网上传
+
+设计与兼容范围见 `docs/superpowers/specs/2026-10-26-aliyun-oss-native-upload-design.md`。阿里云标准OSS endpoint自动采用原生SDK，其它S3存储不变，前端上传接口无需调整。
+
+测试环境切换顺序：
+
+1. 先发布包含原生OSS SDK的infra制品；聚合aifuli-server若独立使用，也需相应发布。
+2. 确认pro143到上海OSS内网可达。通过管理端“基础设施→文件配置”更新当前36号主配置：endpoint=`oss-cn-shanghai-internal.aliyuncs.com`、region=`cn-shanghai`，保留原bucket、凭证和公网domain。配置接口会清缓存。
+3. 若通过数据库维护，使用 `2026-10-26-oss-internal-endpoint.sql`；须在infra所属数据库执行，核对受影响行数为1，并重启infra确保缓存及客户端生效。完整配置备份含凭证，不得进入Git或日志。
+4. 上传专用PNG，核对响应业务码、返回公网地址、对象大小与摘要、历史图片读取和专用文件删除，并记录前后耗时；HEAD可达不代替PUT性能验收。
+5. 回退配置用 `2026-10-26-oss-internal-endpoint-rollback.sql` 并重启infra；如需回退制品，应先恢复公网配置。原生适配器每次操作只有一次网络尝试，失败会上抛，不启用SDK透明重试。
+
+上述脚本不会因代码合入而自动执行。此次本地修改未部署或改变共享数据库配置，实际切换与验收结果写入 `docs/集成测试.md`。
+
 
 ## 仁跃回调本机验收
 

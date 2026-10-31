@@ -71,6 +71,12 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode SUPPLIER_REGION_INVALID = error(1_050_001_055, "配送区域与行政区划码不一致");
     ErrorCode SUPPLIER_OFFER_OUT_OF_SCOPE = error(1_050_001_056, "SKU 不在该供应商供货配置范围内");
     /**
+     * 编码占用提示直达现有管理端。
+     * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#35-外部商品编码占用预检与管理端错误契约2026-10-22。
+     */
+    ErrorCode SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT = error(1_050_001_183,
+            "供应商商品编码「{}」已被{}占用，下架商品仍占用编码，请核对后修改。");
+    /**
      * 折扣报价须使用SKU权威销售建议价。
      * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md#4-服务端折扣准入。
      */
@@ -106,21 +112,31 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode PRODUCT_TYPE_INACTIVE = error(1_050_001_082, "商品类型未启用");
     ErrorCode PRODUCT_TYPE_DUPLICATE = error(1_050_001_083, "商品类型编码或名称已存在");
     ErrorCode PRODUCT_TYPE_HAS_PRODUCTS = error(1_050_001_084, "商品类型仍有关联商品，禁止删除");
+    /**
+     * 商品类型禁用准入及前端提示。
+     * 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#441-已关联平台商品的类型禁止禁用2026-10-23。
+     */
+    ErrorCode PRODUCT_TYPE_DISABLE_FORBIDDEN_HAS_PRODUCTS = error(1_050_001_186,
+            "该商品类型下已存在平台商品，无法禁用。");
     ErrorCode BRAND_NAME_DUPLICATE = error(1_050_001_085, "品牌名称已存在");
     ErrorCode BRAND_HAS_PRODUCTS = error(1_050_001_086, "品牌仍有关联商品，禁止删除");
     ErrorCode CATEGORY_NAME_DUPLICATE_UNDER_SAME_PARENT =
             error(1_050_001_087, "分类名称在同一父级下已存在");
     ErrorCode CATEGORY_HAS_CHILDREN = error(1_050_001_088, "分类仍有有效子分类，禁止删除");
-    ErrorCode CATEGORY_HAS_PRODUCTS = error(1_050_001_089, "分类仍有关联商品，禁止删除");
+    ErrorCode CATEGORY_DISABLE_HAS_PRODUCTS = error(1_050_001_184,
+            "无法禁用分类「{}」（{}）：自身或后代分类「{}」（{}）仍关联平台商品，请先调整商品分类或归档相关商品");
+    ErrorCode CATEGORY_ANCESTOR_UNAVAILABLE = error(1_050_001_185,
+            "分类或其祖先「{}」（{}）未启用或已归档，不能关联平台商品，请选择可用分类");
+    ErrorCode CATEGORY_HAS_PRODUCTS = error(1_050_001_089, "无法删除分类「{}」（{}）：自身或后代分类「{}」（{}）仍关联平台商品，请先调整商品分类或归档相关商品");
     ErrorCode CATEGORY_PARENT_INVALID = error(1_050_001_090, "分类父级无效或形成循环");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER =
-            error(1_050_001_091, "商品仍有关联供应商报价，禁止删除");
+            error(1_050_001_091, "SKU{}仍被供应商「{}」（{}）的未退役报价「{}」引用，禁止删除；请先退役关联供应商品");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_BUYER_LISTING =
-            error(1_050_001_092, "商品仍有关联采购商上架单，禁止删除");
+            error(1_050_001_092, "SKU{}仍被分销商「{}」（{}）的未退役上架单「{}」引用，禁止删除；请先退役关联上架单");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_BUYER_PRODUCT =
-            error(1_050_001_093, "商品仍有关联分销商品，禁止删除");
+            error(1_050_001_093, "SKU{}仍被分销商「{}」（{}）的有效分销商品「{}」引用，禁止删除；请先移除关联分销商品");
     ErrorCode PRODUCT_CANNOT_DELETE_HAS_PROJECT_LISTING =
-            error(1_050_001_094, "商品仍有关联项目商品，禁止删除");
+            error(1_050_001_094, "SKU{}仍被项目「{}」（{}）的有效项目商品「{}」引用，禁止删除；请先移除关联项目商品");
     ErrorCode PRODUCT_SCHEMA_INVALID = error(1_050_001_095, "商品履约 Schema 配置不合法");
     ErrorCode PRODUCT_STATUS_INVALID = error(1_050_001_096, "商品状态不合法或不支持当前流转");
     ErrorCode PRODUCT_CONCURRENT_UPDATE = error(1_050_001_097, "商品中心实体已被并发修改");
@@ -255,12 +271,12 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode BUYER_CATALOG_REFRESH_FAILED = error(1_050_001_176, "受理目录刷新失败，将由后台扫描自动重试");
 
     /**
-     * 商品默认人工定价只接受 SPU、SKU 同时启用；状态拒绝返回业务错误，由用户核对后重新操作。
+     * 商品默认人工定价只接受已上架 SKU 且所属 SPU 未归档；状态拒绝返回业务错误。
      * 不用于草稿首版自动初始化或交易可售判定，不复用状态流转错误。
-     * 设计见 docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#6-管理端接口。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#31-sku-是唯一平台上下架状态。
      */
     ErrorCode PLATFORM_SKU_PRICING_NOT_ALLOWED =
-            error(1_050_001_177, "商品 SKU【{}】或所属 SPU 未启用，请先上架后再定价");
+            error(1_050_001_177, "商品 SKU【{}】未上架或所属 SPU 已归档，请先上架有效商品后再定价");
 
     // 项目接入能力独立管理，见 docs/superpowers/specs/2026-10-12-project-standard-product-capability-design.md#3-http-合同。
     ErrorCode PROJECT_CAPABILITY_VERSION_CONFLICT = error(1_050_001_179, "项目接入能力已变化，请刷新后重新确认");
@@ -294,9 +310,9 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode ORDER_NO_CAPACITY_EXHAUSTED = error(1_050_001_181, "当日订单编号可预留容量不足");
 
     /** 商户额度管理拒绝；不将审计数据库故障误报为版本冲突。 */
-    ErrorCode MERCHANT_QUOTA_NOT_FOUND = error(1_050_001_185, "商户额度不存在");
-    ErrorCode MERCHANT_QUOTA_VERSION_CONFLICT = error(1_050_001_183, "商户额度已存在或版本已变化，请刷新后重新确认");
-    ErrorCode MERCHANT_QUOTA_PARAMETER_INVALID = error(1_050_001_184, "商户额度管理参数不正确");
+    ErrorCode MERCHANT_QUOTA_NOT_FOUND = error(1_050_001_187, "商户额度不存在");
+    ErrorCode MERCHANT_QUOTA_VERSION_CONFLICT = error(1_050_001_188, "商户额度已存在或版本已变化，请刷新后重新确认");
+    ErrorCode MERCHANT_QUOTA_PARAMETER_INVALID = error(1_050_001_189, "商户额度管理参数不正确");
 
     Map<Integer, RetryDirective> RETRY_DIRECTIVES = Map.ofEntries(
             entry(MERCHANT_QUOTA_NOT_FOUND, RetryDirective.DO_NOT_RETRY),
@@ -375,6 +391,7 @@ public interface SupplyChainErrorCodeConstants {
             entry(SUPPLIER_ENUM_NOT_OPEN, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_CONTACT_REQUIRED, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_SCOPE_CONFLICT, RetryDirective.DO_NOT_RETRY),
+            entry(SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_REGION_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_OFFER_OUT_OF_SCOPE, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_OFFER_SUGGESTED_SALE_PRICE_INVALID, RetryDirective.DO_NOT_RETRY),
@@ -406,10 +423,13 @@ public interface SupplyChainErrorCodeConstants {
             entry(PRODUCT_TYPE_INACTIVE, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
             entry(PRODUCT_TYPE_DUPLICATE, RetryDirective.DO_NOT_RETRY),
             entry(PRODUCT_TYPE_HAS_PRODUCTS, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
+            entry(PRODUCT_TYPE_DISABLE_FORBIDDEN_HAS_PRODUCTS, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
             entry(BRAND_NAME_DUPLICATE, RetryDirective.DO_NOT_RETRY),
             entry(BRAND_HAS_PRODUCTS, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
             entry(CATEGORY_NAME_DUPLICATE_UNDER_SAME_PARENT, RetryDirective.DO_NOT_RETRY),
             entry(CATEGORY_HAS_CHILDREN, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
+            entry(CATEGORY_DISABLE_HAS_PRODUCTS, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
+            entry(CATEGORY_ANCESTOR_UNAVAILABLE, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
             entry(CATEGORY_HAS_PRODUCTS, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
             entry(CATEGORY_PARENT_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),

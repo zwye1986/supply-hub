@@ -63,6 +63,102 @@ import static org.mockito.Mockito.when;
  */
 class ProductCatalogCommandServiceTest {
 
+    @Test
+    void newProductCannotBypassDraftThroughActiveCreationStatus() {
+        stubCreateProductLookups("BRD_INV");
+        var command = createCommand("SKU_NEW", null);
+        var active = skuLine("SKU_NEW", null);
+        assertThatThrownBy(() -> service.createProduct(new ProductCatalogCommandService.SaveSpuCommand(
+                command.spuCode(), command.spuName(), command.subtitle(), command.brandId(), command.brandCode(),
+                command.primaryCategoryId(), command.secondaryCategoryIds(), command.sellableCategory(), command.productType(),
+                command.productClassification(), command.coverUrl(), command.sliderImageUrls(), command.useInstruction(),
+                command.description(), command.deliveryType(), command.fulfillmentType(), command.minQuantity(), command.maxQuantity(),
+                command.status(), List.of(active), command.operatorId())))
+                .isInstanceOf(ServiceException.class)
+                .extracting(error -> ((ServiceException) error).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_STATUS_INVALID.getCode());
+    }
+
+    @Test
+    void editingProductCannotUnshelveOrRestoreAnExistingSku() {
+        givenUpdateWithOneOmittedSku();
+        var line = new ProductCatalogCommandService.SaveSkuLine("SKU_KEEP", "保留SKU",
+                FulfillmentType.CARD_CODE_SECRET.code(), 100L, 100L, 100L,
+                1L, 10L, CatalogEntityStatus.INACTIVE.getCode());
+        assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(line)))
+                .isInstanceOf(ServiceException.class)
+                .extracting(error -> ((ServiceException) error).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_STATUS_INVALID.getCode());
+    }
+
+    @Test
+    void draftSkuCannotBeManuallyShelvedBeforeCooperationSave() {
+        var sku = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_DRAFT")
+                .skuName("草稿月卡").status(CatalogEntityStatus.DRAFT.getCode()).build();
+        when(skuMapper.selectByCodeForUpdate("SKU_DRAFT")).thenReturn(sku);
+        when(skuMapper.updateById(sku)).thenReturn(1);
+        assertThatThrownBy(() -> service.changeSkuStatus("SKU_DRAFT", CatalogEntityStatus.ACTIVE, 1L))
+                .isInstanceOf(ServiceException.class)
+                .extracting(error -> ((ServiceException) error).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_STATUS_TRANSITION_NOT_ALLOWED.getCode());
+    }
+
+    @Test
+    void supplyBasedRuleCanSaveWithoutSupplyAndDoesNotNullCompatibilityColumn() {
+        givenUpdateWithOneOmittedSku();
+        SuggestedSalePriceRule rule = new SuggestedSalePriceRule(SuggestedSalePriceRule.Mode.CUSTOM,
+                SuggestedSalePriceRule.Base.SUPPLY_PRICE, new BigDecimal("110"),
+                SuggestedSalePriceRule.Operator.ADD, BigDecimal.ONE, null, 99999L);
+        var line = new ProductCatalogCommandService.SaveSkuLine("SKU_KEEP", "保留SKU",
+                FulfillmentType.CARD_CODE_SECRET.code(), 100L, 10000L, null, rule,
+                1L, 10L, CatalogEntityStatus.ACTIVE.getCode());
+        service.updateProduct(SPU_CODE, saveCommand(line));
+        var captor = ArgumentCaptor.forClass(PlatformSkuDO.class);
+        verify(skuMapper, atLeastOnce()).updateById(captor.capture());
+        assertThat(captor.getAllValues()).filteredOn(row -> row.getSkuCode().equals("SKU_KEEP"))
+                .allSatisfy(row -> {
+                    assertThat(row.getSuggestedSalePrice()).as("兼容非空列不能写成NULL").isNotNull();
+                    assertThat(row.getSuggestedSalePriceRuleJson().basePriceSnapshotCents()).isNull();
+                });
+        verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(10L));
+    }
+
+    @Test
+    void platformSpuStatusChangeRefreshesAllChildPriceDependenciesInOrder() {
+        var parent = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE).spuName("商品")
+                .status(CatalogEntityStatus.ACTIVE.getCode()).build();
+        when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(parent);
+        when(spuMapper.updateById(parent)).thenReturn(1);
+        when(skuMapper.selectList(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class))).thenReturn(List.of(
+                PlatformSkuDO.builder().id(9L).skuCode("SKU_9").status(CatalogEntityStatus.ACTIVE.getCode()).build(),
+                PlatformSkuDO.builder().id(4L).skuCode("SKU_4").status(CatalogEntityStatus.ACTIVE.getCode()).build()));
+        service.changeSpuStatus(SPU_CODE, CatalogEntityStatus.INACTIVE, 1L);
+        var order = org.mockito.Mockito.inOrder(platformSkuPricingMapper, eventPublisher);
+        order.verify(platformSkuPricingMapper).selectBySkuIdForUpdate(4L);
+        order.verify(platformSkuPricingMapper).selectBySkuIdForUpdate(9L);
+        order.verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(4L));
+        order.verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(9L));
+    }
+
+    @Test
+    void amountOnlyOldClientCannotReplaceExistingSupplyFormula() {
+        givenUpdateWithOneOmittedSku();
+        var rule = new SuggestedSalePriceRule(SuggestedSalePriceRule.Mode.CUSTOM,
+                SuggestedSalePriceRule.Base.SUPPLY_PRICE, new BigDecimal("110"),
+                SuggestedSalePriceRule.Operator.ADD, BigDecimal.ONE, null, null);
+        var sku = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
+                .fulfillmentType(FulfillmentType.CARD_CODE_SECRET.code()).marketPrice(10000L)
+                .suggestedSalePrice(0L).suggestedSalePriceRuleJson(rule).status(CatalogEntityStatus.ACTIVE.getCode()).build();
+        when(skuMapper.selectList(any())).thenReturn(List.of(sku));
+        var oldLine = new ProductCatalogCommandService.SaveSkuLine("SKU_KEEP", "改名称",
+                FulfillmentType.CARD_CODE_SECRET.code(),100L,10000L,8900L,1L,10L,CatalogEntityStatus.ACTIVE.getCode());
+        assertThatThrownBy(() -> service.updateProduct(SPU_CODE,saveCommand(oldLine)))
+                .isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class)
+                .extracting(error -> ((com.aifuli.framework.common.exception.ServiceException)error).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_SUGGESTED_PRICE_RULE_INVALID.getCode());
+        verify(skuMapper,never()).updateById(sku);
+    }
+
     private static final String SPU_CODE = "SPU_1";
 
     private final SupplyChainDatabaseClock clock = mock(SupplyChainDatabaseClock.class);
@@ -102,6 +198,9 @@ class ProductCatalogCommandServiceTest {
 
     @BeforeEach
     void setUpCodes() {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(
+                new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""), PlatformSkuDO.class);
+        when(skuMapper.update(any(PlatformSkuDO.class), any())).thenReturn(1);
         when(scopedBusinessCodeService.allocateRoot(any(),
                 org.mockito.ArgumentMatchers.nullable(String.class),
                 org.mockito.ArgumentMatchers.nullable(Long.class))).thenAnswer(inv -> {
@@ -132,7 +231,7 @@ class ProductCatalogCommandServiceTest {
     @Test
     void omittedSkuStillReferencedIsKeptActive() {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
-        doThrow(exception(PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER))
+        doThrow(exception(PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER, "SKU_OMITTED", "供应商", "SUP_1", "OFR_1"))
                 .when(deletionValidator).validateSku(omitted.getId());
 
         service.updateProduct(SPU_CODE, saveCommand());
@@ -160,7 +259,7 @@ class ProductCatalogCommandServiceTest {
         givenUpdateWithOneOmittedSku();
         ProductCatalogCommandService.SaveSkuLine line = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(),
-                100L, 10_000L, 7_777L, 1L, 10L, CatalogEntityStatus.DRAFT.getCode());
+                100L, 10_000L, 7_777L, 1L, 10L, null);
 
         service.updateProduct(SPU_CODE, saveCommand(line));
 
@@ -191,7 +290,7 @@ class ProductCatalogCommandServiceTest {
         when(skuMapper.selectList(any())).thenReturn(List.of(keep));
         ProductCatalogCommandService.SaveSkuLine unchanged = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(),
-                100L, 10_000L, 5_100L, 1L, 10L, CatalogEntityStatus.DRAFT.getCode());
+                100L, 10_000L, 5_100L, 1L, 10L, null);
 
         service.updateProduct(SPU_CODE, saveCommand(unchanged));
 
@@ -202,6 +301,7 @@ class ProductCatalogCommandServiceTest {
                     assertThat(sku.getSuggestedSalePrice()).isEqualTo(5_100L);
                     assertThat(sku.getSuggestedSalePriceRuleJson()).isEqualTo(customRule);
                 });
+        // 纯资料保存不改变独立销售状态，金额与规则也不变时不重算。
         verify(eventPublisher, never()).publishEvent(new PricingDependencyChangedEvent(10L));
     }
 
@@ -213,7 +313,7 @@ class ProductCatalogCommandServiceTest {
                 .platformSkuId(10L).pricingStatus("UNPRICED").build());
         ProductCatalogCommandService.SaveSkuLine changed = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(),
-                100L, 10_000L, 7_777L, 1L, 10L, CatalogEntityStatus.DRAFT.getCode());
+                100L, 10_000L, 7_777L, 1L, 10L, null);
 
         service.updateProduct(SPU_CODE, saveCommand(changed));
 
@@ -231,7 +331,7 @@ class ProductCatalogCommandServiceTest {
                 new BigDecimal("1.00"), null, null);
         ProductCatalogCommandService.SaveSkuLine valid = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(),
-                100L, 10_000L, null, rule, 1L, 10L, CatalogEntityStatus.DRAFT.getCode());
+                100L, 10_000L, null, rule, 1L, 10L, null);
 
         service.updateProduct(SPU_CODE, saveCommand(valid));
 
@@ -245,7 +345,7 @@ class ProductCatalogCommandServiceTest {
 
         ProductCatalogCommandService.SaveSkuLine mismatch = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(),
-                100L, 10_000L, 5_099L, rule, 1L, 10L, CatalogEntityStatus.DRAFT.getCode());
+                100L, 10_000L, 5_099L, rule, 1L, 10L, null);
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(mismatch)))
                 .isInstanceOf(ServiceException.class)
                 .extracting(ex -> ((ServiceException) ex).getCode())
@@ -312,7 +412,7 @@ class ProductCatalogCommandServiceTest {
                 List.of(" https://example.com/detail-1.png ", "https://example.com/detail-2.png"),
                 " 商品描述 ", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false,
-                false, null, null, CatalogEntityStatus.DRAFT.getCode());
+                false, null, null, null);
 
         service.updateProduct(SPU_CODE, saveCommand(line));
 
@@ -335,7 +435,7 @@ class ProductCatalogCommandServiceTest {
                 "SKU_KEEP", "保留SKU", "x".repeat(513), null, null,
                 FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false,
-                false, null, null, CatalogEntityStatus.DRAFT.getCode());
+                false, null, null, null);
 
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(line)))
                 .isInstanceOf(ServiceException.class)
@@ -368,7 +468,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine invalid = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, true, null, 2L, true,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(invalid)))
                 .isInstanceOf(ServiceException.class)
@@ -383,7 +483,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine invalid = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, true, "QUARTER", 2L, true,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(invalid)))
                 .isInstanceOf(ServiceException.class)
@@ -398,7 +498,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine disabled = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, "DAY", 1L, false,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(disabled));
 
@@ -437,7 +537,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine disabled = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(disabled));
 
@@ -459,7 +559,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine invalid = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false, true, "DAY", 2L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(invalid)))
                 .isInstanceOf(ServiceException.class)
@@ -479,7 +579,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine recharge = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.DIRECT_RECHARGE.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false, true, "DAY", 2L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(recharge));
 
@@ -506,7 +606,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine bound = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.ACCOUNT_BOUND_BENEFIT.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false, true, "MONTH", 1L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(bound));
 
@@ -535,7 +635,7 @@ class ProductCatalogCommandServiceTest {
         when(skuMapper.selectList(any())).thenReturn(List.of(keep, omitted));
         ProductCatalogCommandService.SaveSkuLine keepLine = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.DIRECT_RECHARGE.code(), 100L, 0L, 0L, 1L, 10L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(keepLine));
 
@@ -565,7 +665,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine disabled = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.DIRECT_RECHARGE.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false, false, null, null,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(disabled));
 
@@ -595,7 +695,7 @@ class ProductCatalogCommandServiceTest {
         ProductCatalogCommandService.SaveSkuLine disabled = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.DIRECT_RECHARGE.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false, false, "DAY", 1L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
 
         service.updateProduct(SPU_CODE, saveCommand(disabled));
 
@@ -613,6 +713,7 @@ class ProductCatalogCommandServiceTest {
     @Test
     void changingToCardSecretWhilePreservingPhoneBindLimitIsRejected() {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
+        omitted.setStatus(CatalogEntityStatus.DRAFT.getCode());
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
                 .status(CatalogEntityStatus.DRAFT.getCode()).build();
@@ -663,7 +764,7 @@ class ProductCatalogCommandServiceTest {
         givenUpdateWithOneOmittedSku();
         ProductCatalogCommandService.SaveSkuLine keepLine = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.DIRECT_RECHARGE.code(), 100L, 0L, 0L, 1L, 10L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
         ProductCatalogCommandService.SaveSpuCommand command = new ProductCatalogCommandService.SaveSpuCommand(
                 SPU_CODE, "商品", null, 2L, 3L, null,
                 SellableCategory.EQUITY.name(), "EQUITY_PRODUCT", ProductClassification.VIRTUAL_CARD.name(),
@@ -688,7 +789,7 @@ class ProductCatalogCommandServiceTest {
 
         ProductCatalogCommandService.SaveSkuLine line = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_1", "SKU名称", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 100L, 100L, 1L, 10L,
-                CatalogEntityStatus.ACTIVE.getCode());
+                CatalogEntityStatus.DRAFT.getCode());
         ProductCatalogCommandService.SaveSpuCommand command = new ProductCatalogCommandService.SaveSpuCommand(
                 null, "测试SPU", null, null, "BRD_TEST", 3L, null,
                 SellableCategory.EQUITY.name(), "EQUITY_PRODUCT", ProductClassification.VIRTUAL_CARD.name(),
@@ -781,7 +882,7 @@ class ProductCatalogCommandServiceTest {
 
         ProductCatalogCommandService.SaveSkuLine line = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_2", "SKU名称2", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 100L, 100L, 1L, 10L,
-                CatalogEntityStatus.ACTIVE.getCode());
+                CatalogEntityStatus.DRAFT.getCode());
         ProductCatalogCommandService.SaveSpuCommand command = new ProductCatalogCommandService.SaveSpuCommand(
                 null, "测试SPU2", null, 1111L, null, 3L, null,
                 SellableCategory.EQUITY.name(), "EQUITY_PRODUCT", ProductClassification.VIRTUAL_CARD.name(),
@@ -911,7 +1012,7 @@ class ProductCatalogCommandServiceTest {
     private ProductCatalogCommandService.SaveSpuCommand saveCommand() {
         ProductCatalogCommandService.SaveSkuLine keepLine = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L, 1L, 10L,
-                CatalogEntityStatus.DRAFT.getCode());
+                null);
         return saveCommand(keepLine);
     }
 
@@ -942,7 +1043,10 @@ class ProductCatalogCommandServiceTest {
                 null, "测试SPU", null, null, skuCode.startsWith("SKU_EXPLICIT") ? "BRD_INV2" : "BRD_INV", 3L, null,
                 SellableCategory.EQUITY.name(), "EQUITY_PRODUCT", ProductClassification.VIRTUAL_CARD.name(),
                 null, null, null, null, null, FulfillmentType.CARD_CODE_SECRET.code(), 1L, 10L,
-                CatalogEntityStatus.ACTIVE.getCode(), List.of(skuLine(skuCode, skuInventory)), 1L);
+                CatalogEntityStatus.DRAFT.getCode(), List.of(new ProductCatalogCommandService.SaveSkuLine(
+                        skuCode, "SKU名称", null, null, null, FulfillmentType.CARD_CODE_SECRET.code(), 100L, 100L, 100L, null,
+                        false, null, 1L, 10L, null, null, null, null, null, null, null,
+                        skuInventory, CatalogEntityStatus.DRAFT.getCode())), 1L);
     }
 
     private static ProductCatalogCommandService.SaveSkuLine skuLineWithInventory(Long skuInventory) {

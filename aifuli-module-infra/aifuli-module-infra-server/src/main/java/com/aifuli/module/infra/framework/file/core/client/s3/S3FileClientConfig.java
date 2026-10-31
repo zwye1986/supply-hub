@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import com.aifuli.module.infra.framework.file.core.client.FileClientConfig;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
+import lombok.ToString;
 import org.hibernate.validator.constraints.URL;
 
 import jakarta.validation.constraints.AssertTrue;
@@ -60,11 +61,13 @@ public class S3FileClientConfig implements FileClientConfig {
      * 6. 火山云：https://console.volcengine.com/iam/keymanage/
      */
     @NotNull(message = "accessKey 不能为空")
+    @ToString.Exclude
     private String accessKey;
     /**
      * 访问 Secret
      */
     @NotNull(message = "accessSecret 不能为空")
+    @ToString.Exclude
     private String accessSecret;
 
     /**

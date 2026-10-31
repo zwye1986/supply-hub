@@ -72,7 +72,7 @@ class SupplierRoutingQualificationFailureTest {
         when(allowList.isAllowed("TEST")).thenReturn(true);
         when(capabilityMapper.selectByConnectorVersionId(40L)).thenReturn(List.of(
                 SupplierConnectorCapabilityDO.builder().connectorVersionId(40L).capabilityCode("CREATE_RECHARGE").enabled((short)1).build()));
-        input = new RoutingInput(1L, null, 2L, "DIRECT_RECHARGE", 1, now, Map.of());
+        input = withSettlement(100L);
         lenient().when(buyerMapper.selectById(1L)).thenReturn(BuyerDO.builder().id(1L)
                 .buyerCode("BUYER").status((short) 10).build());
         lenient().when(skuMapper.selectById(2L)).thenReturn(PlatformSkuDO.builder().id(2L)
@@ -186,6 +186,121 @@ class SupplierRoutingQualificationFailureTest {
         dependencies();
         assertThat(routing.route(input).decision().selectedCandidate().availabilityClass())
                 .isEqualTo("CONFIRMED");
+    }
+
+    @Test void lossMakingFixedSupplierCannotUseRuleCeilingAsSettlementPrice() {
+        dependencies();
+        ruleMapper.selectByPolicyVersionId(11L).getFirst().setMaxSupplyPriceCents(110L);
+        var decision = routing.route(withSettlement(90L)).decision();
+        assertThat(decision.selected()).isFalse();
+        assertThat(decision.orderedCandidates().getFirst().rejectionReasons()).contains("NEGATIVE_MARGIN");
+    }
+
+    @Test void zeroMarginRemainsEligible() {
+        dependencies();
+        assertThat(routing.route(withSettlement(100L)).decision().selected()).isTrue();
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void staleExecutionCostCannotAuthorizeCurrentCommercialTerms(boolean revisionChanged) {
+        dependencies();
+        var offer = offerMapper.selectPublishedBySupplierAndSku(20L, 2L).getFirst();
+        var version = offerVersionMapper.selectById(31L);
+        offer.setCommercialRevision(1L);
+        offer.setPriceMode("FIXED");
+        offer.setDraftUnitPrice(80L);
+        offer.setExternalSkuCode("EXTERNAL");
+        offer.setDraftMinQuantity(1L);
+        offer.setDraftMaxQuantity(1L);
+        version.setCommercialRevision(1L);
+        version.setSupplierSettlementUnitPrice(80L);
+        version.setExternalSkuCode("EXTERNAL");
+        assertThat(routing.route(withSettlement(90L)).decision().selected()).isTrue();
+
+        if (revisionChanged) offer.setCommercialRevision(2L);
+        else offer.setDraftUnitPrice(100L); // 即使修订号意外相同，冻结字段也必须一致。
+        var rejected = routing.route(withSettlement(90L)).decision();
+        assertThat(rejected.selected()).isFalse();
+        assertThat(rejected.orderedCandidates().getFirst().rejectionReasons()).contains("NO_EFFECTIVE_OFFER");
+    }
+
+    @Test void ruleCeilingRemainsIndependentOfProfitableSettlement() {
+        dependencies();
+        ruleMapper.selectByPolicyVersionId(11L).getFirst().setMaxSupplyPriceCents(90L);
+        var decision = routing.route(withSettlement(110L)).decision();
+        assertThat(decision.selected()).isFalse();
+        assertThat(decision.orderedCandidates().getFirst().rejectionReasons())
+                .contains("PRICE_OVER_THRESHOLD").doesNotContain("NEGATIVE_MARGIN");
+    }
+
+    @Test void missingSettlementPriceFailsClosedEvenWhenRuleHasCeiling() {
+        dependencies();
+        ruleMapper.selectByPolicyVersionId(11L).getFirst().setMaxSupplyPriceCents(110L);
+        // 保留旧构造的兼容性，但旧调用方不能借省略价格关闭防亏损。
+        var decision = routing.route(new RoutingInput(1L, null, 2L, "DIRECT_RECHARGE", 1L, now, Map.of())).decision();
+        assertThat(decision.selected()).isFalse();
+        assertThat(decision.orderedCandidates().getFirst().rejectionReasons())
+                .contains("DISTRIBUTION_PRICE_NOT_READY");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void automaticCandidatesAreFilteredIndividuallyBeforeStableSorting(boolean specified) {
+        dependencies();
+        var rule = ruleMapper.selectByPolicyVersionId(11L).getFirst();
+        rule.setRouteMode("AUTO");
+        var expensive = offerMapper.selectPublishedBySupplierAndSku(20L, 2L).getFirst();
+        expensive.setStabilityScore(100);
+        var cheap = SupplierOfferDO.builder().id(32L).supplierId(21L).platformSkuId(2L)
+                .currentVersionId(33L).status((short) 10).stabilityScore(10).build();
+        when(supplierMapper.selectById(21L)).thenReturn(SupplierDO.builder().id(21L)
+                .supplierCode("CHEAP").supplierName("低成本供应商").status((short) 10).build());
+        when(offerMapper.selectPublishedBySupplierAndSku(21L, 2L)).thenReturn(List.of(cheap));
+        when(offerMapper.selectPublishedBySku(2L)).thenReturn(List.of(expensive, cheap));
+        when(offerVersionMapper.selectById(33L)).thenReturn(SupplierOfferVersionDO.builder()
+                .id(33L).offerId(32L).connectorVersionId(41L).inventorySourceId(61L).currency("CNY")
+                .supplierSettlementUnitPrice(80L).minQuantity(1L).maxQuantity(1L).quantityStep(1L)
+                .primaryCapabilityCode("CREATE_RECHARGE").completionMode("SYNCHRONOUS").unknownResultPolicy("MANUAL")
+                .fulfillmentConfigJson("{}").validFrom(now.minusDays(1)).build());
+        when(connectorVersionMapper.selectById(41L)).thenReturn(SupplierConnectorVersionDO.builder()
+                .id(41L).connectorId(51L).status((short) 10).adapterConfigJson("{}").build());
+        when(connectorMapper.selectById(51L)).thenReturn(SupplierConnectorDO.builder()
+                .id(51L).supplierId(21L).currentVersionId(41L).adapterType("TEST").status((short) 10).build());
+        when(inventorySourceMapper.selectById(61L)).thenReturn(InventorySourceDO.builder().id(61L)
+                .supplierId(21L).platformSkuId(2L).sourceType("REMOTE_ON_DEMAND").status((short) 10).build());
+        when(capabilityMapper.selectByConnectorVersionId(41L)).thenReturn(List.of(
+                SupplierConnectorCapabilityDO.builder().connectorVersionId(41L).capabilityCode("CREATE_RECHARGE")
+                        .enabled((short) 1).build()));
+
+        RoutingInput request = withSettlement(90L);
+        if (specified) {
+            rule.setDistributorMode("SPECIFIED"); rule.setProjectMode("SPECIFIED");
+            rule.setProductTypeMode("SPECIFIED"); rule.setSupplierMode("SPECIFIED");
+            when(projectMapper.selectById(4L)).thenReturn(BuyerProjectDO.builder().id(4L).buyerId(1L)
+                    .status((short) 10).projectCode("PROJECT").build());
+            when(scopeMapper.selectByRuleIds(List.of(12L))).thenReturn(List.of(
+                    StdRoutingRuleScopeDO.builder().ruleId(12L).scopeKind("DISTRIBUTOR").scopeCode("BUYER").build(),
+                    StdRoutingRuleScopeDO.builder().ruleId(12L).scopeKind("PROJECT").scopeCode("PROJECT").build(),
+                    StdRoutingRuleScopeDO.builder().ruleId(12L).scopeKind("PRODUCT_TYPE").scopeCode("EQUITY_PRODUCT").build()));
+            when(candidateMapper.selectByRuleId(12L)).thenReturn(List.of(
+                    StdRoutingCandidateDO.builder().ruleId(12L).supplierId(20L).candidatePriority(0)
+                            .inventoryCheckMode("UNSUPPORTED").balanceCheckMode("UNSUPPORTED").healthCheckMode("UNSUPPORTED").build(),
+                    StdRoutingCandidateDO.builder().ruleId(12L).supplierId(21L).candidatePriority(1)
+                            .inventoryCheckMode("UNSUPPORTED").balanceCheckMode("UNSUPPORTED").healthCheckMode("UNSUPPORTED").build()));
+            request = new RoutingInput(1L, 4L, 2L, "DIRECT_RECHARGE", 1L, now, Map.of(), null, 90L);
+        }
+        var decision = routing.route(request).decision();
+        assertThat(decision.selectedCandidate().supplierCode()).isEqualTo("CHEAP");
+        assertThat(decision.orderedCandidates()).filteredOn(candidate -> candidate.supplierId().equals(20L))
+                .allSatisfy(candidate -> {
+                    assertThat(candidate.eligible()).isFalse();
+                    assertThat(candidate.rejectionReasons()).contains("NEGATIVE_MARGIN");
+                });
+    }
+
+    private RoutingInput withSettlement(Long price) {
+        return new RoutingInput(1L, null, 2L, "DIRECT_RECHARGE", 1L, now, Map.of(), null, price);
     }
 
     @Test void activeConnectorMissingCurrentPointerIsTechnicalFailure() {

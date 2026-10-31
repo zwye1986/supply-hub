@@ -135,6 +135,9 @@ public class FulfillmentCaseAdminService {
         this.objectMapper = Objects.requireNonNull(objectMapper);
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<FulfillmentCaseRetakeExecutionService> retakeService;
+
     // ==================== 查询（只读，不外呼） ====================
 
     /** 资金处置摘要：仍冻结／已扣款／已释放／未知，无预留时不默认已释放（设计 §8.1）。 */
@@ -164,7 +167,7 @@ public class FulfillmentCaseAdminService {
                         .eq(FulfillmentCaseActionDO::getCaseId, ctx.caseDo().getId()))
                 .stream().max(java.util.Comparator.comparing(FulfillmentCaseActionDO::getId)).orElse(null);
         boolean activeCase = ctx.caseDo().getActiveCaseFlag() != null && ctx.caseDo().getActiveCaseFlag() == 1;
-        boolean canVerify = isManualCase(ctx.caseDo(), ctx.bOrder())
+        boolean canVerify = isVerifiableCase(ctx.caseDo(), ctx.bOrder(), ctx.order(), ctx.request())
                 && (latestAction == null || latestAction.getActiveIntentFlag() == null);
         boolean canConfirmFailure = activeCase && latestAction != null
                 && SUCCEEDED.equals(latestAction.getExecutionStatus())
@@ -216,7 +219,7 @@ public class FulfillmentCaseAdminService {
         return toActionView(action);
     }
 
-    private static CaseActionView toActionView(FulfillmentCaseActionDO action) {
+    static CaseActionView toActionView(FulfillmentCaseActionDO action) {
         return new CaseActionView(action.getActionNo(), action.getCommandType(), action.getExecutionStatus(),
                 action.getVerifyConclusion(), action.getExternalSupplierStatus(), action.getValidNotCreatedCount(),
                 action.getFreshUntil(), action.getActualCaseVersion(), action.getActualGeneration(),
@@ -247,7 +250,10 @@ public class FulfillmentCaseAdminService {
             return toActionView(existing);
         }
 
-        requireManualCase(ctx);
+        if (!isVerifiableCase(ctx.caseDo(), ctx.bOrder(), ctx.order(), ctx.request())) {
+            throw new IllegalStateException("仅允许活动原人工 Case 核实");
+        }
+        requireVerifyCooldown(ctx.caseDo(), ctx.bOrder());
         Objects.requireNonNull(command.actorId(), "管理端操作人必需");
 
         // 同一 Case 同时只允许一个核实意图：数据库唯一约束及锁后检查（设计 §6.2）。
@@ -275,6 +281,7 @@ public class FulfillmentCaseAdminService {
                 .activeIntentFlag(true)
                 .requestFingerprint(fingerprint)
                 .actorId(command.actorId())
+                .requestReason(command.reason())
                 .expectedCaseVersion(command.expectedCaseVersion())
                 .expectedGeneration(command.expectedGeneration())
                 .executionStatus(RECEIVED)
@@ -299,6 +306,18 @@ public class FulfillmentCaseAdminService {
         afterCommitLog("[Case核实][命令受理] caseNo={}, actionNo={}, actorId={}, fireAt={}",
                 command.caseNo(), command.actionNo(), command.actorId(), fireAt);
         return toActionView(action);
+    }
+
+    /**
+     * 原单取卡只受理持久命令，实际外呼由Timer执行；不把人工Operation改回自动状态。
+     * 设计：docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md#14-本轮已批准实施供应商成功但本地缺卡的受控取卡。
+     */
+    public record RetryTakeCommand(String caseNo, String actionNo, String verifyActionNo,
+                                   Long expectedCaseVersion, Long expectedGeneration,
+                                   String reason, Long actorId) { }
+
+    public CaseActionView retryTake(RetryTakeCommand command) {
+        return retakeService.getObject().submitRetake(command);
     }
 
     // ==================== 失败确认（第二步关单命令） ====================
@@ -513,6 +532,35 @@ public class FulfillmentCaseAdminService {
                 && Objects.equals(bOrder.getFulfillmentStatus(), BOrderFulfillmentStatus.MANUAL.getCode());
     }
 
+    /** 核实只读资格独立于失败关单；供应商成功不因此获得失败释放资格。设计同§14.1。 */
+    static boolean isVerifiableCase(FulfillmentExceptionCaseDO caseDo, BOrderDO bOrder,
+                                    SupplyChainOrderDO order, FulfillmentRequestDO request) {
+        if (isManualCase(caseDo, bOrder)) return true;
+        return Objects.equals(caseDo.getActiveCaseFlag(), 1)
+                && (Objects.equals(caseDo.getStatus(), FulfillmentExceptionCaseStatus.OPEN.getCode())
+                    || Objects.equals(caseDo.getStatus(), FulfillmentExceptionCaseStatus.PROCESSING.getCode()))
+                && com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentExceptionReasonCodes.HUASHENG_RECOVERY_LIMIT.equals(caseDo.getReasonCode())
+                && Objects.equals(bOrder.getFulfillmentStatus(), BOrderFulfillmentStatus.SUCCEEDED.getCode())
+                && Objects.equals(order.getOrderStatus(), com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus.MANUAL.getCode())
+                && com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderTypes.STAGE_CARD_MANUAL.equals(order.getBusinessStage())
+                && !Objects.equals(request.getStatus(), com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus.SUCCEEDED.getCode())
+                && Objects.equals(request.getActiveBOrderId(), bOrder.getId());
+    }
+
+    /** 已成功供应商原单的人工核实限频；原未建单判据保留自己的持久退避。设计同§14.1。 */
+    void requireVerifyCooldown(FulfillmentExceptionCaseDO caseDo, BOrderDO bOrder) {
+        if (!Objects.equals(bOrder.getFulfillmentStatus(), BOrderFulfillmentStatus.SUCCEEDED.getCode())) return;
+        var last = caseActionMapper.selectList(new LambdaQueryWrapper<FulfillmentCaseActionDO>()
+                .eq(FulfillmentCaseActionDO::getBOrderId, bOrder.getId())
+                .eq(FulfillmentCaseActionDO::getCommandType, VERIFY_ORIGIN)
+                .eq(FulfillmentCaseActionDO::getQueryStartedFlag, true).last("FOR UPDATE")).stream()
+                .map(FulfillmentCaseActionDO::getUpdatedAt).filter(Objects::nonNull)
+                .max(LocalDateTime::compareTo).orElse(null);
+        if (last != null && databaseClock.now().isBefore(last.plusSeconds(60))) {
+            throw new IllegalStateException("原单核实间隔不得少于60秒");
+        }
+    }
+
     private void requireManualCase(CaseContext ctx) {
         if (!isManualCase(ctx.caseDo(), ctx.bOrder())) throw new IllegalStateException("仅允许活动原人工 Case 两步处置");
     }
@@ -556,7 +604,7 @@ public class FulfillmentCaseAdminService {
                 });
     }
 
-    private com.fasterxml.jackson.databind.JsonNode readEvidence(FulfillmentCaseActionDO action, CaseContext ctx) {
+    com.fasterxml.jackson.databind.JsonNode readEvidence(FulfillmentCaseActionDO action, CaseContext ctx) {
         if (!Objects.equals(action.getEvidenceSchemaVersion(), 1) || action.getEvidenceCiphertext() == null) {
             throw new IllegalStateException("核实证据缺失或版本不支持");
         }
@@ -575,12 +623,12 @@ public class FulfillmentCaseAdminService {
                 || CONCLUSION_NOT_CREATED.equals(conclusion);
     }
 
-    private record CaseContext(FulfillmentExceptionCaseDO caseDo, BOrderDO bOrder,
+    record CaseContext(FulfillmentExceptionCaseDO caseDo, BOrderDO bOrder,
                                FulfillmentRequestDO request, SupplyChainOrderDO order,
                                FulfillmentOperationDO latestOperation) {
     }
 
-    private CaseContext loadCaseContext(String caseNo) {
+    CaseContext loadCaseContext(String caseNo) {
         var caseDo = exceptionCaseMapper.selectOne(new LambdaQueryWrapper<FulfillmentExceptionCaseDO>()
                 .eq(FulfillmentExceptionCaseDO::getCaseNo, caseNo));
         if (caseDo == null) {
@@ -620,7 +668,7 @@ public class FulfillmentCaseAdminService {
     }
 
     /** 只支持 HUA_SHENG_ORDER_V1、CARD、quantity=1 的原人工单（设计 §6.1）。 */
-    private void requireHuashengCard(CaseContext ctx, String action) {
+    void requireHuashengCard(CaseContext ctx, String action) {
         var connectorConfig = connectorResolver.resolve(ctx.bOrder().getConnectorVersionId());
         if (!HuashengOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
             throw new IllegalArgumentException("Case " + action + " only supports HUA_SHENG_ORDER_V1");
@@ -651,7 +699,7 @@ public class FulfillmentCaseAdminService {
     }
 
     /** 命令指纹：绑定真实 actor、命令类型、Case／原单身份及全部业务参数（设计 §6.3）。 */
-    private static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
+    static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
                                       String operationNo, Long expectedCaseVersion, Long expectedGeneration,
                                       String verifyActionNo, String reason) {
         String canonical;

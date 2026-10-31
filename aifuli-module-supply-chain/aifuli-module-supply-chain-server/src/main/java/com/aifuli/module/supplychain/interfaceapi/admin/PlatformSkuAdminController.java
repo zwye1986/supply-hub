@@ -61,7 +61,8 @@ public class PlatformSkuAdminController {
     @Operation(summary = "标品 SKU 分页",
             description = "仅返回启用 SKU 与启用 SPU。keyword 为包含匹配，同时命中 SKU 名称、SKU 编码、SPU 名称、SPU 编码；"
                     + "省略或空白不筛选。"
-                    + "supplierCode 只返回三码命中供货配置且尚无未退役 Offer 的 SKU。"
+                    + "supplierCode 只返回商品类型相同、分类命中供货配置且尚无未退役 Offer 的 SKU；"
+                    + "支持父分类覆盖子分类、最具体优先，不按可售品类匹配，歧义配置不展示。"
                     + "buyerCode 只排除该分销商未移除的分销商品，已移除的 SKU 会再次出现；"
                     + "不按分销商档案的可售品类或商品类型收窄，类型筛选请传 productType。"
                     + "projectCode 只返回所属分销商已有分销商品且项目目录尚未关联的 SKU。"
@@ -109,7 +110,7 @@ public class PlatformSkuAdminController {
     @PostMapping("/pricing/preview")
     @PreAuthorize(PLATFORM_SKU_QUERY_EXPRESSION)
     @Operation(summary = "批量试算商品SKU默认定价",
-            description = "只读试算商品默认层五组完整配置；SPU与SKU均须启用。税务仅作结算展示，不含税仍须提交NON_TAXABLE。")
+            description = "只读试算商品默认层五组完整配置；SKU须上架且所属SPU未归档。税务仅作结算展示，不含税仍须提交NON_TAXABLE。")
     public CommonResult<List<PricingPreview>> previewPricing(
             @Valid @RequestBody PlatformSkuBatchPricingReqVO request) {
         return success(genericPricingService.previewPlatform(request.getPlatformSkuCodes(),
@@ -119,12 +120,11 @@ public class PlatformSkuAdminController {
     @PutMapping("/pricing")
     @PreAuthorize(PRODUCT_UPDATE_EXPRESSION)
     @Operation(summary = "批量保存商品SKU默认定价",
-            description = "SPU与SKU均须启用；单事务全量成功或回滚，保存后为继承的分销商和项目发布新版本。"
-                    + "税务仅作结算展示，不含税仍须提交NON_TAXABLE；未启用返回明确业务错误。")
-    public CommonResult<Boolean> savePricing(@Valid @RequestBody PlatformSkuBatchPricingReqVO request) {
-        genericPricingService.savePlatform(request.getPlatformSkuCodes(),
-                GenericPricingRequestMapper.toPlatformConfig(request), getLoginUserId());
-        return success(true);
+            description = "SKU须上架且所属SPU未归档；单事务全量成功或回滚，返回本次实际定价结果。"
+                    + "负利润或低于阈值允许保存，不修改平台SKU状态；为继承范围发布新版本。")
+    public CommonResult<List<PricingPreview>> savePricing(@Valid @RequestBody PlatformSkuBatchPricingReqVO request) {
+        return success(genericPricingService.savePlatform(request.getPlatformSkuCodes(),
+                GenericPricingRequestMapper.toPlatformConfig(request), getLoginUserId()));
     }
 
     /**

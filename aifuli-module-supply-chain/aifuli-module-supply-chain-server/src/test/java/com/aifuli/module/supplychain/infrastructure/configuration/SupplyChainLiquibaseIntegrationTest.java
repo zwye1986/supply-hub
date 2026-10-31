@@ -98,6 +98,10 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_outbox_event.version",
                         "sc_supplier.credit_code",
                         "sc_supplier_offer.supply_scope_id",
+                        "sc_supplier_offer.commercial_revision",
+                        "sc_supplier_offer_version.commercial_revision",
+                        "sc_platform_sku.unshelve_mode",
+                        "sc_platform_sku.unshelve_reason",
                         "sc_buyer.parent_buyer_id",
                         "sc_buyer_project.settlement_party_type",
                         "sc_supplier_supply_scope.sellable_category",
@@ -191,9 +195,9 @@ class SupplyChainLiquibaseIntegrationTest {
                 .containsExactly("app_id", "nonce");
         // 065/066/067分别新增号段、异常命令证据、独立结算方；不把文件末号当作变更集总数。
         // 基线核对见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#104-t00基线收口修订2026-10-16。
-        // 070追加商户额度审计表；不修改历史变更集，累计72个。
+        // 合并dev与当前分支全部独立ID，再追加072注释对齐；累计77个。
         // 设计：docs/superpowers/specs/2026-10-18-single-step-merchant-quota-design.md#5-数据结构与归属。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(72L);
+        assertThat(firstStartup.changeSetCount()).isEqualTo(77L);
         assertThat(firstStartup.tableNames()).contains("sc_supplier_merchant_quota", "sc_supplier_merchant_call_lease", "sc_single_step_capacity_wait", "sc_supplier_merchant_quota_audit");
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
@@ -278,15 +282,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(133L);
-                // 070额度审计再追加1列时间，累计320个DATETIME(3)。
+                        """)).isEqualTo(134L);
+                // dev建议价状态3列与当前额度9列合并，共323个DATETIME(3)。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(320L);
+                        """)).isEqualTo(323L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

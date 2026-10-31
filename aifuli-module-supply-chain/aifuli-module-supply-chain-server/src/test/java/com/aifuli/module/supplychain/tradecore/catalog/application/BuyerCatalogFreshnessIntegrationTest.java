@@ -38,6 +38,7 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPrici
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.TaxMetadata;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PlatformDefaultPricingPolicy;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PlatformSkuPricingInitializationEvent;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.ProjectListingPricingInitializationEvent;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.CredentialSlotDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.InventorySourceDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierConnectorDO;
@@ -295,7 +296,9 @@ class BuyerCatalogFreshnessIntegrationTest {
         String manualSku = "SKU_%03d_200".formatted(sequence);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(manualSku, spuCode(),
                 "手工SKU" + sequence, "DIRECT_RECHARGE", 1000L, "CNY", 1L));
-        catalog.changeSkuStatus(manualSku, CatalogEntityStatus.ACTIVE, 1L);
+        // 同 buildFixture：仅种存量已上架状态，不测试首次商业激活。
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE sku_code=?",
+                CatalogEntityStatus.ACTIVE.getCode(), manualSku);
         String manualNo = catalog.createBuyerListing(
                 new ProductCatalogCommandService.CreateBuyerListingCommand(buyerCode(),
                         manualSku, "MANUAL-ALIAS-" + sequence, 1L));
@@ -366,10 +369,13 @@ class BuyerCatalogFreshnessIntegrationTest {
         catalog.changeCategoryStatus(category, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(spuCode, brand, category,
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", spuCode, null, null, "不可自动撤销", 1L));
-        catalog.changeSpuStatus(spuCode, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(code, spuCode, "新鲜SKU" + suffix,
                 "DIRECT_RECHARGE", 1000L, "CNY", 1L));
-        catalog.changeSkuStatus(code, CatalogEntityStatus.ACTIVE, 1L);
+        // 独占测试库直接准备存量 ACTIVE SKU，不借用父 SPU 开关或草稿人工上架入口。
+        // 首次商业激活由 SupplierOfferLifecycleIntegrationTest 覆盖；见
+        // docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#41-首次自动上架。
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE sku_code=?",
+                CatalogEntityStatus.ACTIVE.getCode(), code);
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(code);
         jdbc.update("UPDATE sc_platform_sku SET market_price=1000, suggested_sale_price=1000 WHERE id=?", sku.getId());
         product = BuyerProductDO.builder().buyerProductCode("EP" + suffix).buyerId(buyer.getId())
@@ -416,6 +422,9 @@ class BuyerCatalogFreshnessIntegrationTest {
                 .publishedBy(1L).publishedAt(now).createdAt(now).build();
         context.getBean(ProjectListingVersionMapper.class).insert(version);
         jdbc.update("UPDATE sc_project_listing SET current_version_id=? WHERE id=?", version.getId(), listing.getId());
+        // 目录资格必须读取本项目真实当前定价版本，不借用旧 PLT 商业快照中的金额。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+        pricingService.initializeProjectListing(new ProjectListingPricingInitializationEvent(listing.getId(), 1L, false));
     }
 
     private SupplierDO supply(String code) {

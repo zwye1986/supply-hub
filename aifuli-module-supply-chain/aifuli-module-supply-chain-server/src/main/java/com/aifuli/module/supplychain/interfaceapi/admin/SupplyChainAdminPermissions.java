@@ -81,6 +81,9 @@ public final class SupplyChainAdminPermissions {
     public static final String FULFILLMENT_CASE_QUERY = "supply-chain:fulfillment-case:query";
     public static final String FULFILLMENT_CASE_VERIFY = "supply-chain:fulfillment-case:verify";
     public static final String FULFILLMENT_CASE_CONFIRM_FAILURE = "supply-chain:fulfillment-case:confirm-failure";
+    public static final String FULFILLMENT_CASE_RETRY_TAKE = "supply-chain:fulfillment-case:retry-take";
+    public static final String FULFILLMENT_CASE_RETRY_TAKE_EXPRESSION =
+            "@ss.hasAnyPermissions('" + ADMIN + "', '" + FULFILLMENT_CASE_RETRY_TAKE + "')";
     public static final String FULFILLMENT_CASE_QUERY_EXPRESSION =
             "@ss.hasAnyPermissions('" + ADMIN + "', '" + FULFILLMENT_CASE_QUERY + "')";
     public static final String FULFILLMENT_CASE_VERIFY_EXPRESSION =

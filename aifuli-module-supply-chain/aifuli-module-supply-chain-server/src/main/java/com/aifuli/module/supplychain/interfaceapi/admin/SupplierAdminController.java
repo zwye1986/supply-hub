@@ -35,6 +35,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.Explode;
+import io.swagger.v3.oas.annotations.enums.ParameterStyle;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -47,6 +50,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -98,21 +102,50 @@ public class SupplierAdminController {
     @GetMapping
     @PreAuthorize(SUPPLIER_QUERY_EXPRESSION)
     @Operation(summary = "分页查询供应商",
-            description = "筛选用多值 status/sellableCategories/supplyModes 与 updatedFrom/To。"
+            description = "普通列表按 supplierName/supplierCode 包含匹配，按 updatedAt 倒序分页，归档行不返回。"
+                    + "多选参数固定为 status/sellableCategories/supplyModes，使用重复键，例如 status=ACTIVE&status=SUSPENDED；"
+                    + "不要传 categoryL1Ids、status[0]、sellableCategories[0] 或 supplyModes[0]。"
+                    + "同一项内 OR、不同项间 AND，品类与模式须命中同一条供货配置。"
+                    + "updatedFrom/updatedTo 保留前端 yyyy-MM-dd HH:mm:ss，兼容 ISO yyyy-MM-dd'T'HH:mm:ss；"
+                    + "按 Asia/Shanghai 本地时间筛选，包含端点，不做 UTC 偏移。"
+                    + "示例：/admin-api/supply-chain/suppliers?supplierCode=008&sellableCategories=PHYSICAL"
+                    + "&supplyModes=API_DIRECT&status=ACTIVE&status=SUSPENDED"
+                    + "&updatedFrom=2026-10-20%2000:00:00&updatedTo=2026-10-20%2023:59:59&pageNo=1&pageSize=20。"
                     + "view=simple 只返回正常（ACTIVE）的 {supplierCode,supplierName}[]，不强制分页。"
+                    + "simple 名称仍模糊、编号仍精确，忽略其它筛选条件；已传日期仍须符合绑定格式。"
                     + "身份用 supplierCode，金额单位 CNY 分。")
     public CommonResult<?> page(
-            @Parameter(description = "供应商标准名称，模糊") @RequestParam(required = false) String supplierName,
-            @Parameter(description = "供应商永久业务编码") @RequestParam(required = false) String supplierCode,
-            @Parameter(description = "合作状态枚举名，可多选：ACTIVE / SUSPENDED / BLACKLIST")
+            @Parameter(description = "供应商标准名称，包含式模糊匹配") @RequestParam(required = false) String supplierName,
+            @Parameter(description = "供应商永久业务编码；普通列表包含匹配（008 可命中 SPL_008），view=simple 仍精确匹配",
+                    example = "008") @RequestParam(required = false) String supplierCode,
+            @Parameter(description = "合作状态英文枚举名：ACTIVE / SUSPENDED / BLACKLIST；字典 supply_chain_supplier_status。"
+                    + "多选用 status=ACTIVE&status=SUSPENDED，省略表示不限，归档态始终排除",
+                    style = ParameterStyle.FORM, explode = Explode.TRUE,
+                    array = @ArraySchema(schema = @Schema(type = "string")))
             @RequestParam(required = false) List<String> status,
-            @Parameter(description = "可售品类枚举名，可多选") @RequestParam(required = false) List<String> sellableCategories,
-            @Parameter(description = "供货模式枚举名，可多选") @RequestParam(required = false) List<String> supplyModes,
-            @Parameter(description = "最后修改时间起，Asia/Shanghai") @RequestParam(required = false) LocalDateTime updatedFrom,
-            @Parameter(description = "最后修改时间止，Asia/Shanghai") @RequestParam(required = false) LocalDateTime updatedTo,
+            @Parameter(description = "可售品类英文枚举名，取 supply_chain_sellable_category 字典值，不是分类 ID。"
+                    + "多选用 sellableCategories=PHYSICAL&sellableCategories=JD，省略表示不限",
+                    style = ParameterStyle.FORM, explode = Explode.TRUE,
+                    array = @ArraySchema(schema = @Schema(type = "string")))
+            @RequestParam(required = false) List<String> sellableCategories,
+            @Parameter(description = "供货模式英文枚举名：API_DIRECT / DROP_SHIP / BATCH / PICKUP / H5；"
+                    + "字典 supply_chain_supply_mode。多选用 supplyModes=API_DIRECT&supplyModes=H5，省略表示不限",
+                    style = ParameterStyle.FORM, explode = Explode.TRUE,
+                    array = @ArraySchema(schema = @Schema(type = "string")))
+            @RequestParam(required = false) List<String> supplyModes,
+            @Parameter(description = "最后修改时间下界，包含端点；Asia/Shanghai 本地时间 yyyy-MM-dd HH:mm:ss，"
+                    + "兼容 ISO yyyy-MM-dd'T'HH:mm:ss；可省略，不做时区偏移。前端无需调整日期格式，空格按 URL 正常编码",
+                    example = "2026-10-20 00:00:00", schema = @Schema(implementation = String.class))
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME, fallbackPatterns = "yyyy-MM-dd HH:mm:ss")
+            @RequestParam(required = false) LocalDateTime updatedFrom,
+            @Parameter(description = "最后修改时间上界，包含端点；Asia/Shanghai 本地时间 yyyy-MM-dd HH:mm:ss，"
+                    + "兼容 ISO yyyy-MM-dd'T'HH:mm:ss；可省略，不做时区偏移。前端无需调整日期格式，空格按 URL 正常编码",
+                    example = "2026-10-20 23:59:59", schema = @Schema(implementation = String.class))
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME, fallbackPatterns = "yyyy-MM-dd HH:mm:ss")
+            @RequestParam(required = false) LocalDateTime updatedTo,
             @Parameter(description = "投影：simple 为名称下拉") @RequestParam(required = false) String view,
-            @Parameter(description = "页码，从 1 开始") @RequestParam(required = false) Integer pageNo,
-            @Parameter(description = "每页条数") @RequestParam(required = false) Integer pageSize) {
+            @Parameter(description = "页码，从 1 开始，默认 1") @RequestParam(required = false) Integer pageNo,
+            @Parameter(description = "每页条数，默认 20") @RequestParam(required = false) Integer pageSize) {
         if ("simple".equals(view)) {
             return success(queryService.listSimple(supplierName, supplierCode));
         }
@@ -253,12 +286,12 @@ public class SupplierAdminController {
     @PutMapping("/{supplierCode}/supply-scopes")
     @PreAuthorize(SUPPLIER_UPDATE_EXPRESSION)
     @Operation(summary = "保存供货配置",
-            description = "全量替换。身份用 supplierCode。空 supplyModes 为 SUPPLY_SCOPE_MODE_INVALID；"
+            description = "全量保存。已有行须携带id；商品类型或分类改变会移除原合作商品，保留历史。身份用 supplierCode。空 supplyModes 为 SUPPLY_SCOPE_MODE_INVALID；"
                     + "重复三码组合为 SUPPLIER_SCOPE_CONFLICT；未知枚举码为 ENUM_NOT_OPEN。")
     public CommonResult<Boolean> saveScopes(@PathVariable String supplierCode,
                                               @Valid @RequestBody SaveScopesReqVO request) {
         scopeService.replaceAll(supplierCode, request.getLines().stream()
-                .map(line -> new ScopeLine(line.getSellableCategory(), line.getProductType(),
+                .map(line -> new ScopeLine(line.getId(), line.getSellableCategory(), line.getProductType(),
                         line.getProductClassification(), line.getSupplyModes(),
                         line.getMaxQuantity(), line.getMinQuantity()))
                 .toList(), getLoginUserId());
@@ -300,8 +333,11 @@ public class SupplierAdminController {
     @PostMapping("/{supplierCode}/offers")
     @PreAuthorize(SUPPLIER_UPDATE_EXPRESSION)
     @Operation(summary = "批量新增合作商品",
-            description = "body.items 优先，兼容 lines。新增即 PUBLISHED。供货上限为空则继承供货配置；"
-                    + "最低起购量为空固定取1，不继承供货配置预留字段。")
+            description = "body.items 优先，兼容 lines。新增默认 SUSPENDED，正式上架需另行发布。供货上限为空则继承供货配置；"
+                    + "最低起购量为空固定取1，不继承供货配置预留字段。"
+                    + "同供应商未移除商品的外部编码须唯一，下架仍占用；重复返回 SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT，整批回滚。"
+                    + "供货范围要求商品类型相同，支持父分类覆盖子分类、最具体优先，不按可售品类匹配；"
+                    + "无匹配返回 SUPPLIER_OFFER_OUT_OF_SCOPE，最深层配置歧义返回 SUPPLIER_SCOPE_CONFLICT。")
     public CommonResult<List<String>> createOffers(@PathVariable String supplierCode,
                                                      @Valid @RequestBody OfferItemsReqVO request) {
         return success(cooperativeProductService.createPublished(supplierCode,
@@ -311,7 +347,10 @@ public class SupplierAdminController {
     @PutMapping("/{supplierCode}/offers/{offerNo}")
     @PreAuthorize(SUPPLIER_UPDATE_EXPRESSION)
     @Operation(summary = "编辑合作商品",
-            description = "校验价格与供货配置后更新身份列，不写报价版本。")
+            description = "校验价格与供货配置后更新身份列，不写报价版本。"
+                    + "外部编码排除自身后须在供应商内唯一，重复返回 SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT。"
+                    + "供货范围要求商品类型相同，支持父分类覆盖子分类、最具体优先，不按可售品类匹配；"
+                    + "无匹配返回 SUPPLIER_OFFER_OUT_OF_SCOPE，最深层配置歧义返回 SUPPLIER_SCOPE_CONFLICT。")
     public CommonResult<Boolean> updateOffer(@PathVariable String supplierCode,
                                                @PathVariable String offerNo,
                                                @Valid @RequestBody DraftReqVO request) {
@@ -678,6 +717,8 @@ public class SupplierAdminController {
     @Data
     @Schema(description = "供货配置行")
     public static class ScopeReqVO {
+        @Schema(description = "供货配置主键；已有行编辑必传，新行为空")
+        private Long id;
         @NotBlank
         @Schema(description = "可售品类枚举名")
         private String sellableCategory;

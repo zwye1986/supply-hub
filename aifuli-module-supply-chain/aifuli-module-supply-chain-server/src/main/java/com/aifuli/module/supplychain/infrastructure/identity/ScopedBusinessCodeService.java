@@ -48,6 +48,8 @@ public class ScopedBusinessCodeService {
         SPU("SPU", false, "SPU"), SKU("SKU", true, "SKU"),
         CAT_ROOT("CAT", false, "根分类"), CAT_CHILD("CAT", true, "子分类"),
         CAT_NODE(null, false, "分类节点"), BRD("BRD", false, "品牌"),
+        /** 商品类型缺省编号；设计见 {@code docs/superpowers/specs/2026-10-25-product-type-short-code-design.md#2-分配与事务}。 */
+        PT("PT", false, "商品类型"),
         SPL("SPL", false, "供应商"), BYR("BYR", false, "分销商"),
         PRJ("PRJ", true, "项目");
 

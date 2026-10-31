@@ -53,7 +53,8 @@ public enum HuashengCardType {
         return Optional.empty();
     }
 
-    int rawValue() {
+    /** 已可信解析卡型的协议编号，用于交付映射与加密诊断；设计：2026-10-29-huasheng-seven-card-delivery-design.md §6。 */
+    public int rawValue() {
         return rawValue;
     }
 }

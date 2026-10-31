@@ -205,7 +205,10 @@ public class HuashengCallbackApplicationService {
                         HuashengStepFact.RefundStatus.ABSENT,
                         HuashengStepFact.IsTake.ABSENT,
                         protectedPayload,
-                        List.of()
+                        List.of(), null, null, null, null, null,
+                        // 已验签解析的卡型随资产进入加密诊断；无卡失败回调不推测类型。
+                        // 设计：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#6-具体卡型诊断。
+                        fact.card().map(c -> List.of(c.type().rawValue())).orElse(List.of())
                 );
                 stepFactRef.set(stepFact);
 

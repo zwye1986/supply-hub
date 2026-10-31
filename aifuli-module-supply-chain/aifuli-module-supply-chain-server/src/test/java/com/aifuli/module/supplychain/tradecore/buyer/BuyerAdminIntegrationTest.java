@@ -6,6 +6,8 @@ import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
 import com.aifuli.module.supplychain.tradecore.account.application.BuyerAccountOpeningService;
+import com.aifuli.module.supplychain.tradecore.account.application.BuyerAccountAdjustmentService;
+import com.aifuli.module.supplychain.tradecore.account.application.FundReservationService;
 import com.aifuli.module.supplychain.tradecore.account.dal.dataobject.BuyerAccountDO;
 import com.aifuli.module.supplychain.tradecore.account.dal.mysql.BuyerAccountMapper;
 import com.aifuli.module.supplychain.tradecore.account.domain.Money;
@@ -33,6 +35,8 @@ import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductC
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductQueryService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductQueryService.BuyerProductListItem;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.CategoryVisibility;
 import com.aifuli.module.supplychain.tradecore.catalog.application.SettlementPriceResolver;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerProductL2OverrideDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerProductL2OverrideVersionDO;
@@ -60,6 +64,16 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import com.aifuli.module.supplychain.tradecore.ledger.dal.dataobject.AccountLedgerDO;
+import com.aifuli.module.supplychain.tradecore.ledger.dal.mysql.AccountLedgerMapper;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -76,7 +90,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_OPENING_ALREADY_DONE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PARENT_INVALID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -119,7 +132,7 @@ class BuyerAdminIntegrationTest {
     }
 
     @Test
-    void invoicePrefillsWithoutInsertThenPersonalSaveClearsBankAndDoesNotWriteBack() {
+    void invoicePrefillsWithoutInsertThenPersonalSavePreservesBankAndDoesNotWriteBack() {
         try (ConfigurableApplicationContext context = applicationContext()) {
             BuyerAdminCommandService command = context.getBean(BuyerAdminCommandService.class);
             BuyerAdminQueryService query = context.getBean(BuyerAdminQueryService.class);
@@ -163,21 +176,72 @@ class BuyerAdminIntegrationTest {
             assertThat(afterProfileChange.bankAccount()).isEqualTo("6225880000000001");
 
             BuyerInvoiceView personal = invoices.save(buyerCode, new SaveInvoiceCommand(
-                    "PERSONAL", "张三", "91110000MA1K3ABC0X", "13800000000",
+                    "PERSONAL", "张三", "91110000MA1K3ABC0X", "",
                     "工商银行", "6222021001001234567", "地址"), 8L);
             assertThat(personal.titleType()).isEqualTo("PERSONAL");
             assertThat(personal.socialCreditCode()).isNull();
-            assertThat(personal.bankName()).isNull();
-            assertThat(personal.bankAccount()).isNull();
+            assertThat(personal.phone()).isNull();
+            assertThat(personal.bankName()).isEqualTo("工商银行");
+            assertThat(personal.bankAccount()).isEqualTo("6222021001001234567");
+            assertThat(invoices.get(buyerCode)).isEqualTo(personal);
             BuyerInvoiceDO row = invoiceMapper.selectByBuyerId(buyerId);
-            assertThat(row.getBankAccount()).isNull();
+            assertThat(row.getPhone()).isNull();
+            assertThat(row.getBankName()).isEqualTo("工商银行");
+            assertThat(row.getBankAccount()).isEqualTo("6222021001001234567");
             assertThat(row.getSocialCreditCode()).isNull();
             assertThat(query.get(buyerCode).bankName()).isEqualTo("档案新银行");
         }
     }
 
+    /**
+     * 真实新增与更新均覆盖电话空值，防止只放开 Java 校验却遗漏 DDL 或 NULL 更新策略。
+     * 设计见 {@code docs/superpowers/specs/2026-09-07-供应链管理端开票信息设计.md#61-校验}。
+     */
+    @ParameterizedTest
+    @CsvSource({"ENTERPRISE,91110000000000022X", "PERSONAL,91110000000000023X"})
+    void invoiceRoundTripsBankFieldsAndOptionalPhone(String titleType, String creditCode) {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            BuyerAdminCommandService command = context.getBean(BuyerAdminCommandService.class);
+            BuyerInvoiceService invoices = context.getBean(BuyerInvoiceService.class);
+            BuyerInvoiceMapper invoiceMapper = context.getBean(BuyerInvoiceMapper.class);
+            BuyerMapper buyerMapper = context.getBean(BuyerMapper.class);
+            String buyerCode = command.create(createCommand("选填电话" + titleType,
+                    "选填电话公司" + titleType, creditCode, 1, null, 0L));
+            Long buyerId = buyerMapper.selectByBuyerCode(buyerCode).getId();
+
+            BuyerInvoiceView inserted = invoices.save(buyerCode, new SaveInvoiceCommand(
+                    titleType, "有效抬头", creditCode, null,
+                    " 工商银行 ", " 6222021001001234567 ", null), 8L);
+            assertThat(inserted.phone()).isNull();
+            assertThat(inserted.bankName()).isEqualTo("工商银行");
+            assertThat(inserted.bankAccount()).isEqualTo("6222021001001234567");
+            assertThat(invoices.get(buyerCode)).isEqualTo(inserted);
+
+            for (String emptyPhone : new String[]{null, "", "   "}) {
+                BuyerInvoiceView withPhone = invoices.save(buyerCode, new SaveInvoiceCommand(
+                        titleType, "有效抬头", creditCode, " 13900000000 ",
+                        "工商银行", "6222021001001234567", null), 8L);
+                assertThat(withPhone.phone()).isEqualTo("13900000000");
+
+                BuyerInvoiceView cleared = invoices.save(buyerCode, new SaveInvoiceCommand(
+                        titleType, "更新抬头", creditCode, emptyPhone,
+                        "建设银行", "6217001234567890123", "苏州"), 8L);
+                assertThat(cleared.phone()).isNull();
+                assertThat(cleared.bankName()).isEqualTo("建设银行");
+                assertThat(cleared.bankAccount()).isEqualTo("6217001234567890123");
+                assertThat(invoices.get(buyerCode)).isEqualTo(cleared);
+                BuyerInvoiceDO row = invoiceMapper.selectByBuyerId(buyerId);
+                assertThat(row.getPhone()).isNull();
+                assertThat(row.getBankName()).isEqualTo("建设银行");
+                assertThat(row.getBankAccount()).isEqualTo("6217001234567890123");
+                assertThat(buyerMapper.selectByBuyerCode(buyerCode).getContactMobile())
+                        .isEqualTo("13800138000");
+            }
+        }
+    }
+
     @Test
-    void createsOpeningOnceAndRejectsSecondBalanceAndParentRules() {
+    void createsOpeningOnceAndAllowsSameBalanceAndParentRules() {
         try (ConfigurableApplicationContext context = applicationContext()) {
             BuyerAdminCommandService command = context.getBean(BuyerAdminCommandService.class);
             BuyerAdminQueryService query = context.getBean(BuyerAdminQueryService.class);
@@ -188,10 +252,8 @@ class BuyerAdminIntegrationTest {
             assertThat(l1).startsWith("BYR_");
             BuyerAccountDO account = accountMapper.selectByBuyerId(buyerMapper.selectByBuyerCode(l1).getId());
             assertThat(account.getBalance()).isZero();
-            assertThatThrownBy(() -> command.update(updateWithOpening(l1, 0L)))
-                    .isInstanceOf(ServiceException.class)
-                    .extracting(ex -> ((ServiceException) ex).getCode())
-                    .isEqualTo(BUYER_OPENING_ALREADY_DONE.getCode());
+            command.update(updateWithOpening(l1, 0L));
+            assertThat(accountMapper.selectByBuyerId(account.getBuyerId()).getVersion()).isEqualTo(account.getVersion());
 
             assertThatThrownBy(() -> command.create(levelTwoWithoutParent()))
                     .isInstanceOf(ServiceException.class)
@@ -209,6 +271,171 @@ class BuyerAdminIntegrationTest {
             command.changeStatus(l1, BuyerStatus.ACTIVE, 1L);
 
             addsProductAndIgnoresLegacyTemplatePrice(context, l1);
+        }
+    }
+
+    private static final AtomicInteger BALANCE_BUYER_SEQUENCE = new AtomicInteger(300);
+
+    /** 真实账户和账本验证，设计见 2026-10-23-buyer-admin-balance-adjustment-design.md §6。 */
+    @ParameterizedTest
+    @CsvSource({"1500,500", "600,-400", "0,-1000"})
+    void adjustsBalanceAndAppendsAuditedLedger(long target, long delta) {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            String code = createBalanceBuyer(context);
+            BuyerAccountDO before = balanceAccount(context, code);
+            // 通过真实资金服务创建冻结与账本，验证归零不触碰冻结、不强加 balance >= frozen。
+            context.getBean(FundReservationService.class)
+                    .freeze(new FundReservationService.FreezeCommand(
+                            before.getBuyerId(), "CARD_ORDER", "balance-test-" + code,
+                            Money.cny(800L), null, "freeze-balance-test", null));
+            long version = balanceAccount(context, code).getVersion();
+            context.getBean(BuyerAdminCommandService.class).update(balanceUpdate(context, code, target));
+            BuyerAccountDO after = balanceAccount(context, code);
+            assertThat(after.getBalance()).isEqualTo(target);
+            assertThat(after.getFrozen()).isEqualTo(800L);
+            assertThat(after.getVersion()).isEqualTo(version + 1);
+            assertThat(after.getUpdatedBy()).isEqualTo(1L);
+            var entries = balanceLedgers(context, after.getId());
+            assertThat(entries).hasSize(3);
+            AccountLedgerDO entry = entries.getLast();
+            assertThat(entry.getEntryType()).isEqualTo("ADJUSTMENT");
+            assertThat(entry.getBalanceBefore()).isEqualTo(1000L);
+            assertThat(entry.getBalanceAfter()).isEqualTo(target);
+            assertThat(entry.getBalanceDelta()).isEqualTo(delta);
+            assertThat(entry.getFrozenBefore()).isEqualTo(800L);
+            assertThat(entry.getFrozenAfter()).isEqualTo(800L);
+            assertThat(entry.getFrozenDelta()).isZero();
+            assertThat(entry.getOperatorId()).isEqualTo(1L);
+            assertThat(entry.getTraceId()).isEqualTo("buyer-admin-update-test");
+            assertThat(entry.getReferenceType()).isEqualTo("ADMIN_BALANCE_ADJUSTMENT");
+            assertThat(entry.getEntryKey()).isEqualTo("ADMIN_BALANCE_ADJUSTMENT:" + entry.getReferenceNo());
+            assertThat(entry.getCausationId()).isEqualTo(entry.getReferenceNo());
+            assertThat(entry.getEvidenceRef()).contains(entry.getReferenceNo());
+            assertThat(entry.getEvidenceDigest()).hasSize(32);
+            assertThat(entry.getAuditNote()).isEqualTo("管理端分销商余额修正");
+            assertThat(entry.getOccurredAt()).isEqualTo(after.getUpdatedAt());
+            assertThat(context.getBean(BuyerAdminQueryService.class).get(code).accountBalanceCents()).isEqualTo(target);
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource(value = {"1000", "NULL"}, nullValues = "NULL")
+    void sameOrAbsentBalanceDoesNotWriteAccountOrLedger(Long target) {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            String code = createBalanceBuyer(context);
+            BuyerAccountDO before = balanceAccount(context, code);
+            context.getBean(BuyerAdminCommandService.class).update(balanceUpdate(context, code, target));
+            assertThat(balanceAccount(context, code)).isEqualTo(before);
+            assertThat(balanceLedgers(context, before.getId())).hasSize(1);
+            assertThat(context.getBean(BuyerAdminQueryService.class).get(code).buyerName()).isEqualTo("一级");
+        }
+    }
+
+    @Test
+    void ledgerFailureRollsBackProfileContactsAccountAndInsertedLedger() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            String code = createBalanceBuyer(context);
+            BuyerAdminCommandService commands = context.getBean(BuyerAdminCommandService.class);
+            BuyerAdminQueryService queries = context.getBean(BuyerAdminQueryService.class);
+            var profileBefore = queries.get(code);
+            BuyerAccountDO before = balanceAccount(context, code);
+            JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", javax.sql.DataSource.class));
+            var contactsBefore = jdbc.queryForList("SELECT * FROM sc_buyer_contact WHERE buyer_id = ? ORDER BY id", before.getBuyerId());
+            var ledgersBefore = balanceLedgers(context, before.getId());
+            context.getBean(AdjustmentLedgerFailureInjector.class).fail = true;
+            assertThatThrownBy(() -> commands.update(balanceUpdate(context, code, 2000L)))
+                    .isInstanceOf(IllegalStateException.class).hasMessage("injected after adjustment ledger insert");
+            assertThat(queries.get(code)).isEqualTo(profileBefore);
+            assertThat(jdbc.queryForList("SELECT * FROM sc_buyer_contact WHERE buyer_id = ? ORDER BY id", before.getBuyerId()))
+                    .isEqualTo(contactsBefore);
+            assertThat(balanceAccount(context, code)).isEqualTo(before);
+            assertThat(balanceLedgers(context, before.getId())).isEqualTo(ledgersBefore);
+        }
+    }
+
+    @Test
+    void adjustmentServiceRequiresOuterSupplyChainTransaction() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            String code = createBalanceBuyer(context);
+            BuyerAccountDO before = balanceAccount(context, code);
+            assertThatThrownBy(() -> context.getBean(BuyerAccountAdjustmentService.class).adjust(
+                    new BuyerAccountAdjustmentService.AdjustmentCommand(before.getBuyerId(), 0, 1L, "trace-test")))
+                    .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);
+            assertThat(balanceAccount(context, code)).isEqualTo(before);
+            assertThat(balanceLedgers(context, before.getId())).hasSize(1);
+        }
+    }
+
+    @Test
+    void concurrentDifferentTargetsProduceContinuousLedgerChain() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext(); var pool = Executors.newFixedThreadPool(2)) {
+            String code = createBalanceBuyer(context);
+            var commands = context.getBean(BuyerAdminCommandService.class);
+            CountDownLatch ready = new CountDownLatch(2);
+            CountDownLatch start = new CountDownLatch(1);
+            var tasks = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            for (long target : new long[]{1500L, 2000L}) {
+                tasks.add(pool.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                    commands.update(balanceUpdate(context, code, target));
+                    return null;
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (var task : tasks) task.get(20, TimeUnit.SECONDS);
+            BuyerAccountDO after = balanceAccount(context, code);
+            var entries = balanceLedgers(context, after.getId());
+            assertThat(entries).hasSize(3);
+            assertThat(entries.get(1).getBalanceBefore()).isEqualTo(1000L);
+            assertThat(entries.get(2).getBalanceBefore()).isEqualTo(entries.get(1).getBalanceAfter());
+            assertThat(entries.get(2).getBalanceAfter()).isEqualTo(after.getBalance());
+            assertThat(entries.get(1).getEntryKey()).isNotEqualTo(entries.get(2).getEntryKey());
+            assertThat(after.getVersion()).isEqualTo(2L);
+        }
+    }
+
+    private static String createBalanceBuyer(ConfigurableApplicationContext context) {
+        int seq = BALANCE_BUYER_SEQUENCE.incrementAndGet();
+        return context.getBean(BuyerAdminCommandService.class).create(createCommand(
+                "余额测试" + seq, "余额测试有限公司" + seq, String.format("911100000000%06d", seq), 1, null, 1000L));
+    }
+
+    private static UpdateBuyerCommand balanceUpdate(ConfigurableApplicationContext context, String code, Long target) {
+        BuyerDO buyer = context.getBean(BuyerMapper.class).selectByBuyerCode(code);
+        return updateCommand(code, "一级", buyer.getLegalEntityName(), buyer.getCreditCode(), 1, null, target);
+    }
+
+    private static BuyerAccountDO balanceAccount(ConfigurableApplicationContext context, String code) {
+        return context.getBean(BuyerAccountMapper.class).selectByBuyerId(
+                context.getBean(BuyerMapper.class).selectByBuyerCode(code).getId());
+    }
+
+    private static List<AccountLedgerDO> balanceLedgers(ConfigurableApplicationContext context, Long accountId) {
+        return context.getBean(AccountLedgerMapper.class).selectList(new LambdaQueryWrapper<AccountLedgerDO>()
+                .eq(AccountLedgerDO::getAccountId, accountId).orderByAsc(AccountLedgerDO::getId));
+    }
+
+    /** 仅测试使用：在真实账本 INSERT 后注入异常，验证外层事务没有提前提交或独立提交。 */
+    static class AdjustmentLedgerFailureInjector implements BeanPostProcessor {
+        volatile boolean fail;
+
+        @Override
+        public Object postProcessAfterInitialization(Object bean, String name) {
+            if (bean instanceof AccountLedgerWriter writer) {
+                AccountLedgerWriter spy = org.mockito.Mockito.spy(writer);
+                org.mockito.Mockito.doAnswer(invocation -> {
+                    invocation.callRealMethod();
+                    AccountLedgerWriter.LedgerEntry entry = invocation.getArgument(0);
+                    if (fail && "ADJUSTMENT".equals(entry.entryType())) {
+                        throw new IllegalStateException("injected after adjustment ledger insert");
+                    }
+                    return null;
+                }).when(spy).append(any());
+                return spy;
+            }
+            return bean;
         }
     }
 
@@ -274,6 +501,101 @@ class BuyerAdminIntegrationTest {
         }
     }
 
+    /**
+     * 真实组织树按直属关系读取当前名称；改名后立即回显，不缓存旧名称，也不把祖先当上级。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @Test
+    void detailReturnsCurrentDirectParentNameFromRealHierarchy() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            BuyerAdminCommandService command = context.getBean(BuyerAdminCommandService.class);
+            BuyerAdminQueryService query = context.getBean(BuyerAdminQueryService.class);
+            BuyerMapper buyers = context.getBean(BuyerMapper.class);
+            String root = command.create(createCommand(
+                    "名称一级", "名称一级公司", "91110000000000211X", 1, null, 0L));
+            String middle = command.create(createCommand(
+                    "名称二级", "名称二级公司", "91110000000000212X", 2, root, 0L));
+            String child = command.create(createCommand(
+                    "名称三级", "名称三级公司", "91110000000000213X", 3, middle, 0L));
+
+            assertThat(query.get(root)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(null, null);
+            assertThat(query.get(middle)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(root, "名称一级");
+            assertThat(query.get(child)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(middle, "名称二级");
+            command.update(updateCommand(middle, "二级改名后", "名称二级公司",
+                    "91110000000000212X", 2, root, null));
+            assertThat(query.get(child)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(middle, "二级改名后");
+
+            // 仅在独占测试库构造缺失上级，验证无物理外键的历史数据不会阻止详情读取。
+            BuyerDO childRow = buyers.selectByBuyerCode(child);
+            childRow.setParentBuyerId(Long.MAX_VALUE);
+            buyers.updateById(childRow);
+            assertThat(query.get(child)).extracting("parentBuyerCode", "parentBuyerName")
+                    .containsExactly(null, null);
+        }
+    }
+
+    /**
+     * 详情数量只属于当前分销商：归档项目、移除商品、下级及其它分销商数据均不混入；
+     * 独立结算方不改变项目的关联归属。使用真实 MySQL COUNT 与完整迁移验证过滤条件。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @Test
+    void detailCountsOnlyCurrentBuyerNonArchivedProjectsAndActiveProducts() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            BuyerAdminCommandService command = context.getBean(BuyerAdminCommandService.class);
+            BuyerAdminQueryService query = context.getBean(BuyerAdminQueryService.class);
+            BuyerMapper buyerMapper = context.getBean(BuyerMapper.class);
+            BuyerProjectMapper projectMapper = context.getBean(BuyerProjectMapper.class);
+            BuyerProductMapper productMapper = context.getBean(BuyerProductMapper.class);
+            String root = command.create(createCommand(
+                    "数量根分销商", "数量根有限公司", "91110000000000201X", 1, null, 0L));
+            String child = command.create(createCommand(
+                    "数量子分销商", "数量子有限公司", "91110000000000202X", 2, root, 0L));
+            String other = command.create(createCommand(
+                    "数量其它分销商", "数量其它有限公司", "91110000000000203X", 1, null, 0L));
+            Long rootId = buyerMapper.selectByBuyerCode(root).getId();
+            Long childId = buyerMapper.selectByBuyerCode(child).getId();
+            Long otherId = buyerMapper.selectByBuyerCode(other).getId();
+            assertThat(query.get(root)).extracting("projectCount", "skuCount").containsExactly(0L, 0L);
+
+            LocalDateTime now = LocalDateTime.of(2026, 10, 23, 9, 0);
+            for (BuyerProjectStatus status : BuyerProjectStatus.values()) {
+                insertProject(projectMapper, "PRJ_COUNT_" + status.name(), rootId, status, now);
+            }
+            insertProject(projectMapper, "PRJ_COUNT_CHILD", childId, BuyerProjectStatus.ACTIVE, now);
+            insertProject(projectMapper, "PRJ_COUNT_OTHER", otherId, BuyerProjectStatus.ACTIVE, now);
+            BuyerProjectDO otherProject = projectMapper.selectByProjectCode("PRJ_COUNT_OTHER");
+            otherProject.setSettlementBuyerId(rootId);
+            projectMapper.updateById(otherProject);
+            BuyerProjectDO ownProject = projectMapper.selectByProjectCode("PRJ_COUNT_ACTIVE");
+            ownProject.setSettlementBuyerId(otherId);
+            projectMapper.updateById(ownProject);
+            productMapper.insert(BuyerProductDO.builder().buyerProductCode("BPR_COUNT_1")
+                    .buyerId(rootId).platformSkuId(91001L).status(CatalogEntityStatus.ACTIVE.getCode())
+                    .createdAt(now).updatedAt(now).build());
+            productMapper.insert(BuyerProductDO.builder().buyerProductCode("BPR_COUNT_2")
+                    .buyerId(rootId).platformSkuId(91002L).status(CatalogEntityStatus.ACTIVE.getCode())
+                    .createdAt(now).updatedAt(now).build());
+            productMapper.insert(BuyerProductDO.builder().buyerProductCode("BPR_COUNT_REMOVED")
+                    .buyerId(rootId).platformSkuId(91003L).status(CatalogEntityStatus.ARCHIVED.getCode())
+                    .createdAt(now).updatedAt(now).build());
+            productMapper.insert(BuyerProductDO.builder().buyerProductCode("BPR_COUNT_CHILD")
+                    .buyerId(childId).platformSkuId(91001L).status(CatalogEntityStatus.ACTIVE.getCode())
+                    .createdAt(now).updatedAt(now).build());
+            productMapper.insert(BuyerProductDO.builder().buyerProductCode("BPR_COUNT_OTHER")
+                    .buyerId(otherId).platformSkuId(91001L).status(CatalogEntityStatus.ACTIVE.getCode())
+                    .createdAt(now).updatedAt(now).build());
+
+            assertThat(query.get(root)).extracting("projectCount", "skuCount").containsExactly(4L, 2L);
+            assertThat(query.get(child)).extracting("projectCount", "skuCount").containsExactly(1L, 1L);
+            assertThat(query.get(other)).extracting("projectCount", "skuCount").containsExactly(1L, 1L);
+        }
+    }
+
     private static void insertProject(BuyerProjectMapper projectMapper, String projectCode, Long buyerId,
                                       BuyerProjectStatus status, LocalDateTime now) {
         projectMapper.insert(BuyerProjectDO.builder()
@@ -294,7 +616,8 @@ class BuyerAdminIntegrationTest {
      */
     private static void addsProductAndIgnoresLegacyTemplatePrice(
             ConfigurableApplicationContext context, String buyerCode) {
-        seedCatalog(context.getBean(ProductCatalogCommandService.class));
+        seedCatalog(context.getBean(ProductCatalogCommandService.class), context.getBean(CategoryCommandService.class),
+                new JdbcTemplate(context.getBean("supplyChainDataSource", javax.sql.DataSource.class)));
         PlatformSkuMapper skuMapper = context.getBean(PlatformSkuMapper.class);
         PlatformSettlementPriceMapper l1Mapper = context.getBean(PlatformSettlementPriceMapper.class);
         PlatformSettlementPriceVersionMapper l1VersionMapper =
@@ -407,12 +730,14 @@ class BuyerAdminIntegrationTest {
                 .isEqualTo(legacyTemplateVersion.getId());
     }
 
-    private static void seedCatalog(ProductCatalogCommandService catalog) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories, JdbcTemplate jdbc) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
-        catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
-                "CAT_001", "权益商品", null, 0, 1L));
+        // 根分类显式配置类型，子分类沿用现有继承规则，保证测试数据满足当前分类契约。
+        categories.create(new CategoryCommandService.CreateCommand(
+                "CAT_001", "权益商品", "MOVIE", null, null, 0,
+                CategoryVisibility.VISIBLE.getCode(), CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
                 "CAT_001_001", "卡券", "CAT_001", 0, 1L));
@@ -424,11 +749,11 @@ class BuyerAdminIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
+        // 买家定价回归的存量SKU夹具；首次合作自动上架由供给生命周期测试覆盖。
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_001_100'");
     }
 
     private static CreateBuyerCommand levelOne(String name, Long opening) {
@@ -531,7 +856,7 @@ class BuyerAdminIntegrationTest {
                 List.of(),
                 List.of(),
                 opening,
-                1L);
+                1L, "buyer-admin-update-test");
     }
 
     private ConfigurableApplicationContext applicationContext() {
@@ -568,7 +893,10 @@ class BuyerAdminIntegrationTest {
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             AesGcmEnvelopeCrypto.class, ProductCatalogCommandService.class, ProductCenterTestConfiguration.class,
             SettlementPriceResolver.class,
-            BuyerAccountOpeningService.class, AccountLedgerWriter.class,
+            BuyerAccountOpeningService.class,
+            BuyerAccountAdjustmentService.class,
+            FundReservationService.class,
+            AccountLedgerWriter.class,
             BuyerAdminCommandService.class, BuyerAdminQueryService.class,
             BuyerInvoiceService.class,
             BuyerProductCommandService.class, BuyerProductQueryService.class,
@@ -578,6 +906,11 @@ class BuyerAdminIntegrationTest {
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogIdentityProbe.class,
             GenericBatchPricingService.class})
     static class TestConfiguration {
+        @Bean
+        static AdjustmentLedgerFailureInjector adjustmentLedgerFailureInjector() {
+            return new AdjustmentLedgerFailureInjector();
+        }
+
         @Bean
         ObjectMapper objectMapper() {
             return new ObjectMapper().findAndRegisterModules();
