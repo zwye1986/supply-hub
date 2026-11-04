@@ -90,7 +90,7 @@
 
 - 所有金额字段后缀 `Cents`，单位 CNY 分。前端展示「元」时自行 `/100`。
 - 时间 ISO-8601 UTC。列表「日期」筛选项可收 `yyyy-MM-dd'T'HH:mm:ss` 区间；供应商列表的 `updatedFrom/updatedTo` 特按 §5.1 使用 Asia/Shanghai 本地时间，不附加时区、不转换为 UTC，本次不调整其它接口的时间契约。
-- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作/分销/项目商品按 `createdAt` 倒序。
+- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作商品和分销商品按平台 SPU 编码、SKU 编码升序（§5.5、§6.3）；项目商品沿用其独立排序约定。平台商品聚合列表按 SPU 编码升序分页、SKU 编码升序展示，详见商品中心设计 §4.1.9。
 - 响应包在既有 `CommonResult`；分页为 `PageResult{ list, total }`。
 
 ### 3.3 枚举 JSON
@@ -365,6 +365,8 @@ GET /admin-api/supply-chain/suppliers?pageNo=1&pageSize=20&supplierCode=008&sell
 `categoryId` 是查询接口的回显增强字段（2026-09-21 新增，只读）：`productClassification` 为未归档类目编码（`sc_product_category.category_code`）时回填其内部主键，供前端类目树级联组件回显；为封闭枚举名（`ELECTRONICS`/`VIRTUAL_CARD`/`MOVIE_TICKET`）、类目编码已删除或类目已归档时为 `null`（归档即视为不可回显，前端兜底展示编码原样）。批量解析一次查库，不引入 N+1。`PUT` 保存接口不接收该字段，写入口径仍按 `productClassification` 编码提交。
 
 ### 5.5 合作商品
+
+**统一目录排序（2026-11-04）**：GET 列表在数据库分页前按 `spu.spu_code ASC, sku.sku_code ASC, offer.id ASC` 排序，替代历史 `createdAt DESC`。通过 `sc_supplier_offer → sc_platform_sku → sc_platform_spu` 的 LEFT JOIN 获取排序键，仍只返回原供应商未退役 Offer；缺失 SKU/SPU 的历史关联不因排序丢失，空排序键遵循 MySQL ASC 的 NULL 在前规则，同键以 Offer 主键兜底。不新增主数据状态过滤，不改变供货配置筛选、响应字段、价格、评分和计数；筛选后的候选 SKU 集合在分页前参与 SQL。普通分页及 `pageSize=-1` 共用一份过滤与排序 SQL。仍按 Offer/SKU 行分页，同一 SPU 允许跨页；前端不重排，不改为 SPU 分组分页。编码采用数据库现有字符串比较规则，不解析数字，不保证新增合作商品在第一页。与商品中心设计 §4.1.9 及分销商品 §6.3 的目录顺序一致。
 
 - `GET /supply-chain/suppliers/{supplierCode}/offers` 分页，筛选 `sellableCategory`/`productType`/`productClassification`
 - `POST /supply-chain/suppliers/{supplierCode}/offers` body `{ items: [...] }` 批量新增，默认 `PUBLISHED`。未退役的同一 SKU 再提交仍拒绝，不改成更新。新增供应商品选品走 `GET /supply-chain/products/management-page`，并传 `excludeAddedSupplierOffers=true` 与 `supplierCode` 排除未退役供应商品；省略该开关时 `supplierCode` 仍表示只看该供应商已供商品。已退役 SKU 会再次出现。不按供货配置三码收窄，也不改变 `buyerCode` 排除未移除分销商品。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`，供应商不存在返回 `SUPPLIER_NOT_FOUND`。

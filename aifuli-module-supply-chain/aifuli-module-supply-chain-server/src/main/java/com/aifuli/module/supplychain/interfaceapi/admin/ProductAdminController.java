@@ -171,6 +171,7 @@ public class ProductAdminController {
     @PreAuthorize(PRODUCT_QUERY_EXPRESSION)
     @Operation(summary = "管理端分页查询商品聚合列表",
             description = "支撑运营管理端商品列表，以及新增分销商品选品。"
+                    + "按SPU编码升序分页，每个SPU的SKU按SKU编码升序返回，同编码以各自主键升序兜底。"
                     + "keyword 包含匹配 SPU 名称、SPU 编码、副标题、SKU 名称、SKU 编码；只命中 SKU 时不返回未命中规格。"
                     + "普通商品管理列表返回全部未归档 SKU，无正常供应商未退役 Offer 时供应商列表为空、供货价为空；"
                     + "新增分销商品选品只返回至少有一个正常供应商未退役 Offer 的 SKU，供应商列表也只展示正常供应商。"

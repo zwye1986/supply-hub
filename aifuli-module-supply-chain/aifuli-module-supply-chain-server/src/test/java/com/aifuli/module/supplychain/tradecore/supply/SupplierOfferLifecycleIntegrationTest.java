@@ -114,6 +114,89 @@ class SupplierOfferLifecycleIntegrationTest {
     }
     SupplierOfferDO offer() { return offers.selectByNo(offerNo); }
     Long cost() { return eligibility.resolveMinimumSupplyPrices(List.of(1L),context.getBean(SupplyChainDatabaseClock.class).now()).get(1L); }
+
+    /**
+     * 真实 Offer 查询必须先按 SPU/SKU 编码全局排序再分页；创建时间、SKU 主键与编码顺序刻意交错。
+     * 保持按 Offer 计数、原供货范围筛选及历史悬空关联，不因排序改变可见性。
+     * 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#55-合作商品。
+     */
+    @Test void offerPageSortsSpuAndSkuCodesBeforeOfferPagination() {
+        var spus = context.getBean(PlatformSpuMapper.class);
+        var skus = context.getBean(PlatformSkuMapper.class);
+        var firstSpu = spus.selectById(1L);
+        firstSpu.setSpuCode("SPU_SORT_010");
+        spus.updateById(firstSpu);
+        firstSpu.setId(2L);
+        firstSpu.setSpuCode("SPU_SORT_020");
+        firstSpu.setProductType("MOVIE");
+        spus.insert(firstSpu);
+        var sku = skus.selectById(1L);
+        sku.setSkuCode("Z_SORT_002");
+        skus.updateById(sku);
+        sku.setId(2L);
+        sku.setSpuId(2L);
+        sku.setSkuCode("A_SORT_001");
+        skus.insert(sku);
+        sku.setId(3L);
+        sku.setSpuId(1L);
+        sku.setSkuCode("Z_SORT_001");
+        sku.setStatus(CatalogEntityStatus.ARCHIVED.getCode());
+        skus.insert(sku);
+        var firstOffer = offer();
+        firstOffer.setCreatedAt(now.minusDays(2));
+        offers.updateById(firstOffer);
+        for (int id : List.of(2, 3)) {
+            offers.insert(SupplierOfferDO.builder().id((long) id).offerNo("OFR_SORT_" + id)
+                    .offerCode("SORT_" + id).supplierId(1L).platformSkuId((long) id)
+                    .priceMode("FIXED").draftUnitPrice(9000L).commercialRevision(1L)
+                    .status(OfferStatus.PUBLISHED.getCode()).version(0L)
+                    .createdAt(id == 2 ? now : now.minusDays(1)).updatedAt(now).build());
+        }
+        var all = cooperative.page("SUP_1", null, null, null, 1, -1);
+        assertThat(all.getTotal()).isEqualTo(3);
+        assertThat(all.getList()).extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                .containsExactly("Z_SORT_001", "Z_SORT_002", "A_SORT_001");
+        for (int pageNo = 1; pageNo <= 3; pageNo++) {
+            var page = cooperative.page("SUP_1", null, null, null, pageNo, 1);
+            assertThat(page.getTotal()).isEqualTo(3);
+            assertThat(page.getList()).extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                    .containsExactly(List.of("Z_SORT_001", "Z_SORT_002", "A_SORT_001").get(pageNo - 1));
+        }
+        var split = cooperative.page("SUP_1", null, null, null, 2, 1);
+        assertThat(split.getList().getFirst().platformSpuCode()).isEqualTo("SPU_SORT_010");
+        var beyond = cooperative.page("SUP_1", null, null, null, 4, 1);
+        assertThat(beyond.getTotal()).isEqualTo(3);
+        assertThat(beyond.getList()).isEmpty();
+        var filtered = cooperative.page("SUP_1", "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", 1, 1);
+        assertThat(filtered.getTotal()).isEqualTo(2);
+        assertThat(filtered.getList()).extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                .containsExactly("Z_SORT_001");
+        assertThat(cooperative.page("SUP_1", null, "EQUITY_PRODUCT", null, 1, -1).getList())
+                .extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                .containsExactly("Z_SORT_001", "Z_SORT_002");
+        assertThat(cooperative.page("SUP_1", null, "NO_SUCH_TYPE", null, 1, 20).getTotal()).isZero();
+        jdbc.update("UPDATE sc_supplier_offer SET created_at='2099-01-01',updated_at='2099-01-01' WHERE id=2");
+        // 退役记录与其它供应商记录不得计入当前列表；缺失主数据则保留并按 NULL/主键兜底。
+        for (int id : List.of(4, 5, 6, 7)) {
+            offers.insert(SupplierOfferDO.builder().id((long) id).offerNo("OFR_SORT_" + id)
+                    .offerCode("SORT_" + id).supplierId(id == 7 ? 2L : 1L).platformSkuId(900L + id)
+                    .status(id == 6 ? OfferStatus.RETIRED.getCode() : OfferStatus.SUSPENDED.getCode())
+                    .version(0L).createdAt(now.plusDays(id)).updatedAt(now).build());
+        }
+        sku.setId(4L);
+        sku.setSpuId(999L);
+        sku.setSkuCode("MISSING_PARENT");
+        skus.insert(sku);
+        offers.insert(SupplierOfferDO.builder().id(8L).offerNo("OFR_SORT_8").offerCode("SORT_8")
+                .supplierId(1L).platformSkuId(4L).status(OfferStatus.SUSPENDED.getCode())
+                .version(0L).createdAt(now).updatedAt(now).build());
+        var withMissing = cooperative.page("SUP_1", null, null, null, 1, -1);
+        assertThat(withMissing.getTotal()).isEqualTo(6);
+        assertThat(withMissing.getList()).extracting(SupplierCooperativeProductService.OfferListItem::offerNo)
+                .containsExactly("OFR_SORT_4", "OFR_SORT_5", "OFR_SORT_8", "OFR_SORT_3", offerNo, "OFR_SORT_2");
+        assertThat(cooperative.page("SUP_1", null, null, null, 1, 2).getTotal()).isEqualTo(6);
+    }
+
     /** 真实发布后显式消费已提交的任务；技术缺口用例保留任务，恢复后再消费。 */
     void connector(int versionNo) { connector(versionNo, true); }
     void connector(int versionNo, boolean capabilityEnabled) {
