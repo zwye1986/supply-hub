@@ -103,6 +103,127 @@ class ProductCenterIntegrationTest {
     }
 
     /**
+     * 同 SPU 的合作关系按 SKU 隔离：暂停 Offer 仍展示，非正常供应商和退役 Offer 不展示。
+     * HTTP 响应必须包含供应商数组，不能仅靠前端类型声明；夹具在独占 MySQL 事务中回滚。
+     * 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md §4.1.2。
+     */
+    @Test
+    void detailReturnsOnlyNormalCooperativeSuppliersPerSku() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            var manager = context.getBean("supplyChainTransactionManager",
+                    org.springframework.transaction.PlatformTransactionManager.class);
+            var definition = new org.springframework.transaction.support.DefaultTransactionDefinition();
+            definition.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+            var transaction = manager.getTransaction(definition);
+            try {
+                JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+                jdbc.update("""
+                        INSERT INTO sc_platform_spu(id,spu_code,spu_name,brand_id,primary_category_id,
+                            sellable_category,product_type,product_classification,status,created_at,updated_at)
+                        VALUES(9301,'SPU_DETAIL_SUPPLIERS','详情供应商回归',1,1,'EQUITY','EQUITY_PRODUCT','VIRTUAL_CARD',?,NOW(3),NOW(3)),
+                              (9302,'SPU_DETAIL_EMPTY','无规格详情回归',1,1,'EQUITY','EQUITY_PRODUCT','VIRTUAL_CARD',?,NOW(3),NOW(3))
+                        """, CatalogEntityStatus.ACTIVE.getCode(), CatalogEntityStatus.ACTIVE.getCode());
+                jdbc.update("""
+                        INSERT INTO sc_platform_sku(id,sku_code,spu_id,sku_name,fulfillment_type,face_value,
+                            market_price,suggested_sale_price,currency,target_schema_code,target_schema_version,
+                            result_schema_code,result_schema_version,status,created_at,updated_at,suggested_sale_price_rule_json)
+                        VALUES(9301,'SKU_DETAIL_A',9301,'规格甲','VOUCHER_CODE',10000,10000,10000,'CNY',
+                            'VOUCHER_DELIVERY_TARGET',1,'VOUCHER_CODE_RESULT',1,?,NOW(3),NOW(3),'{"mode":"EQUAL_MARKET_PRICE"}'),
+                              (9302,'SKU_DETAIL_B',9301,'规格乙','VOUCHER_CODE',10000,10000,10000,'CNY',
+                            'VOUCHER_DELIVERY_TARGET',1,'VOUCHER_CODE_RESULT',1,?,NOW(3),NOW(3),'{"mode":"EQUAL_MARKET_PRICE"}'),
+                              (9303,'SKU_DETAIL_EMPTY',9301,'无合作规格','VOUCHER_CODE',10000,10000,10000,'CNY',
+                            'VOUCHER_DELIVERY_TARGET',1,'VOUCHER_CODE_RESULT',1,?,NOW(3),NOW(3),'{"mode":"EQUAL_MARKET_PRICE"}')
+                        """, CatalogEntityStatus.ACTIVE.getCode(), CatalogEntityStatus.ACTIVE.getCode(),
+                        CatalogEntityStatus.DRAFT.getCode());
+                jdbc.update("""
+                        INSERT INTO sc_supplier(id,supplier_code,supplier_name,short_name,supplier_type,status,created_at,updated_at)
+                        VALUES(9301,'SUP_DETAIL_A','正常甲','正常甲','STANDARD_SUPPLIER',?,NOW(3),NOW(3)),
+                              (9302,'SUP_DETAIL_B','正常乙','正常乙','STANDARD_SUPPLIER',?,NOW(3),NOW(3)),
+                              (9303,'SUP_DETAIL_RETIRED','仅退役合作','仅退役合作','STANDARD_SUPPLIER',?,NOW(3),NOW(3)),
+                              (9304,'SUP_DETAIL_PAUSED','暂停供应商','暂停供应商','STANDARD_SUPPLIER',?,NOW(3),NOW(3)),
+                              (9305,'SUP_DETAIL_BLACK','黑名单供应商','黑名单供应商','STANDARD_SUPPLIER',?,NOW(3),NOW(3)),
+                              (9306,'SUP_DETAIL_ARCHIVED','归档供应商','归档供应商','STANDARD_SUPPLIER',?,NOW(3),NOW(3))
+                        """, SupplierStatus.ACTIVE.getCode(), SupplierStatus.ACTIVE.getCode(), SupplierStatus.ACTIVE.getCode(),
+                        SupplierStatus.SUSPENDED.getCode(), SupplierStatus.BLACKLIST.getCode(), SupplierStatus.ARCHIVED.getCode());
+                jdbc.update("""
+                        INSERT INTO sc_supplier_offer(id,offer_no,offer_code,supplier_id,platform_sku_id,status,created_at,updated_at)
+                        VALUES(9301,'OFR_DETAIL_A','OFR_DETAIL_A',9301,9301,?,NOW(3),NOW(3)),
+                              (9302,'OFR_DETAIL_B','OFR_DETAIL_B',9302,9301,?,NOW(3),NOW(3)),
+                              (9303,'OFR_DETAIL_RETIRED','OFR_DETAIL_RETIRED',9303,9301,?,NOW(3),NOW(3)),
+                              (9304,'OFR_DETAIL_PAUSED','OFR_DETAIL_PAUSED',9304,9301,?,NOW(3),NOW(3)),
+                              (9305,'OFR_DETAIL_BLACK','OFR_DETAIL_BLACK',9305,9301,?,NOW(3),NOW(3)),
+                              (9306,'OFR_DETAIL_ARCHIVED','OFR_DETAIL_ARCHIVED',9306,9301,?,NOW(3),NOW(3)),
+                              (9307,'OFR_DETAIL_OTHER_SKU','OFR_DETAIL_OTHER_SKU',9302,9302,?,NOW(3),NOW(3))
+                        """, OfferStatus.PUBLISHED.getCode(), OfferStatus.SUSPENDED.getCode(), OfferStatus.RETIRED.getCode(),
+                        OfferStatus.PUBLISHED.getCode(), OfferStatus.PUBLISHED.getCode(), OfferStatus.PUBLISHED.getCode(),
+                        OfferStatus.PUBLISHED.getCode());
+                // 正常甲是唯一有效成本；更低的暂停/退役/非正常供给不能改变最低有效供货价。
+                jdbc.update("""
+                        UPDATE sc_supplier_offer SET commercial_revision=1,price_mode='FIXED',
+                            draft_unit_price=CASE WHEN id=9301 THEN 8700 ELSE 100 END,
+                            external_sku_code=offer_code,offer_supply_mode='API_DIRECT',draft_min_quantity=1,draft_max_quantity=10
+                        WHERE id IN (9301,9302,9303,9304,9305,9306)
+                        """);
+
+                ProductCatalogQueryService queries = context.getBean(ProductCatalogQueryService.class);
+                MockMvc mvc = MockMvcBuilders.standaloneSetup(new ProductAdminController(queries,
+                        context.getBean(ProductCatalogCommandService.class), null)).build();
+                ObjectMapper json = context.getBean(ObjectMapper.class);
+                JsonNode detail = json.readTree(mvc.perform(MockMvcRequestBuilders.get(
+                                "/supply-chain/products/spus/SPU_DETAIL_SUPPLIERS"))
+                        .andExpect(MockMvcResultMatchers.status().isOk())
+                        .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0))
+                        .andReturn().getResponse().getContentAsString()).get("data");
+                JsonNode expectedA = json.readTree("""
+                        [{"supplierCode":"SUP_DETAIL_A","supplierName":"正常甲"},
+                         {"supplierCode":"SUP_DETAIL_B","supplierName":"正常乙"}]
+                        """);
+                JsonNode expectedB = json.readTree("""
+                        [{"supplierCode":"SUP_DETAIL_B","supplierName":"正常乙"}]
+                        """);
+                assertThat(detail.get("skus")).hasSize(3);
+                assertThat(detail.get("skus").get(0).get("suppliers"))
+                        .as("详情必须返回正常合作供应商，包括暂停但未退役的 Offer")
+                        .isNotNull();
+                for (JsonNode sku : detail.get("skus")) {
+                    String code = sku.get("skuCode").asText();
+                    JsonNode expected = switch (code) {
+                        case "SKU_DETAIL_A" -> expectedA;
+                        case "SKU_DETAIL_B" -> expectedB;
+                        default -> json.createArrayNode();
+                    };
+                    assertThat(sku.get("suppliers").isArray()).isTrue();
+                    assertThat(sku.get("suppliers")).containsExactlyInAnyOrderElementsOf(expected);
+                    if (code.equals("SKU_DETAIL_A")) {
+                        assertThat(sku.get("supplyPrice").asLong()).isEqualTo(8700L);
+                    } else {
+                        assertThat(sku.get("supplyPrice").isNull()).isTrue();
+                    }
+                }
+                JsonNode page = json.readTree(mvc.perform(MockMvcRequestBuilders.get(
+                                "/supply-chain/products/management-page").param("keyword", "SPU_DETAIL_SUPPLIERS"))
+                        .andExpect(MockMvcResultMatchers.status().isOk())
+                        .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0))
+                        .andReturn().getResponse().getContentAsString()).get("data");
+                assertThat(page.get("total").asInt()).isEqualTo(1);
+                assertThat(page.get("list").get(0).get("skus")).hasSize(3);
+                for (int i = 0; i < 3; i++) {
+                    assertThat(page.get("list").get(0).get("skus").get(i).get("suppliers"))
+                            .containsExactlyInAnyOrderElementsOf(detail.get("skus").get(i).get("suppliers"));
+                    assertThat(page.get("list").get(0).get("skus").get(i).get("supplyPrice"))
+                            .isEqualTo(detail.get("skus").get(i).get("supplyPrice"));
+                }
+                mvc.perform(MockMvcRequestBuilders.get("/supply-chain/products/spus/SPU_DETAIL_EMPTY"))
+                        .andExpect(MockMvcResultMatchers.status().isOk())
+                        .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0))
+                        .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus").isEmpty());
+            } finally {
+                manager.rollback(transaction);
+            }
+        }
+    }
+
+    /**
      * 编码与主键、更新时间反序：SPU 分页不能截断嵌套 SKU，SKU 也必须按编码而非主键排列。
      * 夹具事务回滚，不占用其它商品中心用例的编号和主数据。
      * 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#419-管理端商品列表聚合查询get-supply-chainproductsmanagement-page。

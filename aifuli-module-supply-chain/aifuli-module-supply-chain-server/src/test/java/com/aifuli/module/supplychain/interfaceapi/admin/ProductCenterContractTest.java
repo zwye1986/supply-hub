@@ -386,7 +386,7 @@ class ProductCenterContractTest {
                 "描述", "DIRECT_RECHARGE",
                 10_000L, 9_700L, 10_500L, null, false, null, 1L, 10L,
                 true, "DAY", 1L, false, true, "DAY", 1L, 1000L,
-                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false, null, null);
+                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false, null, List.of(), null);
 
         JsonNode json = new ObjectMapper().valueToTree(sku);
 
@@ -407,7 +407,7 @@ class ProductCenterContractTest {
         SkuDetail sku = new SkuDetail("SKU_1", "规格", null, null, "描述", "DIRECT_RECHARGE",
                 10_000L, 9_700L, 10_500L, null, false, null, 1L, 10L,
                 true, "DAY", 1L, false, true, "DAY", 1L, 0L,
-                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false, null, null);
+                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false, null, List.of(), null);
         JsonNode skuJson = mapper.valueToTree(sku);
         assertThat(skuJson.get("status").isTextual()).isTrue();
         assertThat(skuJson.get("status").asText()).isEqualTo("0");
@@ -569,6 +569,14 @@ class ProductCenterContractTest {
         assertRecordComponentsDocumented(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.SupplierSimpleInfo.class);
         assertRecordComponentsDocumented(OfferFulfillmentScoreService.SkuFulfillmentScoreView.class);
         assertRecordComponentsDocumented(OfferFulfillmentScoreService.SkuScoreItem.class);
+
+        Map<String, io.swagger.v3.oas.models.media.Schema> schemas = ModelConverters.getInstance().readAll(SkuDetail.class);
+        var suppliers = (io.swagger.v3.oas.models.media.Schema<?>) schemas.get("SkuDetail").getProperties().get("suppliers");
+        assertThat(suppliers).isInstanceOf(io.swagger.v3.oas.models.media.ArraySchema.class);
+        assertThat(suppliers.getReadOnly()).isTrue();
+        assertThat(suppliers.getItems().get$ref()).isEqualTo("#/components/schemas/SupplierSimpleInfo");
+        assertThat(schemas.get("SupplierSimpleInfo").getProperties().keySet())
+                .containsExactlyInAnyOrder("supplierCode", "supplierName");
     }
 
     /** 商品列表两个字典筛选参数必须明确 SKU 状态口径及对应字典类型。 */
