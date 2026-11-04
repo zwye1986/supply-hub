@@ -540,6 +540,9 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
   * SPU 完整信息：编码、名称、副标题、品牌内部主键（`brandId`）、品牌业务编码（`brandCode`）、品牌名称（`brandName`）、主分类、辅助分类列表、三码、封面图、轮播图列表、图文详情、配送模式、履约方式（`fulfillmentType` 与 `fulfillmentTypeDisplay`）、起购/限购、状态、以及从首个 SKU 投影的每人/每订单/绑定手机号限购（d35）。
   * `status` 等数据字典码 JSON 必须是字符串（d36），例如草稿 `"0"`、启用 `"10"`、停用 `"20"`。
   * `skus: List<SkuDetailVO>`：挂载的每个 SKU 详情（编码、名称、主图、详情图、描述、履约模式、面值、市场价、销售建议价与规则、税务展示、起购/限购、每人/每订单/绑定手机号限购、SKU库存数量、有效可售状态、只读 schema 配置等）。SKU `status` 同样返回字符串。主图/详情图除 `mainImageUrl`/`detailImageUrls` 外，必须再输出同值别名 `picUrl`/`detailPics`（d35），供管理端编辑表单按提交字段回填。`skuInventory` 回显 `sc_platform_sku.sku_inventory`（d38）。
+  * **供应商补齐（2026-11-04，禅道164）**：每个 SKU 增加只读 `suppliers: List<SupplierSimpleInfo>`，元素仅含 `supplierCode`、`supplierName`，复用 §4.1.9 列表模型和展示口径：仅关联该 SKU 的未退役 Offer，且供应商状态为 `ACTIVE`。暂停但未退役的 Offer 仍可证明合作关系，不要求已有有效供货价或已发布履约版本；退役 Offer、暂停/黑名单/归档供应商不展示。没有符合条件的关联时显式返回 `[]`，不省略字段、不返回 `null`，不同 SKU 的关联不可混合。
+  * 列表与详情共用应用服务内的批量供应商展示投影：整批 SKU 查询一次未退役 Offer，再批量读取其供应商并过滤 `ACTIVE`；不逐 SKU 查询，不增加 Mapper SQL 或跨模块依赖。不修改列表的商品准入、分页、SKU/供应商既有顺序或价格计算，保留 `supplyPrice` 的最低有效供货价口径及 `null`/真实0语义。供应商数组表示合作关系，不表示最低价来源。
+  * 本次只增加响应字段，不改变复合保存请求、权限或数据库结构。前端详情已有 `row.suppliers` 展示及空列表占位，无需增加请求或从列表缓存拼接；发布后仍须实际页面验收。回归覆盖同 SPU 多 SKU 不串关联、正常供应商多条合作、暂停 Offer、退役 Offer、非正常供应商、空关联及无 SKU，契约检查实际 JSON 空数组/编码/名称；列表和供应价原有回归必须保持。
 
 #### 4.1.3 SPU+SKU 复合创建：`POST /supply-chain/products/spus`
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_CREATE_EXPRESSION`。

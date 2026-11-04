@@ -137,9 +137,10 @@ public class ProductCatalogQueryService {
         ProductCategoryDO category = spu.getPrimaryCategoryId() == null ? null
                 : categoryMapper.selectById(spu.getPrimaryCategoryId());
         List<PlatformSkuDO> detailSkus = skus(List.of(spu.getId()), null);
+        List<Long> skuIds = detailSkus.stream().map(PlatformSkuDO::getId).toList();
+        Map<Long, List<SupplierSimpleInfo>> suppliers = suppliersBySkuIds(skuIds);
         LocalDateTime now = databaseClock.now();
-        Map<Long, Long> supplyPrices = eligibilityService.resolveMinimumSupplyPrices(
-                detailSkus.stream().map(PlatformSkuDO::getId).toList(), now);
+        Map<Long, Long> supplyPrices = eligibilityService.resolveMinimumSupplyPrices(skuIds, now);
         Map<Long, Resolution> suggestedPrices = resolveSuggestedPrices(detailSkus, now);
         List<SkuDetail> skus = detailSkus.stream()
                 .map(sku -> new SkuDetail(sku.getSkuCode(), sku.getSkuName(), sku.getMainImageUrl(),
@@ -154,7 +155,8 @@ public class ProductCatalogQueryService {
                         sku.getSkuInventory(),
                         sku.getTargetSchemaCode(), sku.getTargetSchemaVersion(),
                         sku.getResultSchemaCode(), sku.getResultSchemaVersion(), sku.getStatus(),
-                        sellabilityService.isSellable(sku, spu), supplyPrices.get(sku.getId()), suggestedPrices.get(sku.getId())))
+                        sellabilityService.isSellable(sku, spu), supplyPrices.get(sku.getId()),
+                        suppliers.getOrDefault(sku.getId(), List.of()), suggestedPrices.get(sku.getId())))
                 .toList();
         SkuDetail firstSku = skus.isEmpty() ? null : skus.getFirst();
         return new SpuDetail(spu.getSpuCode(), spu.getCodeScopeNo(), spu.getSpuName(), spu.getSubtitle(), spu.getBrandId(),
@@ -173,6 +175,38 @@ public class ProductCatalogQueryService {
                 firstSku == null ? null : firstSku.phoneBindLimitPeriod(),
                 firstSku == null ? null : firstSku.phoneBindLimitQuantity(),
                 skus, spu.getCreatedAt(), spu.getUpdatedAt());
+    }
+
+    /**
+     * 列表与详情共用的 SKU 合作供应商投影，批量读取避免逐规格查库。
+     * 未退役 Offer 证明合作关系，不要求其已生效或已有履约版本；供货价另走既有解析。
+     * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#412-spu-详情查询get-supply-chainproductsspusspucode}。
+     */
+    private Map<Long, List<SupplierSimpleInfo>> suppliersBySkuIds(List<Long> skuIds) {
+        if (skuIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<SupplierOfferDO> offers = offerMapper.selectList(new LambdaQueryWrapper<SupplierOfferDO>()
+                .in(SupplierOfferDO::getPlatformSkuId, skuIds)
+                .ne(SupplierOfferDO::getStatus, OfferStatus.RETIRED.getCode()));
+        List<Long> supplierIds = offers.stream().map(SupplierOfferDO::getSupplierId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (supplierIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, SupplierDO> activeSuppliers = supplierMapper.selectBatchIds(supplierIds).stream()
+                .filter(supplier -> supplier.getStatus() != null
+                        && supplier.getStatus() == SupplierStatus.ACTIVE.getCode())
+                .collect(Collectors.toMap(SupplierDO::getId, supplier -> supplier, (a, b) -> a));
+        Map<Long, List<SupplierSimpleInfo>> result = new HashMap<>();
+        for (SupplierOfferDO offer : offers) {
+            SupplierDO supplier = offer.getSupplierId() == null ? null : activeSuppliers.get(offer.getSupplierId());
+            if (supplier != null) {
+                result.computeIfAbsent(offer.getPlatformSkuId(), ignored -> new ArrayList<>())
+                        .add(new SupplierSimpleInfo(supplier.getSupplierCode(), supplier.getSupplierName()));
+            }
+        }
+        return result;
     }
 
     /**
@@ -431,6 +465,8 @@ public class ProductCatalogQueryService {
             @Schema(description = "SKU管理状态：0草稿，10启用，20停用；字典值以字符串返回", type = "string") Short status,
             @Schema(description = "SPU与SKU均启用时为true") boolean effectiveSellable,
             @Schema(description = "当前最低有效供货价，单位CNY分；没有有效供给时为空，0是有效价格") Long supplyPrice,
+            @Schema(description = "正常状态供应商列表；关联该SKU的未退役Offer，无符合条件的供应商时为空数组",
+                    accessMode = Schema.AccessMode.READ_ONLY) List<SupplierSimpleInfo> suppliers,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
@@ -653,30 +689,7 @@ public class ProductCatalogQueryService {
         Map<Long, List<PlatformSkuDO>> spuSkuMap = skus.stream().collect(Collectors.groupingBy(PlatformSkuDO::getSpuId));
 
         List<Long> skuIds = skus.stream().map(PlatformSkuDO::getId).filter(Objects::nonNull).toList();
-        Map<Long, List<SupplierOfferDO>> skuOfferMap = Collections.emptyMap();
-        Map<Long, SupplierDO> supplierMap = Collections.emptyMap();
-        if (!skuIds.isEmpty()) {
-            List<SupplierOfferDO> offers = offerMapper.selectList(new LambdaQueryWrapper<SupplierOfferDO>()
-                    .in(SupplierOfferDO::getPlatformSkuId, skuIds)
-                    .ne(SupplierOfferDO::getStatus, (short) 90));
-            List<Long> supplierIds = offers.stream().map(SupplierOfferDO::getSupplierId).filter(Objects::nonNull).distinct().toList();
-            if (!supplierIds.isEmpty()) {
-                supplierMap = supplierMapper.selectBatchIds(supplierIds).stream()
-                        .filter(supplier -> supplier.getStatus() != null
-                                && supplier.getStatus() == SupplierStatus.ACTIVE.getCode())
-                        .collect(Collectors.toMap(SupplierDO::getId, s -> s, (a, b) -> a));
-            }
-
-            Map<Long, SupplierDO> activeSupplierMap = supplierMap;
-            List<SupplierOfferDO> activeSupplierOffers = offers.stream()
-                    .filter(offer -> offer.getSupplierId() != null
-                            && activeSupplierMap.containsKey(offer.getSupplierId()))
-                    .toList();
-            skuOfferMap = activeSupplierOffers.stream()
-                    .collect(Collectors.groupingBy(SupplierOfferDO::getPlatformSkuId));
-
-
-        }
+        Map<Long, List<SupplierSimpleInfo>> suppliersBySku = suppliersBySkuIds(skuIds);
 
         // 5. 组装结果
         Map<Long, Long> minimumPrices = eligibilityService.resolveMinimumSupplyPrices(skuIds, now);
@@ -699,16 +712,8 @@ public class ProductCatalogQueryService {
                 if (keyword != null && !spuKeywordHit && !keywordMatch.skuIds().contains(sku.getId())) {
                     continue;
                 }
-                List<SupplierOfferDO> skuOffers = skuOfferMap.getOrDefault(sku.getId(), List.of());
                 Long minSupplyPrice = minimumPrices.get(sku.getId());
-                List<SupplierSimpleInfo> suppliers = new ArrayList<>();
-                for (SupplierOfferDO offer : skuOffers) {
-                    SupplierDO s = offer.getSupplierId() == null ? null : supplierMap.get(offer.getSupplierId());
-                    if (s != null) {
-                        suppliers.add(new SupplierSimpleInfo(s.getSupplierCode(), s.getSupplierName()));
-                    }
-
-                }
+                List<SupplierSimpleInfo> suppliers = suppliersBySku.getOrDefault(sku.getId(), List.of());
 
                 Long supplyPriceExclusive = null;
                 Long taxAmount = null;
