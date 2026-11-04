@@ -18,7 +18,8 @@ public interface BuyerProductMapper extends BaseMapperX<BuyerProductDO> {
     }
 
     /**
-     * 项目选品的名称/编号及主类目筛选涉及 SKU、SPU 与项目目录，LambdaQueryWrapper 无法表达多表关联。
+     * 分销商品列表及项目选品共用查询：筛选后按SPU编码、SKU编码、分销商品主键升序，再分页。
+     * 编码排序、名称/编号及主类目筛选涉及SKU、SPU与项目目录，LambdaQueryWrapper无法表达多表关联。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#63-分销商品}。
      */
     IPage<BuyerProductDO> selectPageForProjectSelection(IPage<BuyerProductDO> page,

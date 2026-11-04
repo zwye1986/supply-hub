@@ -628,6 +628,7 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
 #### 4.1.9 管理端商品列表聚合查询：`GET /supply-chain/products/management-page`
 * **设计目的**：支撑商品管理后台原型中「SPU 包含多 SKU 行内平铺展开」、「复杂多维度组合检索」与「供货价、税率、税额、供应商换行展示及总库存聚合展示」，避免前端逐条查询详情造成数百次网络请求。
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_QUERY_EXPRESSION`。
+* **统一目录排序（2026-11-04）**：SPU 主查询在数据库分页前按 `spu_code ASC, id ASC` 排序，替代 `updated_at DESC, id DESC`；每个 SPU 的 SKU 明细按 `sku_code ASC, id ASC` 排序，替代 SKU 主键升序。按数据库现有字符串排序规则比较永久业务编码，不解析编号、不改写历史编码。商品管理、供应商选品、分销商选品及全部筛选分支共用此顺序，创建/更新时间不参与排序。仍按 SPU 分页及计数，SKU 嵌套结构、供应商数组、准入、价格、筛选和 `pageSize=-1` 语义不变；前端顺序展开即可，无需本地重排。合作商品的同口径排序及按 Offer 分页见管理端 API 设计 §5.5。
 * **Query 参数**：
   * `keyword` (String, 可选): 包含匹配 SPU 编码、SPU 名称、副标题、SKU 名称、SKU 编码。省略或空白不筛选。SPU 文本命中时返回该 SPU 下符合其它 SKU 条件的规格；只命中 SKU 时不返回同 SPU 下未命中的规格。
   * `productType` (`List<String>`, 可选): 商品类型编码，可多选。兼容单个 `productType=PT_CARD`；多个使用重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B`。规范化时 trim、丢空白、去重并保持传入顺序；多个类型为 OR（`product_type IN (...)`）。显式传入时覆盖 `tabCode` 解出的类型；未传、空列表或全空白不按类型过滤。筛选参数不校验类型是否存在。

@@ -317,7 +317,8 @@ public class SupplierAdminController {
     @GetMapping("/{supplierCode}/offers")
     @PreAuthorize(SUPPLIER_QUERY_EXPRESSION)
     @Operation(summary = "合作商品列表（不含已移除）",
-            description = "分页，默认 pageNo=1 pageSize=20，按 createdAt 倒序。可筛 sellableCategory/productType/productClassification。"
+            description = "按合作商品行分页，默认 pageNo=1 pageSize=20，按平台SPU编码、SKU编码、Offer主键升序。"
+                    + "同一SPU允许跨页。可筛 sellableCategory/productType/productClassification。"
                     + "身份用 supplierCode。金额单位 CNY 分。含可空稳定性/时效性评分。不暴露 DO。")
     public CommonResult<PageResult<OfferListItem>> listOffers(
             @PathVariable String supplierCode,

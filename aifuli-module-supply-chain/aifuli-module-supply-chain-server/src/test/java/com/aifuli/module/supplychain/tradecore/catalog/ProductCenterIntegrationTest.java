@@ -102,6 +102,78 @@ class ProductCenterIntegrationTest {
         }
     }
 
+    /**
+     * 编码与主键、更新时间反序：SPU 分页不能截断嵌套 SKU，SKU 也必须按编码而非主键排列。
+     * 夹具事务回滚，不占用其它商品中心用例的编号和主数据。
+     * 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#419-管理端商品列表聚合查询get-supply-chainproductsmanagement-page。
+     */
+    @Test
+    void managementPageSortsSpuAndSkuCodesBeforeSpuPagination() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            var transaction = new org.springframework.transaction.support.TransactionTemplate(
+                    context.getBean("supplyChainTransactionManager", org.springframework.transaction.PlatformTransactionManager.class));
+            transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+            transaction.executeWithoutResult(status -> {
+                status.setRollbackOnly();
+                JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+                jdbc.update("""
+                        INSERT INTO sc_platform_spu(id,spu_code,spu_name,brand_id,primary_category_id,
+                            sellable_category,product_type,product_classification,status,created_at,updated_at)
+                        VALUES(9101,'SPU_SORT_020','目录排序乙',1,1,'EQUITY','EQUITY_PRODUCT','VIRTUAL_CARD',?,NOW(3),NOW(3)),
+                              (9102,'SPU_SORT_010','目录排序甲',1,1,'EQUITY','EQUITY_PRODUCT','VIRTUAL_CARD',?,NOW(3),'2026-01-01')
+                        """, CatalogEntityStatus.ACTIVE.getCode(), CatalogEntityStatus.ACTIVE.getCode());
+                jdbc.update("""
+                        INSERT INTO sc_platform_sku(id,sku_code,spu_id,sku_name,fulfillment_type,face_value,
+                            market_price,suggested_sale_price,currency,target_schema_code,target_schema_version,
+                            result_schema_code,result_schema_version,status,created_at,updated_at,suggested_sale_price_rule_json)
+                        VALUES(9101,'Z_SORT_002',9102,'目录排序甲二','VOUCHER_CODE',10000,10000,10000,'CNY',
+                            'VOUCHER_DELIVERY_TARGET',1,'VOUCHER_CODE_RESULT',1,?,NOW(3),NOW(3),'{"mode":"EQUAL_MARKET_PRICE"}'),
+                              (9102,'A_SORT_001',9101,'目录排序乙一','VOUCHER_CODE',10000,10000,10000,'CNY',
+                            'VOUCHER_DELIVERY_TARGET',1,'VOUCHER_CODE_RESULT',1,?,NOW(3),NOW(3),'{"mode":"EQUAL_MARKET_PRICE"}'),
+                              (9103,'Z_SORT_001',9102,'目录排序甲一','VOUCHER_CODE',10000,10000,10000,'CNY',
+                            'VOUCHER_DELIVERY_TARGET',1,'VOUCHER_CODE_RESULT',1,?,NOW(3),NOW(3),'{"mode":"EQUAL_MARKET_PRICE"}')
+                        """, CatalogEntityStatus.ACTIVE.getCode(), CatalogEntityStatus.ACTIVE.getCode(),
+                        CatalogEntityStatus.DRAFT.getCode());
+                var queries = context.getBean(ProductCatalogQueryService.class);
+                var first = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                        null, "目录排序", null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, 1, 1, null, null));
+                assertThat(first.getTotal()).isEqualTo(2);
+                assertThat(first.getList()).extracting(ProductCatalogQueryService.ProductManagementSpuItem::spuCode)
+                        .containsExactly("SPU_SORT_010");
+                assertThat(first.getList().getFirst().skus())
+                        .extracting(ProductCatalogQueryService.ProductManagementSkuItem::skuCode)
+                        .containsExactly("Z_SORT_001", "Z_SORT_002");
+                var second = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                        null, "目录排序", List.of("EQUITY_PRODUCT"), null, null, null, null, null,
+                        null, null, null, null, null, null, null, 2, 1, null, null));
+                assertThat(second.getTotal()).isEqualTo(2);
+                assertThat(second.getList()).extracting(ProductCatalogQueryService.ProductManagementSpuItem::spuCode)
+                        .containsExactly("SPU_SORT_020");
+                var all = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                        null, "目录排序", null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, 1, -1, null, null));
+                assertThat(all.getTotal()).isEqualTo(2);
+                assertThat(all.getList()).flatExtracting(ProductCatalogQueryService.ProductManagementSpuItem::skus)
+                        .extracting(ProductCatalogQueryService.ProductManagementSkuItem::skuCode)
+                        .containsExactly("Z_SORT_001", "Z_SORT_002", "A_SORT_001");
+                jdbc.update("UPDATE sc_platform_spu SET updated_at='2099-01-01' WHERE id=9101");
+                var filtered = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                        null, "目录排序", null, null, null, CatalogEntityStatus.ACTIVE.getCode(), null, null,
+                        null, null, null, null, null, null, null, 1, 20, null, null));
+                assertThat(filtered.getTotal()).isEqualTo(2);
+                assertThat(filtered.getList()).flatExtracting(ProductCatalogQueryService.ProductManagementSpuItem::skus)
+                        .extracting(ProductCatalogQueryService.ProductManagementSkuItem::skuCode)
+                        .containsExactly("Z_SORT_002", "A_SORT_001");
+                var empty = queries.managementPage(new ProductCatalogQueryService.ProductManagementPageQuery(
+                        null, "目录排序", null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, 3, 1, null, null));
+                assertThat(empty.getTotal()).isEqualTo(2);
+                assertThat(empty.getList()).isEmpty();
+            });
+        }
+    }
+
     @Test
     void persistsCompositeProductAndReadsStableManagementProjections() throws Exception {
         try (ConfigurableApplicationContext context = applicationContext()) {
