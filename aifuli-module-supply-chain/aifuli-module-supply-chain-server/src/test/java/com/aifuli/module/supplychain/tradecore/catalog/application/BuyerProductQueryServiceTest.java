@@ -1,7 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
 import com.aifuli.framework.common.exception.ServiceException;
-import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
@@ -33,7 +32,6 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPric
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -111,8 +109,8 @@ class BuyerProductQueryServiceTest {
                 .marketPrice(10000L).suggestedSalePrice(99999L)
                 .suggestedSalePriceRuleJson(ProductCatalogQueryServiceTest.supplyRule()).build();
         when(skuMapper.selectById(11L)).thenReturn(sku);
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(
-                BuyerProductDO.builder().id(31L).buyerId(9L).platformSkuId(11L).buyerProductCode("BP").build()), 1L));
+        stubPage(List.of(BuyerProductDO.builder().id(31L).buyerId(9L).platformSkuId(11L)
+                .buyerProductCode("BP").build()), 1L);
         var resolver = new com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver(
                 mock(com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService.class),
                 mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.SkuSuggestedPriceStateMapper.class));
@@ -136,7 +134,7 @@ class BuyerProductQueryServiceTest {
 
     @Test
     void blankProductTypeDoesNotNarrowCandidates() {
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(), 0L));
+        stubPage(List.of(), 0L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of("  ", ","), null, null);
@@ -151,29 +149,20 @@ class BuyerProductQueryServiceTest {
     void projectFilterExcludesOnlyCurrentProjectAvailableListingsBeforePagination() {
         when(projectMapper.selectByProjectCode("PRJ_A")).thenReturn(
                 BuyerProjectDO.builder().id(50L).buyerId(9L).build());
-        when(listingMapper.selectList(any())).thenReturn(List.of(
-                ProjectListingDO.builder().projectId(50L).buyerProductId(31L)
-                        .status(ProjectListingStatus.AVAILABLE.getCode()).build()));
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(), 1L));
+        stubPage(List.of(), 1L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of(), "PRJ_A", 2, 10);
 
         assertThat(page.getTotal()).isEqualTo(1L);
-        ArgumentCaptor<LambdaQueryWrapper<ProjectListingDO>> listingQuery =
-                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(listingMapper).selectList(listingQuery.capture());
-        assertThat(listingQuery.getValue().getSqlSegment()).contains("project_id", "status");
-        assertThat(listingQuery.getValue().getParamNameValuePairs().values())
-                .contains(50L, ProjectListingStatus.AVAILABLE.getCode());
-        ArgumentCaptor<PageParam> pageParam = ArgumentCaptor.forClass(PageParam.class);
-        ArgumentCaptor<LambdaQueryWrapper<BuyerProductDO>> productQuery =
-                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(productMapper).selectPage(pageParam.capture(), productQuery.capture());
-        assertThat(pageParam.getValue().getPageNo()).isEqualTo(2);
-        assertThat(pageParam.getValue().getPageSize()).isEqualTo(10);
-        assertThat(productQuery.getValue().getSqlSegment()).contains("NOT IN");
-        assertThat(productQuery.getValue().getParamNameValuePairs().values()).contains(9L, 31L);
+        ArgumentCaptor<Page<BuyerProductDO>> pageParam = ArgumentCaptor.forClass(Page.class);
+        verify(productMapper).selectPageForProjectSelection(pageParam.capture(),
+                org.mockito.ArgumentMatchers.eq(9L), any(), org.mockito.ArgumentMatchers.eq(List.of()),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(50L),
+                org.mockito.ArgumentMatchers.eq(ProjectListingStatus.AVAILABLE.getCode()));
+        assertThat(pageParam.getValue().getCurrent()).isEqualTo(2);
+        assertThat(pageParam.getValue().getSize()).isEqualTo(10);
     }
 
     @Test
@@ -186,12 +175,12 @@ class BuyerProductQueryServiceTest {
                 .extracting(ex -> ((ServiceException) ex).getCode())
                 .isEqualTo(PROJECT_NOT_FOUND.getCode());
         verify(listingMapper, never()).selectList(any());
-        verify(productMapper, never()).selectPage(any(PageParam.class), any());
+        verify(productMapper, never()).selectPageForProjectSelection(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void omittedProjectKeepsBuyerProductPageUnfiltered() {
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(), 0L));
+        stubPage(List.of(), 0L);
 
         service.page("BYR_A", List.of(), null, 1, 20);
 
@@ -223,7 +212,6 @@ class BuyerProductQueryServiceTest {
                 org.mockito.ArgumentMatchers.eq("电影!%!_!!"), categoryIds.capture(),
                 org.mockito.ArgumentMatchers.eq(50L), any());
         assertThat(categoryIds.getValue()).containsExactly(100L, 101L, 102L);
-        verify(productMapper, never()).selectPage(any(PageParam.class), any());
         verify(listingMapper, never()).selectList(any());
     }
 
@@ -242,23 +230,22 @@ class BuyerProductQueryServiceTest {
 
     @Test
     void unknownProductTypeReturnsEmptyPage() {
-        stubCatalog(false);
+        stubPage(List.of(), 0L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of("MOVIE"), 1, 20);
 
         assertThat(page.getList()).isEmpty();
         assertThat(page.getTotal()).isEqualTo(0L);
-        verify(productMapper, never()).selectPage(any(PageParam.class), any());
-        assertThat(capturedSpuQuery().getParamNameValuePairs().values()).contains("MOVIE");
+        verify(productMapper).selectPageForProjectSelection(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(List.of("MOVIE")), any(), any(), any(), any());
     }
 
     @Test
     void productTypeKeepsOnlyMatchingSku() {
-        stubCatalog(true);
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("MOVIE_100").spuId(21L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder()
@@ -271,31 +258,27 @@ class BuyerProductQueryServiceTest {
         assertThat(page.getTotal()).isEqualTo(1L);
         assertThat(page.getList()).extracting(BuyerProductQueryService.BuyerProductListItem::productType)
                 .containsExactly("MOVIE");
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<LambdaQueryWrapper<BuyerProductDO>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(productMapper).selectPage(any(PageParam.class), captor.capture());
-        assertThat(captor.getValue().getSqlSegment()).contains("IN");
-        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(11L);
-        assertThat(capturedSpuQuery().getParamNameValuePairs().values()).contains("MOVIE", "FOOD");
+        verify(productMapper).selectPageForProjectSelection(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(List.of("MOVIE", "FOOD")), any(), any(), any(), any());
     }
 
     @Test
     void commaSeparatedProductTypesUseInClause() {
-        stubCatalog(false);
+        stubPage(List.of(), 0L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of(" MOVIE, FOOD "), 1, 20);
 
         assertThat(page.getList()).isEmpty();
-        assertThat(capturedSpuQuery().getSqlSegment()).contains("IN");
-        assertThat(capturedSpuQuery().getParamNameValuePairs().values()).contains("MOVIE", "FOOD");
+        verify(productMapper).selectPageForProjectSelection(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(List.of("MOVIE", "FOOD")), any(), any(), any(), any());
     }
 
     @Test
     void listReturnsSkuMarketPriceAndBuyerEffectiveTaxWithoutTaxAmount() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(9600L)
                 .suggestedSalePrice(0L).build());
@@ -327,7 +310,7 @@ class BuyerProductQueryServiceTest {
     void listUsesCurrentGenericBuyerPricingForDistributionPriceAndRule() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(59_900L)
                 .suggestedSalePrice(49_900L).build());
@@ -361,7 +344,7 @@ class BuyerProductQueryServiceTest {
     void inheritedGenericDistributionKeepsPlatformPriceSource() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(59_900L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder().id(21L).build());
@@ -388,7 +371,7 @@ class BuyerProductQueryServiceTest {
     void brokenGenericPlatformReferenceDoesNotExposeLegacyPriceAsCurrent() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).suggestedSalePrice(8_800L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder().id(21L).build());
@@ -417,7 +400,7 @@ class BuyerProductQueryServiceTest {
     void listFallsBackToPlatformTaxForHistoricalBuyerWithoutPricingVersion() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(9600L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder().id(21L).build());
@@ -592,7 +575,7 @@ class BuyerProductQueryServiceTest {
     private void stubOriginalPricing(String json, Integer legacyThreshold, String status) {
         BuyerProductDO product = BuyerProductDO.builder().id(31L).buyerId(9L).platformSkuId(11L)
                 .buyerProductCode("BPD_1").displayThresholdPercent(legacyThreshold).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(listingMapper.selectList(any())).thenReturn(List.of());
         when(buyerPricingMapper.selectByBuyerProductId(31L)).thenReturn(BuyerSkuPricingDO.builder()
                 .id(71L).buyerProductId(31L).currentVersionId(72L).pricingStatus(status).build());
@@ -609,21 +592,8 @@ class BuyerProductQueryServiceTest {
         catch (Exception ex) { throw new AssertionError(ex); }
     }
 
-    private void stubCatalog(boolean spuMatches) {
-        when(productMapper.selectList(any())).thenReturn(List.of(BuyerProductDO.builder()
-                .id(31L).buyerId(9L).platformSkuId(11L).build()));
-        when(skuMapper.selectList(any())).thenReturn(List.of(PlatformSkuDO.builder()
-                .id(11L).spuId(21L).build()));
-        when(spuMapper.selectList(any())).thenReturn(spuMatches
-                ? List.of(PlatformSpuDO.builder().id(21L).productType("MOVIE").build())
-                : List.of());
-    }
-
-    @SuppressWarnings("unchecked")
-    private LambdaQueryWrapper<PlatformSpuDO> capturedSpuQuery() {
-        ArgumentCaptor<LambdaQueryWrapper<PlatformSpuDO>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(spuMapper).selectList(captor.capture());
-        captor.getValue().getSqlSegment();
-        return captor.getValue();
+    private void stubPage(List<BuyerProductDO> products, long total) {
+        when(productMapper.selectPageForProjectSelection(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new Page<BuyerProductDO>(1, 20).setRecords(products).setTotal(total));
     }
 }

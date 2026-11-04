@@ -90,7 +90,7 @@
 
 - 所有金额字段后缀 `Cents`，单位 CNY 分。前端展示「元」时自行 `/100`。
 - 时间 ISO-8601 UTC。列表「日期」筛选项可收 `yyyy-MM-dd'T'HH:mm:ss` 区间；供应商列表的 `updatedFrom/updatedTo` 特按 §5.1 使用 Asia/Shanghai 本地时间，不附加时区、不转换为 UTC，本次不调整其它接口的时间契约。
-- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作/分销/项目商品按 `createdAt` 倒序。
+- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作商品和分销商品按平台 SPU 编码、SKU 编码升序（§5.5、§6.3）；项目商品沿用其独立排序约定。平台商品聚合列表按 SPU 编码升序分页、SKU 编码升序展示，详见商品中心设计 §4.1.9。
 - 响应包在既有 `CommonResult`；分页为 `PageResult{ list, total }`。
 
 ### 3.3 枚举 JSON
@@ -360,11 +360,13 @@ GET /admin-api/supply-chain/suppliers?pageNo=1&pageSize=20&supplierCode=008&sell
 
 行：`id`、`sellableCategory`、`productType`、`productClassification`、`categoryId`、`supplyModes[]`、`maxQuantity`、`minQuantity`。已有行编辑须透传查询返回的 `id`，新行可省略；后端校验行身份属于当前供应商且请求内不重复，带 `id` 重建保留原主键。旧客户端无 `id` 仅兼容完整三元组不变的旧行；无法识别编辑来源时拒绝保存，返回 `SUPPLIER_SCOPE_CONFLICT`。三码与模式、数量缺一拦截；`maxQuantity`、`minQuantity` 分别只校验正整数，不建立大小关系。`minQuantity` 是允许最低起订量预留字段，仅存储、回显，不参与当前业务判断。
 
-已有行的商品类型或商品分类任一编码与保存前不同，保存前由前端二次确认，后端将原配置对应的全部未退役 Offer 置为 `RETIRED`；即使新分类或其它配置仍覆盖商品，也不保留或转移原关联。之后切回原配置不会自动恢复，需重新选品；历史报价、履约版本与订单冻结数据保留。退役、配置替换与同步定价重算在同一供应链事务中完成，失败全部回滚。仅可售品类、供货模式、数量改变，或同一次编辑中切换后未保存又切回原类型与分类，不触发退役；纯删除配置的历史行为不在本次修订范围。原关联判定、悬空引用兼容及并发规则以[供货配置类型或分类变更移除合作商品](2026-10-20-supply-scope-change-retirement-design.md)为准，替代原“改配置不改已发布 Offer”的约定。供货范围命中以[供应商供货范围按类型与分类匹配设计](2026-10-20-supplier-supply-scope-matching-design.md)为准。
+已有行被删除，或商品类型、商品分类任一编码与保存前不同，保存前由前端二次确认，后端将原配置对应的全部未退役 Offer 置为 `RETIRED`，从当前合作商品列表和计数排除；即使新分类或其它配置仍覆盖商品，也不保留或转移原关联。之后重新添加相同配置或切回原配置均不会自动恢复，需重新选品；历史报价、履约版本与订单冻结数据保留。退役、配置替换与同步定价重算在同一供应链事务中完成，失败全部回滚。仅可售品类、供货模式、数量改变，或同一次编辑中切换后未保存又切回原类型与分类，不触发退役；删除未保存新行也不触发。本次不自动清理此前删除重加的存量关系。原关联判定、悬空引用兼容及并发规则以[供货配置类型或分类变更移除合作商品](2026-10-20-supply-scope-change-retirement-design.md)为准，替代原“改配置不改已发布 Offer”的约定。供货范围命中以[供应商供货范围按类型与分类匹配设计](2026-10-20-supplier-supply-scope-matching-design.md)为准。
 
 `categoryId` 是查询接口的回显增强字段（2026-09-21 新增，只读）：`productClassification` 为未归档类目编码（`sc_product_category.category_code`）时回填其内部主键，供前端类目树级联组件回显；为封闭枚举名（`ELECTRONICS`/`VIRTUAL_CARD`/`MOVIE_TICKET`）、类目编码已删除或类目已归档时为 `null`（归档即视为不可回显，前端兜底展示编码原样）。批量解析一次查库，不引入 N+1。`PUT` 保存接口不接收该字段，写入口径仍按 `productClassification` 编码提交。
 
 ### 5.5 合作商品
+
+**统一目录排序（2026-11-04）**：GET 列表在数据库分页前按 `spu.spu_code ASC, sku.sku_code ASC, offer.id ASC` 排序，替代历史 `createdAt DESC`。通过 `sc_supplier_offer → sc_platform_sku → sc_platform_spu` 的 LEFT JOIN 获取排序键，仍只返回原供应商未退役 Offer；缺失 SKU/SPU 的历史关联不因排序丢失，空排序键遵循 MySQL ASC 的 NULL 在前规则，同键以 Offer 主键兜底。不新增主数据状态过滤，不改变供货配置筛选、响应字段、价格、评分和计数；筛选后的候选 SKU 集合在分页前参与 SQL。普通分页及 `pageSize=-1` 共用一份过滤与排序 SQL。仍按 Offer/SKU 行分页，同一 SPU 允许跨页；前端不重排，不改为 SPU 分组分页。编码采用数据库现有字符串比较规则，不解析数字，不保证新增合作商品在第一页。与商品中心设计 §4.1.9 及分销商品 §6.3 的目录顺序一致。
 
 - `GET /supply-chain/suppliers/{supplierCode}/offers` 分页，筛选 `sellableCategory`/`productType`/`productClassification`
 - `POST /supply-chain/suppliers/{supplierCode}/offers` body `{ items: [...] }` 批量新增，默认 `PUBLISHED`。未退役的同一 SKU 再提交仍拒绝，不改成更新。新增供应商品选品走 `GET /supply-chain/products/management-page`，并传 `excludeAddedSupplierOffers=true` 与 `supplierCode` 排除未退役供应商品；省略该开关时 `supplierCode` 仍表示只看该供应商已供商品。已退役 SKU 会再次出现。不按供货配置三码收窄，也不改变 `buyerCode` 排除未移除分销商品。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`，供应商不存在返回 `SUPPLIER_NOT_FOUND`。
@@ -514,11 +516,13 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 即 `BuyerProduct` + 该 SKU 的 L2。
 
+**禅道 188 排序修正（2026-11-04）**：本节 GET 分销商品接口统一在数据库分页前按平台 `spu_code ASC, sku_code ASC, product.id ASC` 排序，替代历史 `updatedAt DESC` 约定；普通列表、商品类型筛选、名称/分类筛选和项目选品共用该顺序，更新时间不再影响位置。复用已有 BuyerProductMapper XML 多表查询，不在当前页内存排序；普通无筛选查询用 LEFT JOIN 保留历史缺失平台主数据的有效关联，存在筛选条件时按原关联字段求交集。不新增主数据状态过滤，不改变金额、项目排除、SKU 行粒度、total 或 pageSize=-1 语义。同一 SPU 的 SKU 全局连续，但仍可能按 SKU 页大小跨页，不改为按 SPU 分页；前端继续合并当前页相邻相同 SPU，无需修改。
+
 分销商详情中已关联「分销商品」列表的「全部商品」Tab 省略 `productType`，展示当前分销商全部未移除的关联记录。档案 `productTypes[]` 只提供具体类型 Tab，选择具体 Tab 时传该类型编码；切换 Tab 重置到第一页。档案未配置、已收窄或商品真实类型已停用，都不得使已有有效关联记录从「全部商品」中消失。该规则与列表 `skuCount` 的本级有效关联统计一致；列表仍按可见子树汇总数量，详情仍只查当前分销商。本次修正仅针对分销商已关联商品列表，不变更新增选品、项目商品页面、后端筛选契约或类型停用规则，不迁移档案和商品数据。
 
-- `GET /supply-chain/buyers/{buyerCode}/products` 分页。可选查询参数 `productType`（动态商品类型编码，可多选）。兼容单个值；重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B` 均表示命中任一类型。省略、空白或拆分后无有效编码时不筛选；传入后只返回该分销商未移除、且关联平台 SPU 的 `productType` 落在入参集合内的分销商品。无命中返回空页。筛选不改变按 `updatedAt` 倒序，分页默认仍为 `pageNo=1`、`pageSize=20`。命中字段取列表行同源的平台 SPU，而不是供货配置。
+- `GET /supply-chain/buyers/{buyerCode}/products` 分页。可选查询参数 `productType`（动态商品类型编码，可多选）。兼容单个值；重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B` 均表示命中任一类型。省略、空白或拆分后无有效编码时不筛选；传入后只返回该分销商未移除、且关联平台 SPU 的 `productType` 落在入参集合内的分销商品。无命中返回空页。筛选后仍按 SPU 编码、SKU 编码升序，分页默认仍为 `pageNo=1`、`pageSize=20`。命中字段取列表行同源的平台 SPU，而不是供货配置。
 - 项目新增商品弹窗调用同一分页接口时传可选 `projectCode`。后端先校验项目存在且归属路径中的 `buyerCode`；项目不存在或不属于该分销商均返回 `PROJECT_NOT_FOUND`。只排除**该项目** `sc_project_listing.status=AVAILABLE` 所引用的 `buyer_product_id`，不排除同一分销商其它项目的商品；已移除 listing 对应商品重新可选。排除条件与 `productType` 一起在数据库分页前生效，`total` 为过滤后数量。省略或空白 `projectCode` 保持原有分销商品列表语义及响应字段，不从请求来源或会话推断项目。项目商品详情列表仍走项目商品接口。
-- 同一分页接口为项目新增商品弹窗增加可选 `keyword`（页面「商品 名称/编号」）和 `categoryCode`（页面「商品分类」）。`keyword` 去首尾空格后，对当前平台 SPU 的 `spu_name`、`spu_code` 及 SKU 的 `sku_name`、`sku_code` 做大小写不敏感的字面子串匹配，任一字段命中即可；空白不筛选，`%`、`_` 等输入按普通字符处理。`categoryCode` 是 `sc_product_category.category_code`；由 catalog 应用层的 `ProductCategoryCoverageService` 解析该类目及全部下级类目的 ID，分销商品查询不直接访问类目 Mapper，只匹配 `sc_platform_spu.primary_category_id` 落在此集合的商品。未知类目返回空页，不把类目编码当 `product_classification` 比较。两项条件与 `productType`、项目已加入商品排除条件取交集，均在数据库分页与计数前生效；`total` 为最终命中数量，排序沿用分销商品 `updated_at` 倒序。无新增条件的旧请求与金额响应保持原义。前端搜索、重置及分页直接传 `keyword`/`categoryCode`，停止对当前页做本地筛选。
+- 同一分页接口为项目新增商品弹窗增加可选 `keyword`（页面「商品 名称/编号」）和 `categoryCode`（页面「商品分类」）。`keyword` 去首尾空格后，对当前平台 SPU 的 `spu_name`、`spu_code` 及 SKU 的 `sku_name`、`sku_code` 做大小写不敏感的字面子串匹配，任一字段命中即可；空白不筛选，`%`、`_` 等输入按普通字符处理。`categoryCode` 是 `sc_product_category.category_code`；由 catalog 应用层的 `ProductCategoryCoverageService` 解析该类目及全部下级类目的 ID，分销商品查询不直接访问类目 Mapper，只匹配 `sc_platform_spu.primary_category_id` 落在此集合的商品。未知类目返回空页，不把类目编码当 `product_classification` 比较。两项条件与 `productType`、项目已加入商品排除条件取交集，均在数据库分页与计数前生效；`total` 为最终命中数量，排序统一为 SPU 编码、SKU 编码升序。无新增条件的旧请求除排序外与金额响应保持原义。前端搜索、重置及分页直接传 `keyword`/`categoryCode`，停止对当前页做本地筛选。
 - `POST /supply-chain/buyers/{buyerCode}/products` body `{ items: [...] }` 从标品关联；已存在则 `BUYER_PRODUCT_DUPLICATE`。新增分销商品弹窗的选品列表走 `GET /supply-chain/products/management-page`，并传入 `buyerCode` 排除未移除商品；「全部商品」由调用方把该分销商档案中的商品类型编码放进 `productType`。每行可带可选 `pricing`，字段与 `PUT /buyers/{buyerCode}/products/pricing` 的覆盖组相同。`pricing` 省略时只关联并按商品默认定价初始化；传入时在同一事务内保存分销商通用定价。任一条缺少平台默认定价时整单回滚，返回 `PLATFORM_DEFAULT_PRICING_MISSING`。销售价与服务费仍可标记继承。
 - `PATCH /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}` 改价（写/清 L2 覆盖，body 含 `l2AdjustMode` 等）
 - `DELETE /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}` 逻辑移除（不再出现在列表；已发布项目目录不回放删除，新项目不得再选）
