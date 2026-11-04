@@ -41,3 +41,13 @@ curl -I http://localhost:5601/api/status
 # 查看容器运行状态
 docker compose ps
 ```
+
+## 5. 测试应用采集启用与验收
+
+pro143 当前五个应用的采集开关在 Nacos `aifuli-supplyhub-test` / `test` 分组维护。
+2026-11-03 已经逐服务启用并完成真实 HTTP/Feign 入库验证；不能因 ELK 容器运行正常就推断应用已开启采集。
+
+后续变更按 [运行配置启用设计](../../../docs/superpowers/specs/2026-11-03-elk-test-runtime-enablement-design.md)
+执行配置备份、Header `casMd5` 并发保护、逐服务重启验证与回退。
+[配置片段](test-runtime-enablement.yaml)仅用于人工审阅，不由应用自动加载；已启用的配置不得再次盲目追加。
+详细结果见 `docs/集成测试.md` 的“2026-11-03 ELK 测试环境启用：五服务真实采集与 HTTP/Feign 验收”。
