@@ -96,6 +96,9 @@ public class ConnectorCredentialBindingValidator {
             if(item.getId()==null || item.getProviderType()==null || item.getActiveSecretVersion()==null) {
                 throw new IllegalArgumentException("Credential item identity is incomplete");
             }
+            // 协议附加身份约束在绑定、验证和发布的同一快照路径重复执行，不接触秘密原文。
+            // 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+            metadata.validateCredentialItem(item.getItemKey(), item.getProviderType(), item.getActiveSecretVersion());
             snapshot.addObject().put("itemId",item.getId()).put("itemKey",item.getItemKey())
                     .put("providerType",item.getProviderType()).put("activeSecretVersion",item.getActiveSecretVersion());
         }

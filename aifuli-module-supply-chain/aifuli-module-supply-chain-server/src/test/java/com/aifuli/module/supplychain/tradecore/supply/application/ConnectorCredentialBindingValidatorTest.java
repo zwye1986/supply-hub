@@ -109,6 +109,27 @@ class ConnectorCredentialBindingValidatorTest {
         }
         assertThatThrownBy(()->guard.extraParameters(new QnmGameOrderV1Metadata(),"{\"expireTime\":60}")).isInstanceOf(IllegalArgumentException.class);
     }
+    /** LX 管理绑定须提前满足电影读取的 ENVELOPE 与正版本约束，并在重校验时重复核对。 */
+    @Test void movieLxBindingFreezesOnlyValidEncryptedAppSecret() throws Exception {
+        var metadata = new MovieLxV1Metadata();
+        var encryptedItem = item(1L, MovieLxV1Metadata.APP_SECRET).toBuilder().providerType("ENVELOPE").build();
+        givenSet(List.of(encryptedItem));
+        var binding = guard.bindDraft(metadata, 7L, null, "SET");
+        assertThat(binding.credentialSlotId()).isNull();
+        assertThat(json.readTree(binding.itemSnapshot()).get(0).path("providerType").asText()).isEqualTo("ENVELOPE");
+        var version = SupplierConnectorVersionDO.builder().credentialSetId(9L).credentialItemSnapshot(binding.itemSnapshot()).build();
+        guard.verify(metadata, 7L, version, false);
+        for (var invalid : List.of(item(1L, MovieLxV1Metadata.APP_SECRET),
+                encryptedItem.toBuilder().activeSecretVersion(0).build(),
+                encryptedItem.toBuilder().activeSecretVersion(-1).build())) {
+            givenSet(List.of(invalid));
+            assertThatThrownBy(() -> guard.bindDraft(metadata, 7L, null, "SET")).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> guard.verify(metadata, 7L, version, false)).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> guard.verify(metadata, 7L, version, true)).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> guard.bindDraft(metadata, 7L, "SLOT", null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void digestIncludesModeSetIdentitySnapshotAndCanonicalExtras() throws Exception {
         var command=new SupplierConfigurationCommandService.CreateConnectorDraftCommand("SUP","CON","TEST","https://supplier.invalid","merchant",null,"V1",null,1000,2000,null,null,"{}",1L,"SET","{}");
         var digest=SupplierConfigurationCommandService.class.getDeclaredMethod("connectorDigest",SupplierConfigurationCommandService.CreateConnectorDraftCommand.class,

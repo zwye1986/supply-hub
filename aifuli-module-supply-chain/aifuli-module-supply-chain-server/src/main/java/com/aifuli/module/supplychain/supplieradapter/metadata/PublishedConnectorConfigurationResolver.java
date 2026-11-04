@@ -47,6 +47,7 @@ public class PublishedConnectorConfigurationResolver {
             var config = objectMapper.readTree(version.getAdapterConfigJson());
             schemaValidator.validate(metadata.connectorSchemaResource(), config);
             metadata.validateConnectorConfig(version.getAdapterConfigSchemaVersion(), config);
+            metadata.validateConnectorIdentity(connector.getConnectorCode(), version.getProtocolVersion(), config);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Published connector config is invalid JSON", exception);
         }
@@ -54,15 +55,17 @@ public class PublishedConnectorConfigurationResolver {
                 .filter(row -> row.getEnabled() == 1)
                 .map(row -> Capability.valueOf(row.getCapabilityCode()))
                 .collect(Collectors.toUnmodifiableSet());
-        if (capabilities.isEmpty() || statusMappingMapper.selectByConnectorVersionId(version.getId()).stream()
-                .anyMatch(mapping -> mapping.getStatus() != 10)) {
+        var statuses = statusMappingMapper.selectByConnectorVersionId(version.getId());
+        // 空能力仅对显式声明空能力的采集适配器有效，不能放宽交易协议的执行能力门禁。
+        // 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+        if ((capabilities.isEmpty() && !metadata.capabilities().isEmpty())
+                || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 10)) {
             throw new IllegalStateException("Published connector metadata is incomplete");
         }
-        if (metadata instanceof HuashengOrderV1Metadata huasheng) {
-            if (!capabilities.equals(huasheng.capabilities())) throw new IllegalStateException("华昇能力声明不完整");
-            huasheng.validateMappings(statusMappingMapper.selectByConnectorVersionId(version.getId()),
-                    errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
+        if (!metadata.requiresOrderMappings() || metadata instanceof HuashengOrderV1Metadata) {
+            if (!capabilities.equals(metadata.capabilities())) throw new IllegalStateException("适配器能力声明不完整");
         }
+        metadata.validateMappings(statuses, errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
         return new PublishedConnectorConfiguration(connector.getConnectorNo(), version.getId(),
                 version.getVersionNo(), connector.getAdapterType(), version.getBaseUrl(),
                 version.getMerchantAccount(), version.getCredentialSlotId(), version.getCallbackPath(),

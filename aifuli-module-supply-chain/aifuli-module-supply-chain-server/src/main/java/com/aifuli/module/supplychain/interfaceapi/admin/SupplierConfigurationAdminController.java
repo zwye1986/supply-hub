@@ -14,7 +14,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -358,7 +357,8 @@ public class SupplierConfigurationAdminController {
     @Data
     public static class ValidateConnectorReqVO {
         @NotNull private Long connectorVersionId;
-        @NotEmpty private Set<String> capabilities;
+        /** 只读电影采集允许空集合；服务端仍按适配器声明严格校验，禁止遗漏字段。 */
+        @NotNull private Set<String> capabilities;
         @Min(1) private int validMinutes;
         @NotBlank @Size(max = 512) private String reason;
     }

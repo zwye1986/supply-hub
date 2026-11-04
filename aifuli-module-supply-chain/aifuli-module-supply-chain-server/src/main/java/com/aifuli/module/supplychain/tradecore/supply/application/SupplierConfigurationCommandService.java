@@ -116,6 +116,7 @@ public class SupplierConfigurationCommandService {
         JsonNode config = parseObject(command.adapterConfigJson());
         schemaValidator.validate(metadata.connectorSchemaResource(), config);
         metadata.validateConnectorConfig(schemaVersion, config);
+        metadata.validateConnectorIdentity(command.connectorCode(), command.protocolVersion(), config);
         String normalizedConfig = normalize(config);
         LocalDateTime now = now();
         SupplierConnectorDO connector = SupplierConnectorDO.builder()
@@ -167,6 +168,11 @@ public class SupplierConfigurationCommandService {
             throw new IllegalStateException("Connector mappings have already been initialized");
         }
         MappingTemplates templates = metadataRegistry.require(connector.getAdapterType()).mappingTemplates();
+        // LX 只读采集没有订单模板，禁止空初始化无意义地推进草稿版本。
+        // 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+        if (templates.statusMappings().isEmpty() && templates.errorCodeMappings().isEmpty()) {
+            throw new IllegalStateException("该适配器没有可初始化的订单映射模板");
+        }
         LocalDateTime now = now();
         int count = 0;
         for (MappingTemplates.StatusMappingTemplate seed : templates.statusMappings()) {
