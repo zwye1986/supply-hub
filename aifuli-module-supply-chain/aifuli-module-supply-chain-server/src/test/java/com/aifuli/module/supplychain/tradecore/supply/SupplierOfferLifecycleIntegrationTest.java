@@ -724,7 +724,48 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", offer().getId())).isEqualTo(frozen);
     }
 
-    @Test void scopeSaveRollsBackConfigurationOffersAndPricingWhenSynchronousRecalculationFails() {
+    /** 删除配置后重加不能恢复旧关系，重新选品产生新身份，历史履约版本仍可追溯。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void deletingScopeRetiresOffersAndReaddingDoesNotRestoreThem(boolean published) {
+        if (published) connector(1);
+        else jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE offer_no=?", OfferStatus.SUSPENDED.getCode(), offerNo);
+        var original = offer();
+        var frozen = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", original.getId());
+        var scopes = context.getBean(SupplierSupplyScopeService.class);
+
+        scopes.replaceAll("SUP_1", List.of(), 7L);
+
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+        assertThat(offer().getUpdatedBy()).isEqualTo(7L);
+        assertThat(offer().getSupplyScopeId()).isEqualTo(original.getSupplyScopeId());
+        assertThat(offer().getCurrentVersionId()).isEqualTo(original.getCurrentVersionId());
+        assertThat(offer().getDraftUnitPrice()).isEqualTo(9500L);
+        assertThat(scopes.list("SUP_1")).isEmpty();
+        assertThat(cooperative.page("SUP_1", null, null, null, 1, 20).getTotal()).isZero();
+        assertThat(cost()).isNull();
+        assertThat(jdbc.queryForObject("SELECT v.supply_price_cents FROM sc_platform_sku_pricing p JOIN sc_platform_sku_pricing_version v ON p.current_version_id=v.id WHERE p.platform_sku_id=1", Long.class)).isNull();
+
+        scopes.replaceAll("SUP_1", List.of(new SupplierSupplyScopeService.ScopeLine(
+                "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", List.of("API_DIRECT"), 100L, 1L)), 7L);
+        assertThat(scopes.list("SUP_1").getFirst().getId()).isNotEqualTo(original.getSupplyScopeId());
+        assertThat(cooperative.page("SUP_1", null, null, null, 1, 20).getTotal()).isZero();
+        assertThat(cooperative.page("SUP_1", null, "EQUITY_PRODUCT", null, 1, -1).getList()).isEmpty();
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+        assertThat(cost()).isNull();
+        assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", original.getId())).isEqualTo(frozen);
+
+        String replacement = cooperative.createPublished("SUP_1", List.of(line(9600L)), 7L).getFirst();
+        assertThat(replacement).isNotEqualTo(offerNo);
+        assertThat(offers.selectByNo(replacement).getId()).isNotEqualTo(original.getId());
+        assertThat(cooperative.page("SUP_1", null, "EQUITY_PRODUCT", null, 1, 20).getList())
+                .extracting(SupplierCooperativeProductService.OfferListItem::offerNo).containsExactly(replacement);
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void scopeSaveRollsBackConfigurationOffersAndPricingWhenSynchronousRecalculationFails(boolean delete) {
         connector(1);
         var before = jdbc.queryForList("SELECT * FROM sc_supplier_offer");
         var scopeBefore = jdbc.queryForList("SELECT * FROM sc_supplier_supply_scope");
@@ -732,7 +773,10 @@ class SupplierOfferLifecycleIntegrationTest {
         Long versionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class);
         failScopePricing = true;
         try {
-            assertThatThrownBy(this::editScopeType).isInstanceOf(IllegalStateException.class).hasMessageContaining("fixture pricing failure");
+            assertThatThrownBy(() -> {
+                if (delete) context.getBean(SupplierSupplyScopeService.class).replaceAll("SUP_1", List.of(), 1L);
+                else editScopeType();
+            }).isInstanceOf(IllegalStateException.class).hasMessageContaining("fixture pricing failure");
         } finally { failScopePricing = false; }
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer")).isEqualTo(before);
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_supply_scope")).isEqualTo(scopeBefore);

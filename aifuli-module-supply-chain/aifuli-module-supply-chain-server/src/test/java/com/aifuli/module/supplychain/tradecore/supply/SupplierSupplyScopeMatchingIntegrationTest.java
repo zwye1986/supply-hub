@@ -339,7 +339,8 @@ class SupplierSupplyScopeMatchingIntegrationTest {
         var sku = sku(f, "EQUITY_PRODUCT", leaf);
         offers.createPublished(f.supplier().getSupplierCode(), List.of(line(sku)), 1L);
         var before = offerRows(f);
-        context.getBean(SupplierSupplyScopeService.class).replaceAll(f.supplier().getSupplierCode(), List.of(), 1L);
+        // 显式构造旧版本删除后遗留的关系，不能用当前保存入口制造历史悬空引用。
+        context.getBean(SupplierSupplyScopeMapper.class).deleteBySupplierId(f.supplier().getId());
         assertThat(offers.page(f.supplier().getSupplierCode(), null, "EQUITY_PRODUCT", null, 1, 20).getTotal()).isZero();
         assertThat(offers.page(f.supplier().getSupplierCode(), null, null, null, 1, 20).getTotal()).isEqualTo(1L);
         scope(f, "PHYSICAL", "EQUITY_PRODUCT", root, 100L);
@@ -463,16 +464,26 @@ class SupplierSupplyScopeMatchingIntegrationTest {
         assertThat(context.getBean(SupplierSupplyScopeMapper.class).selectById(current.getId()).getProductClassification()).isEqualTo(leaf.code());
     }
 
-    @Test
-    void validOldReferenceWinsOverOtherMoreSpecificConfiguration() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void validOldReferenceWinsOverOtherMoreSpecificConfiguration(boolean delete) {
         Fixture f = fixture();
         var original = scope(f, "PHYSICAL", "EQUITY_PRODUCT", root, 100L);
         var sku = sku(f, "EQUITY_PRODUCT", leaf);
         String no = offers.createPublished(f.supplier().getSupplierCode(), List.of(line(sku)), 1L).getFirst();
         var specific = scope(f, "MOVIE", "EQUITY_PRODUCT", leaf, 100L);
-        context.getBean(SupplierSupplyScopeService.class).replaceAll(f.supplier().getSupplierCode(), List.of(
-                scopeLine(original, "MOVIE", root), scopeLine(specific, "EQUITY_PRODUCT", leaf)), 1L);
+        var anotherSku = sku(f, "EQUITY_PRODUCT", leaf);
+        String retained = offers.createPublished(f.supplier().getSupplierCode(), List.of(line(anotherSku)), 1L).getFirst();
+        var mapper = context.getBean(SupplierOfferMapper.class);
+        var before = mapper.selectByNo(retained);
+        var service = context.getBean(SupplierSupplyScopeService.class);
+        service.replaceAll(f.supplier().getSupplierCode(), delete
+                ? List.of(scopeLine(specific, "EQUITY_PRODUCT", leaf))
+                : List.of(scopeLine(original, "MOVIE", root), scopeLine(specific, "EQUITY_PRODUCT", leaf)), 1L);
         assertThat(context.getBean(SupplierOfferMapper.class).selectByNo(no).getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+        assertThat(mapper.selectByNo(retained)).usingRecursiveComparison().isEqualTo(before);
+        assertThat(offers.page(f.supplier().getSupplierCode(), null, null, null, 1, 20).getList())
+                .extracting(SupplierCooperativeProductService.OfferListItem::offerNo).containsExactly(retained);
     }
 
     @Test
