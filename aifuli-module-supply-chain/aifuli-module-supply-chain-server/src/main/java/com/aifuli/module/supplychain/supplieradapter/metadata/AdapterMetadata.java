@@ -30,6 +30,12 @@ public interface AdapterMetadata {
 
     void validateConnectorConfig(int schemaVersion, JsonNode config);
 
+    /**
+     * 账号配置与连接器公共身份的对应约束，默认不额外限制既有协议。
+     * 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+     */
+    default void validateConnectorIdentity(String connectorCode, String protocolVersion, JsonNode config) {}
+
     void validateOfferConfig(int schemaVersion, JsonNode config);
 
     /** 特定协议的商户身份约束，旧适配器不增加限制；见华昇生产闭环设计§3.2。 */
@@ -64,6 +70,21 @@ public interface AdapterMetadata {
 
     /** 同上，错误映射的逐条追加能力与状态映射分别声明。 */
     default boolean errorMappingAppendAllowed() { return true; }
+
+    /**
+     * 是否要求订单状态映射。交易适配器默认要求，纯采集配置须显式关闭并校验映射为空。
+     * 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+     */
+    default boolean requiresOrderMappings() { return true; }
+
+    /** 同一协议约束在验证、发布和运行时重复检查；默认沿用通用映射校验。 */
+    default void validateMappings(List<StatusMappingDefinitionDO> statuses, List<SupplierErrorCodeMapDO> errors) {}
+
+    /**
+     * 适配器对凭据项提供方与业务秘密版本的附加约束；只检查身份，不接触秘密材料。
+     * 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+     */
+    default void validateCredentialItem(String itemKey, String providerType, Integer activeSecretVersion) {}
 
     /**
      * 管理端展示的中文协议说明；不将状态映射误解为任意资金动作配置。

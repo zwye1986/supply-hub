@@ -1,0 +1,7 @@
+{
+  "title": "影乐星 LX 履约配置预留",
+  "description": "仅保留 Schema 资源契约；当前适配器拒绝通用商品履约配置。",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}
