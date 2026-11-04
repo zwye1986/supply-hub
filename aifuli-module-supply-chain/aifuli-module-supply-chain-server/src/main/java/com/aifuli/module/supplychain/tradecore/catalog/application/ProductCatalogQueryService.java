@@ -617,8 +617,8 @@ public class ProductCatalogQueryService {
                         w.or().in(PlatformSpuDO::getId, keywordMatchedSpuIds);
                     }
                 })
-                .orderByDesc(PlatformSpuDO::getUpdatedAt)
-                .orderByDesc(PlatformSpuDO::getId);
+                .orderByAsc(PlatformSpuDO::getSpuCode)
+                .orderByAsc(PlatformSpuDO::getId);
 
         PageParam param = new PageParam();
         param.setPageNo(query.pageNo() == null ? 1 : query.pageNo());
@@ -648,6 +648,7 @@ public class ProductCatalogQueryService {
 
         List<PlatformSkuDO> skus = skuMapper.selectList(managementSkuFilter(query, fulfillmentType)
                 .in(PlatformSkuDO::getSpuId, spuIds)
+                .orderByAsc(PlatformSkuDO::getSkuCode)
                 .orderByAsc(PlatformSkuDO::getId));
         Map<Long, List<PlatformSkuDO>> spuSkuMap = skus.stream().collect(Collectors.groupingBy(PlatformSkuDO::getSpuId));
 

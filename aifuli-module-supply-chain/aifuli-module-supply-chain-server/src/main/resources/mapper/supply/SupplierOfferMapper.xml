@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper">
+    <!-- 目录排序先于分页；LEFT JOIN 仅获取排序键，不增加平台状态/存在性准入。
+         设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#55-合作商品。 -->
+    <sql id="catalogOffers">
+        SELECT offer.*
+        FROM sc_supplier_offer offer
+        LEFT JOIN sc_platform_sku sku ON sku.id = offer.platform_sku_id
+        LEFT JOIN sc_platform_spu spu ON spu.id = sku.spu_id
+        WHERE offer.supplier_id = #{supplierId}
+          AND offer.status != #{retiredStatus}
+        <if test="skuIds != null">
+          AND offer.platform_sku_id IN
+          <foreach collection="skuIds" item="skuId" open="(" separator="," close=")">
+              #{skuId}
+          </foreach>
+        </if>
+        ORDER BY spu.spu_code ASC, sku.sku_code ASC, offer.id ASC
+    </sql>
+    <select id="selectCatalogPage" resultType="com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO">
+        <include refid="catalogOffers" />
+    </select>
+    <select id="selectCatalogList" resultType="com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO">
+        <include refid="catalogOffers" />
+    </select>
+</mapper>

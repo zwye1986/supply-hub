@@ -10,6 +10,7 @@ import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseCloc
 
 import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
+import com.aifuli.framework.mybatis.core.util.MyBatisUtils;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCategoryCoverageService;
@@ -322,7 +323,8 @@ public class SupplierCooperativeProductService {
     }
 
     /**
-     * 分页查询未移除合作商品。默认 pageNo=1、pageSize=20，按 createdAt 倒序。
+     * 分页查询未移除合作商品。默认 pageNo=1、pageSize=20，按平台 SPU 编码、SKU 编码、Offer 主键升序。
+     * 关联排序和供货范围筛选均在数据库分页前完成，仍按 Offer 行计数，同一 SPU 允许跨页。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#55-合作商品}。
      */
     public PageResult<OfferListItem> page(String supplierCode, String sellableCategory, String productType,
@@ -336,22 +338,26 @@ public class SupplierCooperativeProductService {
         }
         List<SupplierSupplyScopeDO> scopes = scopeMapper.selectBySupplierId(supplier.getId());
         ProductCategoryCoverageService.CoverageResolver coverage = categoryCoverageService.loadResolver();
-        LambdaQueryWrapper<SupplierOfferDO> wrapper = new LambdaQueryWrapper<SupplierOfferDO>()
-                .eq(SupplierOfferDO::getSupplierId, supplier.getId())
-                .ne(SupplierOfferDO::getStatus, OfferStatus.RETIRED.getCode())
-                .orderByDesc(SupplierOfferDO::getCreatedAt);
+        Set<Long> skuIds = null;
         if (sellableCategory != null || productType != null || productClassification != null) {
-            Set<Long> skuIds = matchingConfiguredSkuIds(supplier.getId(), scopes, coverage,
+            skuIds = matchingConfiguredSkuIds(supplier.getId(), scopes, coverage,
                     sellableCategory, productType, productClassification);
             if (skuIds.isEmpty()) {
                 return new PageResult<>(List.of(), 0L);
             }
-            wrapper.in(SupplierOfferDO::getPlatformSkuId, skuIds);
         }
         PageParam pageParam = new PageParam();
         pageParam.setPageNo(pageNo == null ? DEFAULT_PAGE_NO : pageNo);
         pageParam.setPageSize(pageSize == null ? DEFAULT_PAGE_SIZE : pageSize);
-        PageResult<SupplierOfferDO> page = offerMapper.selectPage(pageParam, wrapper);
+        PageResult<SupplierOfferDO> page;
+        if (PageParam.PAGE_SIZE_NONE.equals(pageParam.getPageSize())) {
+            List<SupplierOfferDO> all = offerMapper.selectCatalogList(supplier.getId(), OfferStatus.RETIRED.getCode(), skuIds);
+            page = new PageResult<>(all, (long) all.size());
+        } else {
+            var filtered = offerMapper.selectCatalogPage(MyBatisUtils.buildPage(pageParam),
+                    supplier.getId(), OfferStatus.RETIRED.getCode(), skuIds);
+            page = new PageResult<>(filtered.getRecords(), filtered.getTotal());
+        }
         var skus = new java.util.HashMap<Long, PlatformSkuDO>();
         page.getList().stream().map(SupplierOfferDO::getPlatformSkuId).filter(java.util.Objects::nonNull).distinct()
                 .forEach(id -> { var sku = skuMapper.selectById(id); if (sku != null) skus.put(id, sku); });
