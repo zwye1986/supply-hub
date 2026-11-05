@@ -242,8 +242,11 @@ public class ProjectAdminQueryService {
         for (ProjectListingDO listing : listings) {
             int[] count = counts.computeIfAbsent(listing.getProjectId(), ignored -> new int[2]);
             count[0]++;
+            ProjectSkuPricingDO pricing = pricingByListing.get(listing.getId());
+            // 与列表一致：当前通用继承配置盖过旧 L3，仅历史无当前版本行兼容旧专属价。
             if (hasGenericProjectPrice(listing.getId(), pricingByListing, pricingVersions)
-                    || hasLegacyProjectPrice(listing, listingVersions)) {
+                    || (pricing == null || pricing.getCurrentVersionId() == null)
+                    && hasLegacyProjectPrice(listing, listingVersions)) {
                 count[1]++;
             }
         }
@@ -333,7 +336,7 @@ public class ProjectAdminQueryService {
             @Schema(description = "结算方，本期仅DISTRIBUTOR") String settlementPartyType,
             @Schema(description = "最后修改时间，Asia/Shanghai") LocalDateTime updatedAt,
             @Schema(description = "未移除项目商品数量") int skuCount,
-            @Schema(description = "当前项目商品中通用分销价覆盖或旧 L3 冻结覆盖的数量，去重") int projectPriceSkuCount,
+            @Schema(description = "当前项目显式分销价覆盖数量；仅无通用当前版本时兼容旧 L3，去重") int projectPriceSkuCount,
             @Schema(description = "采购商永久业务编码（结算方）") String settlementBuyerCode,
             @Schema(description = "采购商标准名称（结算方）") String settlementBuyerName) {
     }
@@ -356,7 +359,7 @@ public class ProjectAdminQueryService {
             @Schema(description = "项目说明") String description,
             @Schema(description = "目录模式：MANAGED中台管理，INDEPENDENT项目独立") String catalogMode,
             @Schema(description = "未移除项目商品数量") int skuCount,
-            @Schema(description = "当前 listing 中项目通用分销价覆盖或旧 L3 冻结覆盖的数量") int projectPriceSkuCount,
+            @Schema(description = "当前项目显式分销价覆盖数量；仅无通用当前版本时兼容旧 L3，去重") int projectPriceSkuCount,
             @Schema(description = "关联分销商档案配置的商品类型，id 为类型业务编码，name 为类型名称")
             List<ProductTypeItem> productTypes,
             @Schema(description = "采购商永久业务编码（结算方）") String settlementBuyerCode,

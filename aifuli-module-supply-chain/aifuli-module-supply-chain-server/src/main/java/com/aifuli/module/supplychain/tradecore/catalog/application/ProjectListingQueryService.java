@@ -66,8 +66,8 @@ import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.ex
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_NOT_FOUND;
 
 /**
- * 项目商品列表：显式项目分销价覆盖优先显示当前通用版本金额；无覆盖时保留旧冻结价，
- * 项目综合定价覆盖配置按当前版本指针回显。
+ * 项目商品列表：显式项目分销价覆盖显示当前项目金额，无覆盖显示当前上级分销价；
+ * 无通用配置的历史 L3 保留兼容展示，不修改下单报价和历史冻结记录。
  * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
  */
 @Slf4j
@@ -290,9 +290,12 @@ public class ProjectListingQueryService {
                 ? null : listingVersionMapper.selectById(listing.getCurrentVersionId());
         ProjectOverrides savedOverrides = savedPricingOverrides(listing.getId(), pricingVersion);
         boolean genericCovered = savedOverrides != null && !savedOverrides.distributionInherited();
+        // 当前继承配置优先于旧 L3 标记；仅历史无通用配置行保留旧专属价。
+        // 只调整管理端投影，不改变订单首次报价及历史冻结版本，见管理端 API 设计 §7.2。
+        boolean covered = genericCovered || savedOverrides == null && frozen != null
+                && PriceSource.L3.name().equals(frozen.getSettlementPriceLevel());
         Long finalPriceCents = genericCovered ? pricingVersion.getDistributionPriceCents()
-                : frozen == null ? null : frozen.getBuyerSettlementUnitPrice();
-        boolean covered = genericCovered || frozen != null && PriceSource.L3.name().equals(frozen.getSettlementPriceLevel());
+                : covered ? frozen.getBuyerSettlementUnitPrice() : distPriceCents;
         // 名称与原项目专属价标记共用同一判断；不以金额是否为空、为零或相等推断来源。
         // 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。
         return new ProjectListingListItem(
@@ -313,7 +316,8 @@ public class ProjectListingQueryService {
                 distPriceCents,
                 covered ? finalPriceCents : null,
                 finalPriceCents,
-                genericCovered ? PriceSource.L3.name() : frozen == null ? null : frozen.getSettlementPriceLevel(),
+                covered ? PriceSource.L3.name()
+                        : basis == null || basis.distributionSource() == null ? null : basis.distributionSource().name(),
                 covered ? projectName : buyerName,
                 covered,
                 savedOverrides == null ? null : ProjectPricingConfigView.from(savedOverrides),
@@ -359,23 +363,23 @@ public class ProjectListingQueryService {
             @Schema(description = "当前有效销售建议价，单位CNY分；平台SKU缺失、供应价规则待计算或失败时为空", nullable = true) Long suggestedSalePriceCents,
             @Schema(description = "旧 L3 调价模式使用的 B 端平台基价，单位 CNY 分；无有效基价时为空") Long platformBasePriceCents,
             @Schema(description = "当前分销商有效分销价，优先通用定价版本，单位 CNY 分；未定价时为空") Long distPriceCents,
-            @Schema(description = "项目通用定价显式覆盖分销价时取当前项目版本分销价；否则旧冻结版本为 L3 时取冻结价，单位 CNY 分") Long projectPriceCents,
-            @Schema(description = "有项目通用分销价覆盖时取当前项目版本分销价，否则取旧冻结单价，单位 CNY 分") Long finalPriceCents,
-            @Schema(description = "项目分销价覆盖或旧冻结版本的结算层级：L1、L2、L3") String priceSource,
+            @Schema(description = "当前项目显式覆盖分销价时取当前项目版本分销价；仅无通用版本的历史 L3 取旧专属价，否则为空，单位 CNY 分") Long projectPriceCents,
+            @Schema(description = "有项目专属分销价时取项目价，否则取当前上级分销价 distPriceCents；缺价为空，单位 CNY 分") Long finalPriceCents,
+            @Schema(description = "当前展示结算价来源层级：项目专属价 L3，否则为当前上级分销价的 L1 或 L2") String priceSource,
             @Schema(description = "定价来源名称：项目专属分销价返回当前项目名称，否则返回项目关联分销商名称；对应名称或档案缺失时为空")
             String priceSourceName,
-            @Schema(description = "当前通用项目分销价显式覆盖，或旧冻结版本结算层级为 L3") boolean projectPriceCovered,
+            @Schema(description = "当前通用项目分销价显式覆盖，或无当前通用版本且旧冻结版本结算层级为 L3") boolean projectPriceCovered,
             @Schema(description = "当前项目综合定价版本保存的五组继承开关及覆盖规则；无当前版本时为空")
             ProjectPricingConfigView projectPricingConfig,
             @Schema(description = "履约目标封闭Schema编码") String targetSchemaCode,
             @Schema(description = "履约目标Schema版本") Integer targetSchemaVersion,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
-        /** 默认展示文案不代表实际结算公式；继承与金额仍按管理端 API 设计 §7.2 的原契约返回。 */
+        /** 保留兼容字段但不注入默认公式；前端仅展示当前项目显式覆盖规则，见管理端 API 设计 §7.2。 */
         @JsonProperty(value = "pricingRule", access = JsonProperty.Access.READ_ONLY)
-        @Schema(description = "无项目专属分销价时固定返回分销价=建议销售价；存在项目覆盖时为空。仅为默认展示文案，不改变实际金额、规则或继承", nullable = true)
+        @Schema(description = "兼容展示字段，固定为空；项目专属规则读取当前配置中 distributionInherited=false 的 distributionRule", nullable = true)
         public String pricingRule() {
-            return projectPriceCovered ? null : "分销价=建议销售价";
+            return null;
         }
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
