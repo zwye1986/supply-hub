@@ -117,7 +117,7 @@ class ProjectListingQueryServiceTest {
         assertThat(page.getTotal()).isEqualTo(2L);
         for (var row : page.getList()) {
             assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
-            assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+            assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
             assertThat(row.projectPriceCovered()).isFalse();
             assertThat(row.finalPriceCents()).isEqualTo(9_800L);
         }
@@ -175,7 +175,7 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.priceSource()).isEqualTo("L2");
-        assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
         assertThat(fixture.json.valueToTree(row.projectPricingConfig()).path("taxInherited").asBoolean()).isFalse();
         assertThat(row.projectPricingConfig().distributionRule()).isNull();
     }
@@ -316,7 +316,7 @@ class ProjectListingQueryServiceTest {
         assertThat(row.distPriceCents()).isEqualTo(9_800L);
         assertThat(row.finalPriceCents()).isEqualTo(8_800L);
         assertThat(row.projectPricingConfig()).isNull();
-        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
         assertThat(row.projectPriceCents()).isNull();
     }
 

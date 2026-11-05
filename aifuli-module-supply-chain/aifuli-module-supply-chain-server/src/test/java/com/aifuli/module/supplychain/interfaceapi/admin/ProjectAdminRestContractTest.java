@@ -175,7 +175,7 @@ class ProjectAdminRestContractTest {
         assertThat(row.getProperties().get("pricingRule").getType()).isEqualTo("string");
         assertThat(row.getProperties().get("pricingRule").getReadOnly()).isTrue();
         assertThat(row.getProperties().get("pricingRule").getNullable()).isTrue();
-        assertThat(row.getProperties().get("pricingRule").getDescription()).contains("建议销售价", "继承");
+        assertThat(row.getProperties().get("pricingRule").getDescription()).contains("分销价=建议销售价", "继承");
         assertThat(row.getProperties().keySet())
                 .containsExactlyInAnyOrderElementsOf(jsonProperties(ProjectListingListItem.class));
         row.getProperties().forEach((name, property) -> assertDescriptions(schemas, row, name));
