@@ -97,6 +97,11 @@ class ProjectAdminQueryServiceTest {
 
         assertThat(detail.skuCount()).isEqualTo(2);
         assertThat(detail.projectPriceSkuCount()).isEqualTo(2);
+
+        // 当前版本改为继承后，旧 L3 不再计为专属价；无通用版本的另一行仍保留旧 L3。
+        when(pricingVersionMapper.selectList(any())).thenReturn(List.of(ProjectSkuPricingVersionDO.builder()
+                .id(12L).pricingId(10L).overrideJson(objectMapper.writeValueAsString(ProjectOverrides.allInherited())).build()));
+        assertThat(service.get("PRJ_1").projectPriceSkuCount()).isEqualTo(1);
     }
 
     @Test

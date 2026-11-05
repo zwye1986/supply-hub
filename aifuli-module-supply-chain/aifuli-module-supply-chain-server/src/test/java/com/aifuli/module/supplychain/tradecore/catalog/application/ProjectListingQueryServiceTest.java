@@ -53,7 +53,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 项目列表必须分别回显 C 端销售建议价、当前 B 端分销价及不变的冻结结算价。
+ * 项目列表分别回显销售建议价、当前上级分销价与当前项目结算价，不修改历史冻结记录。
  * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
  */
 class ProjectListingQueryServiceTest {
@@ -110,15 +110,18 @@ class ProjectListingQueryServiceTest {
                 .id(8L).buyerName("关联分销商").distributionLevel(level).parentBuyerId(99L).build());
         fixture.freeze(4L, PriceSource.L1);
         fixture.freeze(6L, PriceSource.L2);
+        when(fixture.priceSource.resolve(any())).thenReturn(
+                new PriceBasis(9_000L, 9_500L, PriceSource.L1, true),
+                new PriceBasis(9_000L, 9_500L, PriceSource.L2, true));
 
         var page = fixture.service().page("PRJ_1", 1, 20);
 
         assertThat(page.getTotal()).isEqualTo(2L);
         for (var row : page.getList()) {
             assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
-            assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
+            assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
             assertThat(row.projectPriceCovered()).isFalse();
-            assertThat(row.finalPriceCents()).isEqualTo(9_800L);
+            assertThat(row.finalPriceCents()).isEqualTo(9_500L);
         }
         assertThat(page.getList().getFirst().priceSource()).isEqualTo("L1");
         assertThat(page.getList().getLast().priceSource()).isEqualTo("L2");
@@ -174,7 +177,7 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.priceSource()).isEqualTo("L2");
-        assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
         assertThat(fixture.json.valueToTree(row.projectPricingConfig()).path("taxInherited").asBoolean()).isFalse();
         assertThat(row.projectPricingConfig().distributionRule()).isNull();
     }
@@ -190,7 +193,7 @@ class ProjectListingQueryServiceTest {
 
         assertThat(fixture.json.valueToTree(row).has("priceSourceName")).isTrue();
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").isNull()).isTrue();
-        assertThat(row.finalPriceCents()).isEqualTo(9_800L);
+        assertThat(row.finalPriceCents()).isEqualTo(9_500L);
     }
 
     @Test
@@ -219,7 +222,7 @@ class ProjectListingQueryServiceTest {
 
     private static ProjectListingDO sourceListing(Long id, Long frozenVersionId) {
         return ProjectListingDO.builder().id(id).projectId(1L).listingCode("PLT_" + id)
-                .currentVersionId(frozenVersionId).build();
+                .buyerProductId(id + 100L).currentVersionId(frozenVersionId).build();
     }
 
     /** 仅隔离数据库依赖，真实执行分页装配、原始覆盖解析和 JSON 序列化。 */
@@ -230,6 +233,8 @@ class ProjectListingQueryServiceTest {
         private final ProjectListingVersionMapper frozenVersions = mock(ProjectListingVersionMapper.class);
         private final ProjectSkuPricingMapper pricing = mock(ProjectSkuPricingMapper.class);
         private final ProjectSkuPricingVersionMapper pricingVersions = mock(ProjectSkuPricingVersionMapper.class);
+        private final BuyerProductMapper products = mock(BuyerProductMapper.class);
+        private final ProjectListingPriceSource priceSource = mock(ProjectListingPriceSource.class);
         private final ObjectMapper json = new ObjectMapper();
 
         private SourceFixture(List<ProjectListingDO> rows) {
@@ -238,6 +243,8 @@ class ProjectListingQueryServiceTest {
             when(buyers.selectById(8L)).thenReturn(BuyerDO.builder().id(8L).buyerName("关联分销商").build());
             when(listings.selectPageByProductTypes(any(), any(), any(), any()))
                     .thenReturn(new Page<ProjectListingDO>(1, 20, rows.size()).setRecords(rows));
+            when(products.selectById(any())).thenReturn(BuyerProductDO.builder().id(102L).build());
+            when(priceSource.resolve(any())).thenReturn(new PriceBasis(9_000L, 9_500L, PriceSource.L2, true));
         }
 
         private void freeze(Long versionId, PriceSource source) {
@@ -255,14 +262,39 @@ class ProjectListingQueryServiceTest {
 
         private ProjectListingQueryService service() {
             return new ProjectListingQueryService(projects, buyers, listings, frozenVersions, pricing, pricingVersions,
-                    mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class), mock(PlatformSpuMapper.class),
+                    products, mock(PlatformSkuMapper.class), mock(PlatformSpuMapper.class),
                     mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                    mock(ProjectListingPriceSource.class), json);
+                    priceSource, json);
         }
     }
 
+    /** 当前项目继承必须盖过旧 L3；旧快照、原始残留规则和版本金额均不能冒充当前专属价。 */
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(longs = {0L, 9_500L})
+    void currentInheritanceUsesUpstreamPriceEvenWithLegacyL3(Long currentPrice) throws Exception {
+        SourceFixture fixture = new SourceFixture(List.of(sourceListing(2L, 4L)));
+        fixture.freeze(4L, PriceSource.L3);
+        fixture.pricing(new ProjectOverrides(true,
+                new FormulaRule(PriceMode.DIRECT_MARKET_PRICE, null, null, null, null),
+                true, null, true, null, true, null, true, null), 7_700L);
+        when(fixture.priceSource.resolve(any())).thenReturn(new PriceBasis(9_000L, currentPrice, PriceSource.L2, true));
+
+        var row = fixture.service().page("PRJ_1", 1, 20).getList().getFirst();
+
+        assertThat(row.finalPriceCents()).isEqualTo(currentPrice);
+        assertThat(row.distPriceCents()).isEqualTo(currentPrice);
+        assertThat(row.projectPriceCovered()).isFalse();
+        assertThat(row.projectPriceCents()).isNull();
+        assertThat(row.priceSource()).isEqualTo("L2");
+        assertThat(row.priceSourceName()).isEqualTo("关联分销商");
+        assertThat(row.pricingRule()).isNull();
+        assertThat(row.projectPricingConfig().distributionRule()).isNotNull();
+        assertThat(fixture.frozenVersions.selectById(4L).getBuyerSettlementUnitPrice()).isEqualTo(9_800L);
+    }
+
     @Test
-    void genericBuyerPriceDoesNotChangeFrozenProjectPriceOrLegacyField() {
+    void genericBuyerPriceIsUsedForFinalPriceWithoutChangingLegacyField() {
         BuyerProjectMapper projectMapper = mock(BuyerProjectMapper.class);
         ProjectListingMapper listingMapper = mock(ProjectListingMapper.class);
         ProjectListingVersionMapper versionMapper = mock(ProjectListingVersionMapper.class);
@@ -313,9 +345,10 @@ class ProjectListingQueryServiceTest {
         assertThat(row.categoryName()).isEqualTo("会员权益");
         assertThat(row.platformBasePriceCents()).isEqualTo(9_000L);
         assertThat(row.distPriceCents()).isEqualTo(9_800L);
-        assertThat(row.finalPriceCents()).isEqualTo(8_800L);
+        assertThat(row.finalPriceCents()).isEqualTo(9_800L);
+        assertThat(row.priceSource()).isEqualTo("L2");
         assertThat(row.projectPricingConfig()).isNull();
-        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
+        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").isNull()).isTrue();
         assertThat(row.projectPriceCents()).isNull();
     }
 
