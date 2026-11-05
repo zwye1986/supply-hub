@@ -1,7 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
-import com.aifuli.framework.common.pojo.PageParam;
-import com.aifuli.framework.common.pojo.PageResult;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
@@ -69,9 +68,9 @@ class ProjectListingQueryServiceTest {
         var now = java.time.LocalDateTime.of(2026, 10, 19, 12, 0);
         when(clock.now()).thenReturn(now);
         when(projects.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listings.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(
+        when(listings.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(new Page<ProjectListingDO>(1, 20, 2).setRecords(List.of(
                 ProjectListingDO.builder().id(2L).buyerProductId(3L).build(),
-                ProjectListingDO.builder().id(4L).buyerProductId(5L).build()), 2L));
+                ProjectListingDO.builder().id(4L).buyerProductId(5L).build())));
         when(products.selectById(3L)).thenReturn(BuyerProductDO.builder().id(3L).platformSkuId(6L).build());
         when(products.selectById(5L)).thenReturn(BuyerProductDO.builder().id(5L).platformSkuId(7L).build());
         var first = PlatformSkuDO.builder().id(6L).spuId(8L).suggestedSalePrice(99999L).marketPrice(10000L)
@@ -117,7 +116,7 @@ class ProjectListingQueryServiceTest {
         assertThat(page.getTotal()).isEqualTo(2L);
         for (var row : page.getList()) {
             assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
-            assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+            assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
             assertThat(row.projectPriceCovered()).isFalse();
             assertThat(row.finalPriceCents()).isEqualTo(9_800L);
         }
@@ -175,7 +174,7 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.priceSource()).isEqualTo("L2");
-        assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
         assertThat(fixture.json.valueToTree(row.projectPricingConfig()).path("taxInherited").asBoolean()).isFalse();
         assertThat(row.projectPricingConfig().distributionRule()).isNull();
     }
@@ -237,8 +236,8 @@ class ProjectListingQueryServiceTest {
             when(projects.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder()
                     .id(1L).buyerId(8L).projectName("福利项目").build());
             when(buyers.selectById(8L)).thenReturn(BuyerDO.builder().id(8L).buyerName("关联分销商").build());
-            when(listings.selectPage(any(PageParam.class), any()))
-                    .thenReturn(new PageResult<>(rows, (long) rows.size()));
+            when(listings.selectPageByProductTypes(any(), any(), any(), any()))
+                    .thenReturn(new Page<ProjectListingDO>(1, 20, rows.size()).setRecords(rows));
         }
 
         private void freeze(Long versionId, PriceSource source) {
@@ -282,8 +281,8 @@ class ProjectListingQueryServiceTest {
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         ProjectListingDO listing = ProjectListingDO.builder().id(2L).listingCode("PLT_1")
                 .buyerProductId(3L).currentVersionId(4L).build();
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(java.util.List.of(listing), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(listing)));
         when(projectPricingMapper.selectList(any())).thenReturn(List.of());
         when(productMapper.selectById(3L)).thenReturn(BuyerProductDO.builder().id(3L).platformSkuId(5L).build());
         when(skuMapper.selectById(5L)).thenReturn(PlatformSkuDO.builder().id(5L).skuCode("SKU_1")
@@ -316,7 +315,7 @@ class ProjectListingQueryServiceTest {
         assertThat(row.distPriceCents()).isEqualTo(9_800L);
         assertThat(row.finalPriceCents()).isEqualTo(8_800L);
         assertThat(row.projectPricingConfig()).isNull();
-        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
         assertThat(row.projectPriceCents()).isNull();
     }
 
@@ -334,9 +333,9 @@ class ProjectListingQueryServiceTest {
                 mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
                 mock(ProjectListingPriceSource.class), new ObjectMapper());
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(
-                        ProjectListingDO.builder().id(2L).buyerProductId(3L).build()), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(
+                        ProjectListingDO.builder().id(2L).buyerProductId(3L).build())));
         when(productMapper.selectById(3L)).thenReturn(BuyerProductDO.builder().platformSkuId(5L).build());
         when(skuMapper.selectById(5L)).thenReturn(PlatformSkuDO.builder().spuId(6L).marketPrice(0L).build());
         when(spuMapper.selectBatchIds(any())).thenReturn(List.of(PlatformSpuDO.builder()
@@ -367,8 +366,8 @@ class ProjectListingQueryServiceTest {
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         ProjectListingDO configured = ProjectListingDO.builder().id(2L).listingCode("PLT_1").build();
         ProjectListingDO unpriced = ProjectListingDO.builder().id(3L).listingCode("PLT_2").build();
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(configured, unpriced), 2L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 2).setRecords(List.of(configured, unpriced)));
         when(projectPricingMapper.selectList(any())).thenReturn(List.of(
                 ProjectSkuPricingDO.builder().id(10L).listingId(2L).currentVersionId(12L).build(),
                 ProjectSkuPricingDO.builder().id(11L).listingId(3L).build()));
@@ -411,9 +410,9 @@ class ProjectListingQueryServiceTest {
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
                 mock(ProjectListingPriceSource.class), objectMapper);
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(
-                        ProjectListingDO.builder().id(2L).listingCode("PLT_1").currentVersionId(4L).build()), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(
+                        ProjectListingDO.builder().id(2L).listingCode("PLT_1").currentVersionId(4L).build())));
         when(listingVersionMapper.selectById(4L)).thenReturn(ProjectListingVersionDO.builder()
                 .buyerSettlementUnitPrice(9_800L).settlementPriceLevel(PriceSource.L2.name()).build());
         when(projectPricingMapper.selectList(any())).thenReturn(List.of(
@@ -446,9 +445,9 @@ class ProjectListingQueryServiceTest {
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
                 mock(ProjectListingPriceSource.class), new ObjectMapper());
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(
-                        List.of(ProjectListingDO.builder().id(2L).listingCode("PLT_1").build()), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(
+                        List.of(ProjectListingDO.builder().id(2L).listingCode("PLT_1").build())));
         when(projectPricingMapper.selectList(any())).thenReturn(List.of(
                 ProjectSkuPricingDO.builder().id(10L).listingId(2L).currentVersionId(12L).build()));
         when(projectPricingVersionMapper.selectList(any())).thenReturn(List.of(

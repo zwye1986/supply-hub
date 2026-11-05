@@ -361,7 +361,82 @@ class ProjectAdminIntegrationTest {
                     .extracting(row -> row.buyerCode()).doesNotContain(buyerB).contains(buyerA);
             assertThat(buyerQueries.listSimple(null, null)).extracting(row -> row.buyerCode()).contains(buyerB);
             assertThat(L2_CENTS).isEqualTo(Math.round(L1_CENTS * (L2_PERCENT / 100.0d)) + L2_AMOUNT_CENTS);
+            verifyProjectCatalogOrder(context, buyerA);
         }
+    }
+
+    /** 编码顺序与插入、更新时间反向，验证全局排序后按 listing 行分页，而非只排序当前页。 */
+    private static void verifyProjectCatalogOrder(ConfigurableApplicationContext context, String buyerCode) {
+        var catalog = context.getBean(ProductCatalogCommandService.class);
+        catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
+                "SPU_002", "BRD_001", "CAT_002_001", "MOVIE", "MOVIE", "MOVIE_TICKET",
+                "排序对照商品", null, null, null, 1L));
+        for (String code : List.of("SKU_002_200", "SKU_002_100")) {
+            catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
+                    code, "SPU_002", code, FulfillmentType.DIRECT_RECHARGE.name(),
+                    12_000L, Money.CURRENCY_CNY, 1L));
+        }
+        var projects = context.getBean(ProjectAdminCommandService.class);
+        String projectCode = projects.create(new CreateProjectCommand(
+                "目录排序项目", buyerCode, "WELFARE", LocalDate.of(2026, 9, 1),
+                LocalDate.of(2026, 12, 31), null, "排序回归", "DRAFT", 1L));
+        long projectId = context.getBean(BuyerProjectMapper.class).selectByProjectCode(projectCode).getId();
+        long buyerId = context.getBean(BuyerMapper.class).selectByBuyerCode(buyerCode).getId();
+        var products = context.getBean(BuyerProductMapper.class);
+        var listings = context.getBean(ProjectListingMapper.class);
+        var skus = context.getBean(PlatformSkuMapper.class);
+        var now = LocalDateTime.of(2026, 11, 5, 12, 0);
+        for (String code : List.of("SKU_002_200", "SKU_001_200", "SKU_002_100", "SKU_001_100")) {
+            var sku = skus.selectByCode(code);
+            var product = products.selectByBuyerAndSku(buyerId, sku.getId());
+            if (product == null) {
+                product = BuyerProductDO.builder().buyerProductCode("BPR_ORDER_" + code)
+                        .buyerId(buyerId).platformSkuId(sku.getId()).status((short) 90).version(0L)
+                        .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
+                products.insert(product);
+            }
+            listings.insert(ProjectListingDO.builder().listingCode("PLT_ORDER_" + code)
+                    .projectId(projectId).buyerProductId(product.getId())
+                    .status(ProjectListingStatus.AVAILABLE.getCode()).version(0L)
+                    .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build());
+            now = now.minusMinutes(1);
+        }
+        var query = context.getBean(ProjectListingQueryService.class);
+        for (List<String> types : List.of(List.<String>of(), List.of("MOVIE"),
+                List.of(" ", "MOVIE,EQUITY_PRODUCT", "MOVIE"))) {
+            var first = query.page(projectCode, types, 1, 3);
+            assertThat(first.getTotal()).isEqualTo(4L);
+            assertThat(first.getList()).extracting(row -> row.platformSkuCode())
+                    .containsExactly("SKU_001_100", "SKU_001_200", "SKU_002_100");
+            var second = query.page(projectCode, types, 2, 3);
+            assertThat(second.getTotal()).isEqualTo(4L);
+            assertThat(second.getList()).extracting(row -> row.platformSkuCode()).containsExactly("SKU_002_200");
+            assertThat(query.page(projectCode, types, 3, 3).getList()).isEmpty();
+            var all = query.page(projectCode, types, 1, PageParam.PAGE_SIZE_NONE);
+            assertThat(all.getTotal()).isEqualTo(4L);
+            assertThat(all.getList()).extracting(row -> row.platformSkuCode())
+                    .containsExactly("SKU_001_100", "SKU_001_200", "SKU_002_100", "SKU_002_200");
+        }
+        assertThat(query.page(projectCode, List.of("EQUITY_PRODUCT"), 1, 3).getTotal()).isZero();
+        // 存量业务编码与内部主键、SKU 前缀反序，防止误用 SPU 主键或只按 SKU 排序。
+        var spus = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper.class);
+        var earlierSpu = spus.selectByCode("SPU_002");
+        earlierSpu.setSpuCode("SPU_000");
+        assertThat(spus.updateById(earlierSpu)).isEqualTo(1);
+        for (List<String> types : List.of(List.<String>of(), List.of("MOVIE"))) {
+            assertThat(query.page(projectCode, types, 1, 3).getList()).extracting(row -> row.platformSkuCode())
+                    .containsExactly("SKU_002_100", "SKU_002_200", "SKU_001_100");
+        }
+        // 无关联的历史 listing 不能因新增排序 JOIN 消失，类型筛选仍排除无法命中类型的行。
+        listings.insert(ProjectListingDO.builder().listingCode("PLT_ORDER_MISSING")
+                .projectId(projectId).buyerProductId(Long.MAX_VALUE)
+                .status(ProjectListingStatus.AVAILABLE.getCode()).version(0L)
+                .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build());
+        var historical = query.page(projectCode, 1, PageParam.PAGE_SIZE_NONE);
+        assertThat(historical.getTotal()).isEqualTo(5L);
+        assertThat(historical.getList().getFirst().listingCode()).isEqualTo("PLT_ORDER_MISSING");
+        assertThat(historical.getList().getFirst().platformSkuCode()).isNull();
+        assertThat(query.page(projectCode, List.of("MOVIE"), 1, 3).getTotal()).isEqualTo(4L);
     }
 
     /**
@@ -556,7 +631,7 @@ class ProjectAdminIntegrationTest {
         assertThat(json.<JsonNode>valueToTree(row.projectPricingConfig())).isEqualTo(inherited);
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.projectPriceCents()).isNull();
-        assertThat(json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
         assertThat(row.finalPriceCents()).isEqualTo(10_000L);
         assertThat(row.priceSource()).isEqualTo(PriceSource.L1.name());
         assertThat(row.priceSourceName()).isEqualTo(context.getBean(BuyerMapper.class)

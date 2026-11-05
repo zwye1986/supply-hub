@@ -18,7 +18,7 @@ public interface ProjectListingMapper extends BaseMapperX<ProjectListingDO> {
     }
 
     /**
-     * 商品类型在数据库分页前过滤，避免项目详情的 total 与跨页内容失真。
+     * 按 SPU、SKU 业务编码及 listing 主键升序分页；类型非空时在分页前过滤，空集合不筛选。
      * 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。
      */
     IPage<ProjectListingDO> selectPageByProductTypes(IPage<ProjectListingDO> page,
@@ -26,7 +26,7 @@ public interface ProjectListingMapper extends BaseMapperX<ProjectListingDO> {
                                                      @Param("availableStatus") Short availableStatus,
                                                      @Param("productTypes") List<String> productTypes);
 
-    /** 同一类型条件的不分页查询，兼容 pageSize=-1 的既有列表契约。 */
+    /** 同一筛选与编码排序的不分页查询，兼容 pageSize=-1 的既有列表契约。 */
     List<ProjectListingDO> selectAllByProductTypes(@Param("projectId") Long projectId,
                                                    @Param("availableStatus") Short availableStatus,
                                                    @Param("productTypes") List<String> productTypes);

@@ -78,6 +78,25 @@ class BuyerAdminQueryServiceTest {
                 productTypeMapper, envelopeCrypto);
     }
 
+    @ParameterizedTest
+    @CsvSource({"2, 1", "3, 2"})
+    @SuppressWarnings("unchecked")
+    void parentOptionsReturnCandidateLevelWithoutChangingSimpleProjection(int forLevel, short parentLevel) {
+        BuyerDO buyer = BuyerDO.builder().id(20L).buyerCode("BYR_PARENT")
+                .buyerName("候选上级").distributionLevel(parentLevel).build();
+        when(buyerMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(buyer));
+
+        JsonNode item = new ObjectMapper().valueToTree(service.listParentOptions(null, forLevel)).get(0);
+
+        assertThat(item.path("buyerCode").asText()).isEqualTo("BYR_PARENT");
+        assertThat(item.path("buyerName").asText()).isEqualTo("候选上级");
+        assertThat(item.path("distributionLevel").isIntegralNumber()).isTrue();
+        assertThat(item.path("distributionLevel").asInt()).isEqualTo(parentLevel);
+        JsonNode simple = new ObjectMapper().valueToTree(service.listSimple(null, null)).get(0);
+        assertThat(simple.size()).isEqualTo(2);
+        assertThat(simple.has("distributionLevel")).isFalse();
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void pageReturnsProductTypesCountsAndCooperationTime() {

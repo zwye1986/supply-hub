@@ -183,9 +183,10 @@ public class BuyerAdminQueryService {
 
     /**
      * 上级下拉：forLevel=2 只回一级，forLevel=3 只回二级；排除 excludeBuyerCode 及其子孙。
-     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#61-组织树}。
+     * 返回候选上级自身等级供表单展示，不使用表单目标等级替代。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
-    public List<SimpleBuyerItem> listParentOptions(String excludeBuyerCode, Integer forLevel) {
+    public List<ParentBuyerItem> listParentOptions(String excludeBuyerCode, Integer forLevel) {
         log.info("上级分销商下拉 excludeBuyerCode={} forLevel={}", excludeBuyerCode, forLevel);
         short requiredLevel = requiredParentLevel(forLevel);
         Set<Long> excludedIds = excludeIds(excludeBuyerCode);
@@ -193,12 +194,12 @@ public class BuyerAdminQueryService {
                 .eq(BuyerDO::getDistributionLevel, requiredLevel)
                 .ne(BuyerDO::getStatus, BuyerStatus.ARCHIVED.getCode())
                 .orderByDesc(BuyerDO::getUpdatedAt));
-        List<SimpleBuyerItem> items = new ArrayList<>();
+        List<ParentBuyerItem> items = new ArrayList<>();
         for (BuyerDO buyer : buyers) {
             if (excludedIds.contains(buyer.getId())) {
                 continue;
             }
-            items.add(new SimpleBuyerItem(buyer.getBuyerCode(), buyer.getBuyerName()));
+            items.add(new ParentBuyerItem(buyer.getBuyerCode(), buyer.getBuyerName(), buyer.getDistributionLevel()));
         }
         return items;
     }
@@ -768,6 +769,13 @@ public class BuyerAdminQueryService {
     public record SimpleBuyerItem(
             @Schema(description = "采购商永久业务编码") String buyerCode,
             @Schema(description = "采购商标准名称") String buyerName) {
+    }
+
+    @Schema(description = "上级分销商下拉项，等级为候选上级自身等级")
+    public record ParentBuyerItem(
+            @Schema(description = "采购商永久业务编码") String buyerCode,
+            @Schema(description = "采购商标准名称") String buyerName,
+            @Schema(description = "组织等级：1一级 2二级 3三级") Short distributionLevel) {
     }
 
     @Schema(description = "分销商全部下级，包含直属下级和孙级")
