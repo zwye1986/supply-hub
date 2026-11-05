@@ -330,7 +330,8 @@ class BuyerAdminRestContractTest {
         assertThat(itemSchema.getProperties()).containsKeys(
                 "productTypes", "projectCount", "skuCount", "cooperationTime", "children");
         assertThat(itemSchema.getProperties().get("productTypes").getDescription()).isEqualTo("本级及可见下级商品类型并集");
-        assertThat(itemSchema.getProperties().get("projectCount").getDescription()).isEqualTo("本级及可见下级未归档项目数合计");
+        assertThat(itemSchema.getProperties().get("projectCount").getDescription())
+                .isEqualTo("当前分销商未归档关联项目数，不含下级，无关联时为0，只读");
         assertThat(itemSchema.getProperties().get("skuCount").getDescription()).isEqualTo("本级及可见下级有效分销商品数合计");
         assertThat(itemSchema.getProperties().get("children").getDescription())
                 .isEqualTo("直属下级。一级包含二级，二级包含三级，三级为空列表");
