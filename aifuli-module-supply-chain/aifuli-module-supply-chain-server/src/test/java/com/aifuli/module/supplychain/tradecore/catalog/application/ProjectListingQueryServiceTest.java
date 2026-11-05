@@ -117,6 +117,7 @@ class ProjectListingQueryServiceTest {
         assertThat(page.getTotal()).isEqualTo(2L);
         for (var row : page.getList()) {
             assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
+            assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
             assertThat(row.projectPriceCovered()).isFalse();
             assertThat(row.finalPriceCents()).isEqualTo(9_800L);
         }
@@ -142,6 +143,8 @@ class ProjectListingQueryServiceTest {
         assertThat(row.priceSource()).isEqualTo("L3");
         assertThat(row.projectPriceCovered()).isTrue();
         assertThat(row.finalPriceCents()).isEqualTo(amount);
+        assertThat(fixture.json.valueToTree(row).has("pricingRule")).isTrue();
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
     }
 
     /** 历史 L3 仍是项目专属价，不能因没有新通用定价版本而标记为分销商。 */
@@ -155,6 +158,8 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("福利项目");
         assertThat(row.projectPriceCovered()).isTrue();
         assertThat(row.projectPricingConfig()).isNull();
+        assertThat(fixture.json.valueToTree(row).has("pricingRule")).isTrue();
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
     }
 
     /** 税务单独覆盖不改变分销价来源。 */
@@ -170,6 +175,9 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.priceSource()).isEqualTo("L2");
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(fixture.json.valueToTree(row.projectPricingConfig()).path("taxInherited").asBoolean()).isFalse();
+        assertThat(row.projectPricingConfig().distributionRule()).isNull();
     }
 
     /** 缺失分销商档案只影响来源名称，不伪造项目或平台名称，不改变原价格。 */
@@ -308,6 +316,8 @@ class ProjectListingQueryServiceTest {
         assertThat(row.distPriceCents()).isEqualTo(9_800L);
         assertThat(row.finalPriceCents()).isEqualTo(8_800L);
         assertThat(row.projectPricingConfig()).isNull();
+        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
+        assertThat(row.projectPriceCents()).isNull();
     }
 
     /** 市场价 0 分必须保留；缺失类型及主类目时展示字段为空，不影响 SKU 行返回。 */
