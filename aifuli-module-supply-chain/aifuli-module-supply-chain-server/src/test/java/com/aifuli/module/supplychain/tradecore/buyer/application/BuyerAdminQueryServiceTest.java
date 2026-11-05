@@ -158,7 +158,7 @@ class BuyerAdminQueryServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void pageNestsDescendantsAndRollsUpVisibleSubtree() {
+    void pageCountsOnlyOwnProjectsWhileRollingUpVisibleSkusAndScopes() {
         stubHierarchy();
 
         var result = service.page(pageQuery(null, null, List.of(), List.of(), null, null, 1, 20));
@@ -174,12 +174,14 @@ class BuyerAdminQueryServiceTest {
         assertThat(levelTwo.children()).extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A", "BYR_L3_B");
         assertThat(levelTwo.children().getFirst().children()).isEmpty();
-        assertThat(levelTwo.projectCount()).isEqualTo(5L);
+        assertThat(levelTwo.children()).extracting(BuyerAdminQueryService.BuyerListItem::projectCount)
+                .containsExactly(2L, 3L);
+        assertThat(levelTwo.projectCount()).isZero();
         assertThat(levelTwo.skuCount()).isEqualTo(6L);
         assertThat(levelTwo.cooperationModes()).containsExactly("AGENT", "DIRECT", "CHANNEL");
         assertThat(levelTwo.sellableCategories()).containsExactly("EQUITY", "PHYSICAL", "MOVIE", "CATERING");
         assertThat(levelTwo.productTypes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "FOOD", "DINING");
-        assertThat(root.projectCount()).isEqualTo(6L);
+        assertThat(root.projectCount()).isEqualTo(1L);
         assertThat(root.skuCount()).isEqualTo(10L);
         assertThat(root.cooperationModes()).containsExactly("AGENT", "DIRECT", "CHANNEL");
         assertThat(root.sellableCategories()).containsExactly("EQUITY", "JD", "MOVIE", "PHYSICAL", "CATERING");
@@ -203,7 +205,9 @@ class BuyerAdminQueryServiceTest {
         assertThat(root.children().getFirst().children())
                 .extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A");
-        assertThat(root.projectCount()).isEqualTo(3L);
+        assertThat(root.projectCount()).isEqualTo(1L);
+        assertThat(root.children().getFirst().projectCount()).isZero();
+        assertThat(root.children().getFirst().children().getFirst().projectCount()).isEqualTo(2L);
         assertThat(root.skuCount()).isEqualTo(5L);
         assertThat(root.children().getFirst().productTypes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "FOOD");
         assertThat(root.productTypes()).containsExactly("DINING", "EQUITY_PRODUCT", "MOVIE", "FOOD");

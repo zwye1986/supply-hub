@@ -105,6 +105,7 @@ public class BuyerAdminController {
                     + "pageNo/pageSize/total 只计一级。筛选用 buyerName/buyerCode/distributionLevels/"
                     + "cooperationModes/sellableCategories/status 与 updatedFrom/To。"
                     + "命中二级或三级时带回一级祖先，children 只保留命中分支。"
+                    + "projectCount 只统计当前分销商未归档关联项目，不含下级，无关联时返回0；skuCount 仍按可见子树汇总。"
                     + "view=simple 返回 {buyerCode,buyerName}[]；"
                     + "view=parent-options 收 excludeBuyerCode、forLevel。金额单位 CNY 分。",
             responses = @ApiResponse(responseCode = "200", description = "默认分销商分页响应",
@@ -156,7 +157,7 @@ public class BuyerAdminController {
     @Operation(summary = "分销商详情",
             description = "身份用 buyerCode。档案字段在查询权限内按原值回显，含内部主键和只读 accountBalanceCents；"
                     + "只读 projectCount 为当前分销商未归档关联项目数，skuCount 为当前分销商有效分销商品SKU数（已移除不计入）；"
-                    + "两项均不含下级，无关联时返回0，不采用列表的可见子树汇总口径。下级不嵌套，日志仍禁止记录完整敏感字段。")
+                    + "两项均不含下级，无关联时返回0；项目数与列表一致，SKU数不采用列表的可见子树汇总口径。下级不嵌套，日志仍禁止记录完整敏感字段。")
     public CommonResult<BuyerDetail> get(@PathVariable String buyerCode) {
         return success(queryService.get(buyerCode));
     }

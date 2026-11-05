@@ -539,8 +539,8 @@ class BuyerAdminIntegrationTest {
     }
 
     /**
-     * 详情数量只属于当前分销商：归档项目、移除商品、下级及其它分销商数据均不混入；
-     * 独立结算方不改变项目的关联归属。使用真实 MySQL COUNT 与完整迁移验证过滤条件。
+     * 列表和详情项目数只属于当前分销商，详情 SKU 不含下级，列表 SKU 仍汇总可见下级；
+     * 独立结算方不改变项目的关联归属。使用真实 MySQL 与完整迁移验证状态及归属过滤条件。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
     @Test
@@ -593,6 +593,15 @@ class BuyerAdminIntegrationTest {
             assertThat(query.get(root)).extracting("projectCount", "skuCount").containsExactly(4L, 2L);
             assertThat(query.get(child)).extracting("projectCount", "skuCount").containsExactly(1L, 1L);
             assertThat(query.get(other)).extracting("projectCount", "skuCount").containsExactly(1L, 1L);
+
+            var rootRow = query.page(new BuyerAdminQueryService.BuyerPageQuery(
+                    null, root, List.of(), List.of(), List.of(), List.of(), null, null, 1, 20))
+                    .getList().getFirst();
+            assertThat(rootRow.projectCount()).isEqualTo(4L);
+            assertThat(rootRow.skuCount()).isEqualTo(3L);
+            assertThat(rootRow.children()).hasSize(1);
+            assertThat(rootRow.children().getFirst().projectCount()).isEqualTo(1L);
+            assertThat(rootRow.children().getFirst().skuCount()).isEqualTo(1L);
         }
     }
 
