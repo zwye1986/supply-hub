@@ -90,7 +90,7 @@
 
 - 所有金额字段后缀 `Cents`，单位 CNY 分。前端展示「元」时自行 `/100`。
 - 时间 ISO-8601 UTC。列表「日期」筛选项可收 `yyyy-MM-dd'T'HH:mm:ss` 区间；供应商列表的 `updatedFrom/updatedTo` 特按 §5.1 使用 Asia/Shanghai 本地时间，不附加时区、不转换为 UTC，本次不调整其它接口的时间契约。
-- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作商品和分销商品按平台 SPU 编码、SKU 编码升序（§5.5、§6.3）；项目商品沿用其独立排序约定。平台商品聚合列表按 SPU 编码升序分页、SKU 编码升序展示，详见商品中心设计 §4.1.9。
+- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作商品、分销商品和项目商品按平台 SPU 编码、SKU 编码升序（§5.5、§6.3、§7.2）。平台商品聚合列表按 SPU 编码升序分页、SKU 编码升序展示，详见商品中心设计 §4.1.9。
 - 响应包在既有 `CommonResult`；分页为 `PageResult{ list, total }`。
 
 ### 3.3 枚举 JSON
@@ -586,7 +586,8 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 即 `ProjectListing` + L3 覆盖。
 
 - `GET /supply-chain/projects/{projectCode}` 详情增加关联分销商档案配置的 `productTypes[]`（`{id,name}`），名称与分销商详情同源；由项目查询权限返回，避免项目页面额外依赖分销商查询权限。项目详情「分销商品」展示「全部商品」及这些商品类型 Tab。「全部商品」传全部非空类型编码，档案未配置类型时省略筛选参数。切换 Tab 时重置到第一页，说明区、商品列表及新增按钮仍在原位置；本次不改新增商品弹窗。
-- 项目商品分页新增可选 `productType`（动态类型编码，单值、重复键或逗号拼接均可，命中任一类型）；省略、空白或拆分后无有效编码时不筛选。服务端先限定当前项目未移除 listing，再沿 `buyer_product_id → platform_sku_id → platform_spu.product_type` 在数据库分页前筛选，`total` 与分页均按筛选后的集合计算，排序仍按 listing `updated_at` 倒序；沿用 `pageSize=-1` 不分页时返回全部命中行及其真实 `total`。类型来自平台 SPU，不使用分销商档案类型替代商品真实类型；无命中返回空页。不传类型时筛选、分页和原有金额字段口径保持不变。
+- 项目商品分页新增可选 `productType`（动态类型编码，单值、重复键或逗号拼接均可，命中任一类型）；省略、空白或拆分后无有效编码时不筛选。服务端先限定当前项目未移除 listing，再沿 `buyer_product_id → platform_sku_id → platform_spu.product_type` 在数据库分页前筛选，`total` 与分页均按筛选后的集合计算；沿用 `pageSize=-1` 不分页时返回全部命中行及其真实 `total`。类型来自平台 SPU，不使用分销商档案类型替代商品真实类型；无命中返回空页。不传类型时筛选、分页和原有金额字段口径保持不变。
+- 项目详情分销商品统一目录排序（2026-11-05）：普通查询、类型筛选及全量查询均在数据库分页前按 `spu.spu_code ASC, sku.sku_code ASC, listing.id ASC` 排序，不按更新时间、内部 SPU/SKU 主键或 listing 编码排序，也不在当前页内重排。继续按 listing/SKU 行分页，同一 SPU 可以跨页；前端沿接口顺序合并本页相邻 SPU，无需修改。普通查询用 LEFT JOIN 保留缺少分销商品、SKU 或 SPU 主数据的历史 listing，空编码遵循 MySQL ASC 的 NULL 在前规则，再以 listing 主键稳定排序；传类型时仍仅返回命中类型的行。关联不新增分销商品或平台商品状态过滤，不改变项目归属、移除过滤、总数、金额、继承和冻结快照；不新增字段、索引或数据库迁移。
 - 项目新增商品待选分页使用 `GET /supply-chain/buyers/{buyerCode}/products?projectCode={projectCode}`；由服务端按项目排除已加入商品并保持当前分销价等列表字段，不在前端用当前页项目商品过滤。
 - `POST /supply-chain/projects/{projectCode}/products` body `{ items: [...] }`：SKU 必须已是所属 Buyer 的未移除分销商品，否则 `PROJECT_SKU_NOT_IN_BUYER_CATALOG`。默认 `l3AdjustMode=FOLLOW_L2`（不写 L3）。批量配置可同时带 L3。
 - 每个 `items[]` 可选带 `pricing`，字段沿用新增分销商品的五组继承/覆盖请求，含 `distributionHideThresholdPercent` 与税务字段；省略时初始化全继承项目通用定价，传入时在新增 listing 的同一供应链事务内保存项目通用定价，任一行定价失败整批回滚。`pricing.distributionInherited=false` 且规则完整时，当前项目通用定价版本的 `distribution_price_cents` 是该 SKU 的项目专属价。旧 `l3AdjustMode` 与行内通用定价不得在同一行同时使用，避免两套 L3 来源冲突。

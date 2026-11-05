@@ -99,7 +99,7 @@ public class ProjectListingQueryService {
     private final ObjectMapper objectMapper;
 
     /**
-     * 分页未移除项目商品，按更新时间倒序。配置只取当前综合定价版本；本页身份和版本分别批量读取，
+     * 分页未移除项目商品，按 SPU 编码、SKU 编码升序。配置只取当前综合定价版本；本页身份和版本分别批量读取，
      * 以同一只读事务视图避免保存时指针切换导致配置错配，不触发价格重算或版本写入。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
      */
@@ -110,7 +110,7 @@ public class ProjectListingQueryService {
 
     /**
      * 按平台 SPU 的动态商品类型过滤项目现有商品；过滤与总数统计均在数据库分页前完成。
-     * 省略或空白类型时沿用原分页查询，不改变历史接口口径。
+     * 普通查询与类型筛选均在分页前按 SPU 编码、SKU 编码和 listing 主键升序，保持按 listing 行分页。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
      */
     @Transactional(transactionManager = "supplyChainTransactionManager", readOnly = true)
@@ -127,12 +127,7 @@ public class ProjectListingQueryService {
         pageParam.setPageNo(pageNo == null ? DEFAULT_PAGE_NO : pageNo);
         pageParam.setPageSize(pageSize == null ? DEFAULT_PAGE_SIZE : pageSize);
         PageResult<ProjectListingDO> page;
-        if (productTypes.isEmpty()) {
-            page = listingMapper.selectPage(pageParam, new LambdaQueryWrapper<ProjectListingDO>()
-                    .eq(ProjectListingDO::getProjectId, project.getId())
-                    .eq(ProjectListingDO::getStatus, ProjectListingStatus.AVAILABLE.getCode())
-                    .orderByDesc(ProjectListingDO::getUpdatedAt));
-        } else if (PageParam.PAGE_SIZE_NONE.equals(pageParam.getPageSize())) {
+        if (PageParam.PAGE_SIZE_NONE.equals(pageParam.getPageSize())) {
             List<ProjectListingDO> all = listingMapper.selectAllByProductTypes(project.getId(),
                     ProjectListingStatus.AVAILABLE.getCode(), productTypes);
             page = new PageResult<>(all, (long) all.size());
