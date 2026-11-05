@@ -36,7 +36,7 @@ spring:
   # MongoDB 配置：47.117.130.100 (root / cxb123123)
   data:
     mongodb:
-      uri: mongodb://root:cxb123123@47.117.130.100:27017/aifuli_movie?authSource=admin
+      uri: mongodb://root:cxb123123@47.117.130.100:27017/supply-movie?authSource=admin
       auto-index-creation: false
     # Redis 配置：与其他服务测试环境一致
     redis:

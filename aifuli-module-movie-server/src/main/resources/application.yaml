@@ -37,7 +37,8 @@ spring:
     change-log: classpath:db/movie/movie-db.changelog-master.yaml
   data:
     mongodb:
-      uri: ${MOVIE_MONGODB_URI:mongodb://127.0.0.1:27017/aifuli_movie}
+      # 独立电影库默认 supply-movie；配置覆盖规则见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#mongodb-默认库名与配置优先级2026-11-05
+      uri: ${MOVIE_MONGODB_URI:mongodb://127.0.0.1:27017/supply-movie}
       auto-index-creation: false
     redis:
       host: ${MOVIE_REDIS_HOST:127.0.0.1}

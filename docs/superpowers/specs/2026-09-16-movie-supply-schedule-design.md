@@ -48,6 +48,14 @@
 
 迁移完成并通过验收后移除电影 Nacos `movie.supply.accounts` 及电影进程供应商凭证环境变量。Nacos 继续管理基础设施、服务发现、XXL-JOB 连接及停售策略。下节与第 8.1 节的 Nacos/环境变量方式仅描述当前过渡实现，本次文档修改不改变运行配置。
 
+### MongoDB 默认库名与配置优先级（2026-11-05）
+
+电影进程的 MongoDB 默认 URI 调整为 `${MOVIE_MONGODB_URI:mongodb://127.0.0.1:27017/supply-movie}`，独立数据库名统一为 `supply-movie`；同步对齐仓库 local Nacos 发布模板的 URI 库名，test 模板已使用该库名。仅修改电影配置及模板，不改变连接地址、认证参数、事务要求、集合结构或其它进程依赖，不触发供应链架构测试范围。现存数据库中的文档不会因默认值修改自动迁移，本次不发布远端 Nacos 或重启进程。
+
+沿用当前 Spring Boot 3.5 Config Data 导入：成功加载的 `movie-server-${spring.profiles.active}.yaml` 中相同键 `spring.data.mongodb.uri` 覆盖本地 `application.yaml` 的值；命令行参数、JVM 系统属性、`SPRING_APPLICATION_JSON` 或 `SPRING_DATA_MONGODB_URI` 等更高优先级的同名属性仍可覆盖 Nacos。`MOVIE_MONGODB_URI` 仅在最终选中的 URI 值引用该占位符时参与解析，不能把它等同于 `SPRING_DATA_MONGODB_URI`，也不能声称它会覆盖 Nacos 中直接写定的 URI。Nacos 未加载或未提供该属性时，才使用本地占位符及其默认值。
+
+配置验收以当前激活的 profile、namespace、group 与实际客户端目标库为准，不根据 Navicat 中已创建的集合/索引判断写入成功。Mongo 客户端按启动后重建连接验收，不承诺 Nacos 更新数据库连接后的热切换；验证步骤见 `docs/集成测试.md` 的“电影 MongoDB 默认库名对齐与配置来源验收（2026-11-05）”。配置优先级依据：[Spring Boot 3.5 外部化配置](https://docs.spring.io/spring-boot/3.5/reference/features/external-config.html)。
+
 ### 配置归属调整（2026-09-28）
 
 > 当前代码的过渡部署方式；账号和凭证的目标归属以上述 2026-09-29 修订为准，代码迁移完成前仍需保留以下配置。
