@@ -81,7 +81,9 @@ public class MovieSyncLock {
         /** 锁名及明确成功的获取标记；获取结果未知同样淘汰连接。 */
         private String name;
         private boolean acquired;
-        /** 一旦失效不可恢复，禁止后续守卫误报重新有效。 */
+        /** 调度线程中断必须同时被所有影院工作线程感知。 */
+        private final Thread owner = Thread.currentThread();
+        /** 一旦失效不可恢复，所有访问均由同步方法保护，禁止后续守卫误报重新有效。 */
         private MovieSyncAbortedException failure;
 
         private HeldLock(Connection connection, HikariDataSource pool) {
@@ -89,12 +91,15 @@ public class MovieSyncLock {
             this.pool = pool;
         }
 
-        /** 长轮次保持连接活跃并确认锁所有权，失联时必须中断后续写入。 */
-        void check() {
+        /**
+         * 串行操作持锁 JDBC 连接，禁止并行影院线程交错使用同一会话。
+         * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#76-排期有界并发与分段耗时2026-11-05
+         */
+        synchronized void check() {
             if (failure != null) {
                 throw failure;
             }
-            if (Thread.currentThread().isInterrupted()) {
+            if (owner.isInterrupted() || Thread.currentThread().isInterrupted()) {
                 failure = new MovieSyncAbortedException("电影同步已被中断");
                 throw failure;
             }
@@ -111,7 +116,7 @@ public class MovieSyncLock {
 
         /** 显式释放后淘汰专用连接；释放或获取结果未知时绝不将可能持锁的连接归还池。 */
         @Override
-        public void close() throws SQLException {
+        public synchronized void close() throws SQLException {
             SQLException releaseFailure = null;
             try {
                 if (acquired && !query(connection, "SELECT RELEASE_LOCK(?)", name)) {

@@ -19,6 +19,30 @@ import java.util.List;
 public class MovieSupplyProperties {
     /** 单接口最大页数，防止上游忽略分页参数导致无限请求。 */
     private int maxPages = 1000;
+    /** 排期单轮影院并发数，范围 1..32；设计见详细设计 §7.6。 */
+    private int scheduleConcurrency = 8;
+    /** 排期等待队列容量，范围 1..1024；不会一次性提交全国影院。 */
+    private int scheduleQueueCapacity = 16;
+
+    /**
+     * 每轮冻结并验证容量，避免 Nacos 刷新后绕过启动时校验。
+     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#76-排期有界并发与分段耗时2026-11-05
+     */
+    public ScheduleExecution snapshotScheduleExecution() {
+        int concurrency = scheduleConcurrency;
+        int queueCapacity = scheduleQueueCapacity;
+        if (concurrency < 1 || concurrency > 32) {
+            throw new IllegalArgumentException("movie.supply.schedule-concurrency 必须介于 1 和 32");
+        }
+        if (queueCapacity < 1 || queueCapacity > 1024) {
+            throw new IllegalArgumentException("movie.supply.schedule-queue-capacity 必须介于 1 和 1024");
+        }
+        return new ScheduleExecution(concurrency, queueCapacity);
+    }
+
+    /** 只读容量快照，轮次执行期间不变更线程数或队列大小。 */
+    public record ScheduleExecution(int concurrency, int queueCapacity) {
+    }
 
     /** 单轮中台账号快照；不参与配置绑定，禁止添加会打印凭证的toString或持久化整个对象。 */
     @Getter
