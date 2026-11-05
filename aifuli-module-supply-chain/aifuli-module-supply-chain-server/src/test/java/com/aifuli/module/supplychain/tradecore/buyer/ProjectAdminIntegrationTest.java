@@ -556,6 +556,7 @@ class ProjectAdminIntegrationTest {
         assertThat(json.<JsonNode>valueToTree(row.projectPricingConfig())).isEqualTo(inherited);
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.projectPriceCents()).isNull();
+        assertThat(json.valueToTree(row).path("pricingRule").asText()).isEqualTo("建议销售价");
         assertThat(row.finalPriceCents()).isEqualTo(10_000L);
         assertThat(row.priceSource()).isEqualTo(PriceSource.L1.name());
         assertThat(row.priceSourceName()).isEqualTo(context.getBean(BuyerMapper.class)

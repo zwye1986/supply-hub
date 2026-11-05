@@ -376,6 +376,13 @@ public class ProjectListingQueryService {
             @Schema(description = "履约目标Schema版本") Integer targetSchemaVersion,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
+        /** 默认展示文案不代表实际结算公式；继承与金额仍按管理端 API 设计 §7.2 的原契约返回。 */
+        @JsonProperty(value = "pricingRule", access = JsonProperty.Access.READ_ONLY)
+        @Schema(description = "无项目专属分销价时固定返回建议销售价；存在项目覆盖时为空。仅为默认展示文案，不改变实际金额、规则或继承", nullable = true)
+        public String pricingRule() {
+            return projectPriceCovered ? null : "建议销售价";
+        }
+
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
         @Schema(description = "当前销售建议价状态：READY可用、DEPENDENCY_MISSING待计算、CALCULATION_FAILED计算失败")
         public String suggestedSalePriceStatus() {

@@ -143,7 +143,7 @@ class ProjectAdminRestContractTest {
         assertThat(propertyNames).contains("spuCode", "spuName", "productType", "productTypeName",
                 "productClassification", "categoryName", "marketPriceCents",
                 "suggestPriceCents", "suggestedSalePriceCents",
-                "platformBasePriceCents", "distPriceCents", "finalPriceCents", "priceSourceName", "projectPricingConfig");
+                "platformBasePriceCents", "distPriceCents", "finalPriceCents", "priceSourceName", "projectPricingConfig", "pricingRule");
     }
 
     /** 验证 Knife4j 能从接口响应一路展开到五组配置及子字段，且文档字段与实际 JSON 一致。 */
@@ -171,6 +171,11 @@ class ProjectAdminRestContractTest {
                 "projectPriceCovered", "projectPricingConfig");
         assertThat(row.getProperties().get("priceSourceName").getType()).isEqualTo("string");
         assertThat(row.getProperties().get("priceSourceName").getDescription()).contains("项目", "分销商");
+        assertThat(row.getProperties()).containsKey("pricingRule");
+        assertThat(row.getProperties().get("pricingRule").getType()).isEqualTo("string");
+        assertThat(row.getProperties().get("pricingRule").getReadOnly()).isTrue();
+        assertThat(row.getProperties().get("pricingRule").getNullable()).isTrue();
+        assertThat(row.getProperties().get("pricingRule").getDescription()).contains("建议销售价", "继承");
         assertThat(row.getProperties().keySet())
                 .containsExactlyInAnyOrderElementsOf(jsonProperties(ProjectListingListItem.class));
         row.getProperties().forEach((name, property) -> assertDescriptions(schemas, row, name));
