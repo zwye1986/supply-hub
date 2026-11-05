@@ -18,7 +18,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.HashMap;
+import java.util.function.Consumer;
 import static com.aifuli.module.movie.enums.MovieDataStatus.ENABLED;
 
 /**
@@ -218,8 +218,8 @@ public class MovieSupplySyncService {
     }
 
     /**
-     * 排期按账号分页、页内有界并发；工作线程退出后才释放整轮类别锁。
-     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#76-排期有界并发与分段耗时2026-11-05
+     * 排期按账号游标分页、跨页有界并发；账号全部收割且工作线程退出后才释放整轮类别锁。
+     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#77-排期同步减少往返与跨页连续派发2026-11-05
      */
     public void synchronizeSchedules() {
         MovieSupplyProperties.ScheduleExecution execution = properties.snapshotScheduleExecution();
@@ -235,10 +235,15 @@ public class MovieSupplySyncService {
                 schedules.verifyStorage();
                 SyncSummary summary = new SyncSummary("schedule");
                 // 执行器必须在锁内关闭，不能让取消后的在途提交跨越锁生命周期。
-                try (MovieScheduleSyncExecutor executor = new MovieScheduleSyncExecutor(
+                try (MovieScheduleSyncExecutor<ScheduleResult> executor = new MovieScheduleSyncExecutor<>(
                         execution.concurrency(), execution.queueCapacity(), metrics.guard(guard))) {
                     Runnable taskGuard = executor.guard();
+                    // 高频本地检查与真实锁探测分开，避免转换每部影片都竞争同一 JDBC 连接。
+                    Runnable cancellationCheck = executor.cancellationCheck();
                     for (Account account : accounts) {
+                        // 同一账号跨页共用接收器，结果只能由调度线程写入汇总。
+                        Consumer<ScheduleResult> receiver = result -> summary.completed(account,
+                                "schedule:" + result.supplierCinemaId(), result.failure());
                         long afterId = 0;
                         while (true) {
                             taskGuard.run();
@@ -250,11 +255,13 @@ public class MovieSupplySyncService {
                                 }
                                 break;
                             }
-                            executor.execute(page, mapping -> collectCinemaSchedule(account, mapping, taskGuard, metrics),
-                                    result -> summary.completed(account, "schedule:" + result.supplierCinemaId(), result.failure()));
-                            // 本页全部收敛后推进游标，任务失败不会把未提交的下一页误认为已完成。
+                            executor.submit(page, mapping -> collectCinemaSchedule(
+                                    account, mapping, taskGuard, cancellationCheck, metrics), receiver);
+                            // 游标仅表示本轮扫描位置；窗口中的在途影院不受页尾慢请求阻塞。
                             afterId = page.getLast().getId();
                         }
+                        // 扫描结束不代表同步完成；账号切换前必须收割全部独立影院结果。
+                        executor.await(receiver);
                     }
                     summary.finish();
                 }
@@ -267,9 +274,9 @@ public class MovieSupplySyncService {
 
     /** 工作线程只返回普通影院结果；失锁和取消立即传播为整轮终止。 */
     private ScheduleResult collectCinemaSchedule(Account account, MovieCinemaMappingDO mapping, Runnable guard,
-                                                 MovieScheduleSyncMetrics metrics) {
+                                                 Runnable cancellationCheck, MovieScheduleSyncMetrics metrics) {
         try {
-            syncCinemaSchedule(account, mapping, guard, metrics);
+            syncCinemaSchedule(account, mapping, guard, cancellationCheck, metrics);
             return new ScheduleResult(mapping.getSupplierCinemaId(), null);
         } catch (MovieSyncAbortedException exception) {
             throw exception;
@@ -287,11 +294,12 @@ public class MovieSupplySyncService {
 
     /**
      * 完整解析及映射成功后才提交整院快照；每个工作线程独占转换缓存和 MongoDB 会话。
+     * 影片按本影院批量解析，逐场仅检查内存取消；真实锁守卫保留在外呼和仓库事务边界。
      * 阶段计时只记录数值，失败由调度线程统一汇总，不在工作线程重复输出异常。
-     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#76-排期有界并发与分段耗时2026-11-05
+     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#77-排期同步减少往返与跨页连续派发2026-11-05
      */
     private void syncCinemaSchedule(Account account, MovieCinemaMappingDO mapping, Runnable guard,
-                                    MovieScheduleSyncMetrics metrics) {
+                                    Runnable cancellationCheck, MovieScheduleSyncMetrics metrics) {
         CinemaScheduleRepository.Refresh refresh = metrics.measure(MovieScheduleSyncMetrics.Phase.REFRESH,
                 () -> schedules.beginRefresh(account, mapping.getSupplierCinemaId(), guard));
         MovieCinemaDO cinema = metrics.measure(MovieScheduleSyncMetrics.Phase.MASTER_DATA, () -> masterData.cinema(mapping));
@@ -303,31 +311,30 @@ public class MovieSupplySyncService {
         guard.run();
         List<Schedule> source = metrics.measure(MovieScheduleSyncMetrics.Phase.SUPPLIER,
                 () -> client(account).schedules(account, mapping.getSupplierCinemaId(), cinema.getCinemaCode()));
-        List<Document> snapshot = new ArrayList<>();
+        List<Document> snapshot = new ArrayList<>(source.size());
         metrics.measureAction(MovieScheduleSyncMetrics.Phase.CONVERSION, () -> {
-            Map<String, MovieFilmDO> films = new HashMap<>();
+            // 完整快照先检查重复场次，再进行批量映射；失败不提交任何部分有效排期。
             Set<String> showIds = new HashSet<>();
             for (Schedule schedule : source) {
-                // 大响应逐场检查本地中断，避免同一影片命中缓存时长期不经过锁守卫。
-                if (Thread.currentThread().isInterrupted()) {
-                    throw new MovieSyncAbortedException("电影排期文档转换被中断");
-                }
+                cancellationCheck.run();
                 if (!showIds.add(schedule.showId())) {
                     throw new IllegalStateException("供应商排期响应存在重复 showId");
                 }
-                MovieFilmDO film = films.computeIfAbsent(schedule.supplierFilmId(), id -> {
-                    guard.run();
-                    return masterData.resolveFilm(account.getChannel(), id, schedule.filmCode());
-                });
-                if (schedule.filmCode() != null && !schedule.filmCode().equals(film.getFilmCode())) {
-                    throw new IllegalStateException("同一供应商影片在排期内对应多个专资编码");
-                }
+            }
+            cancellationCheck.run();
+            // 本影院只读事务批量解析，缓存不跨影院复用，影片与人工状态保持新的读取边界。
+            Map<String, MovieFilmDO> films = masterData.resolveFilms(account.getChannel(), source);
+            cancellationCheck.run();
+            for (Schedule schedule : source) {
+                cancellationCheck.run();
+                MovieFilmDO film = films.get(schedule.supplierFilmId());
                 // 全量接收有效场次；停售仅影响查询输出，不影响入库。
                 snapshot.add(documents.create(account, mapping.getSupplierCinemaId(), schedule, city, cinema, film)
                         .append("supplyEnabled", cinemaEnabled && Integer.valueOf(ENABLED).equals(film.getStatus())));
             }
         });
-        guard.run();
+        // 仓库在事务回调入口执行真实锁检查，此处只检查本地取消，避免紧邻的重复 JDBC 查询。
+        cancellationCheck.run();
         metrics.measureAction(MovieScheduleSyncMetrics.Phase.MONGO,
                 () -> schedules.replace(account, mapping.getSupplierCinemaId(), snapshot, refresh, guard));
     }

@@ -7,10 +7,17 @@ import com.aifuli.module.movie.integration.supplier.SupplierMovieData.*;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ibatis.exceptions.TooManyResultsException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import static com.aifuli.module.movie.enums.MovieDataStatus.ENABLED;
 import static com.aifuli.module.movie.enums.MovieDataStatus.NOW_SHOWING;
 import static com.aifuli.module.movie.enums.MovieDataStatus.PRESELL;
@@ -24,6 +31,9 @@ import static com.aifuli.module.movie.enums.MovieDataStatus.PRESELL;
 @Service
 @RequiredArgsConstructor
 public class MovieMasterDataService {
+    /** 单影院影片查询的技术分片上限，避免 IN 条件无界增长；设计见详细设计 §7.7。 */
+    private static final int FILM_QUERY_BATCH_SIZE = 500;
+
     /** 标准城市及渠道映射。 */
     private final MovieCityMapper cityMapper;
     private final MovieCityMappingMapper cityMappingMapper;
@@ -249,6 +259,123 @@ public class MovieMasterDataService {
         requireCode(filmCode, "排期影片缺少编码", supplierFilmId);
         return require(filmMapper.selectOne(Wrappers.<MovieFilmDO>lambdaQuery()
                 .eq(MovieFilmDO::getFilmCode, filmCode)), "排期影片未同步", supplierFilmId);
+    }
+
+    /**
+     * 在单个只读事务内批量解析本影院影片，返回供应商影片 ID 到标准影片的映射。
+     * 每个供应商 ID 仅解析一次；首次编码即使为空也被冻结，已有 Mapping 悬空时禁止编码回退。
+     * 全部缓存只在本次调用内使用，不创建或更新影片及 Mapping；最终逐场校验非 null 编码。
+     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#77-排期同步减少往返与跨页连续派发2026-11-05
+     */
+    @Transactional(readOnly = true)
+    public Map<String, MovieFilmDO> resolveFilms(MovieChannel channel, List<Schedule> schedules) {
+        checkFilmResolutionInterrupted();
+        if (schedules.isEmpty()) {
+            return Map.of();
+        }
+
+        // 按响应顺序冻结首次编码；不能使用 putIfAbsent，否则首次 null 会被后续编码补写。
+        Map<String, String> firstCodes = new LinkedHashMap<>();
+        for (Schedule schedule : schedules) {
+            checkFilmResolutionInterrupted();
+            if (!firstCodes.containsKey(schedule.supplierFilmId())) {
+                firstCodes.put(schedule.supplierFilmId(), schedule.filmCode());
+            }
+        }
+
+        // 只查询当前渠道、本影院涉及的供应商影片；重复 Mapping 保持原 selectOne 的明确失败语义。
+        List<String> supplierFilmIds = new ArrayList<>(firstCodes.keySet());
+        Map<String, MovieFilmMappingDO> mappings = new HashMap<>();
+        for (int offset = 0; offset < supplierFilmIds.size(); offset += FILM_QUERY_BATCH_SIZE) {
+            checkFilmResolutionInterrupted();
+            List<String> batch = supplierFilmIds.subList(offset,
+                    Math.min(offset + FILM_QUERY_BATCH_SIZE, supplierFilmIds.size()));
+            for (MovieFilmMappingDO mapping : filmMappingMapper.selectList(Wrappers.<MovieFilmMappingDO>lambdaQuery()
+                    .eq(MovieFilmMappingDO::getChannel, channel.code())
+                    .in(MovieFilmMappingDO::getSupplierFilmId, batch))) {
+                checkFilmResolutionInterrupted();
+                if (mappings.putIfAbsent(mapping.getSupplierFilmId(), mapping) != null) {
+                    throw new TooManyResultsException("排期影片映射重复：" + mapping.getSupplierFilmId());
+                }
+            }
+        }
+
+        // 多个供应商影片允许共用同一标准主键；去重后按主键批量加载，不能改用编码解析已有映射。
+        Set<Long> mappedFilmIds = new LinkedHashSet<>();
+        for (MovieFilmMappingDO mapping : mappings.values()) {
+            checkFilmResolutionInterrupted();
+            mappedFilmIds.add(require(mapping.getStandardFilmId(), "影片映射悬空", mapping.getSupplierFilmId()));
+        }
+        List<Long> standardFilmIds = new ArrayList<>(mappedFilmIds);
+        Map<Long, MovieFilmDO> filmsById = new HashMap<>();
+        for (int offset = 0; offset < standardFilmIds.size(); offset += FILM_QUERY_BATCH_SIZE) {
+            checkFilmResolutionInterrupted();
+            List<Long> batch = standardFilmIds.subList(offset,
+                    Math.min(offset + FILM_QUERY_BATCH_SIZE, standardFilmIds.size()));
+            for (MovieFilmDO film : filmMapper.selectList(Wrappers.<MovieFilmDO>lambdaQuery()
+                    .in(MovieFilmDO::getId, batch))) {
+                checkFilmResolutionInterrupted();
+                filmsById.put(film.getId(), film);
+            }
+        }
+
+        // 已有映射先检查悬空；仅无映射影片使用首次非 blank 编码，不允许后续场次补救首次缺码。
+        Map<String, MovieFilmDO> resolvedFilms = new LinkedHashMap<>();
+        Set<String> fallbackCodeSet = new LinkedHashSet<>();
+        for (Map.Entry<String, String> entry : firstCodes.entrySet()) {
+            checkFilmResolutionInterrupted();
+            MovieFilmMappingDO mapping = mappings.get(entry.getKey());
+            if (mapping != null) {
+                MovieFilmDO film = require(filmsById.get(mapping.getStandardFilmId()), "影片映射悬空", entry.getKey());
+                sameCode(entry.getValue(), film.getFilmCode(), "排期影片编码冲突", entry.getKey());
+                resolvedFilms.put(entry.getKey(), film);
+            } else {
+                requireCode(entry.getValue(), "排期影片缺少编码", entry.getKey());
+                fallbackCodeSet.add(entry.getValue());
+            }
+        }
+
+        // 编码回退查询独立建索引，重复标准编码明确失败；与主键查询命中同一影片不算重复。
+        List<String> fallbackCodes = new ArrayList<>(fallbackCodeSet);
+        Map<String, MovieFilmDO> filmsByCode = new HashMap<>();
+        for (int offset = 0; offset < fallbackCodes.size(); offset += FILM_QUERY_BATCH_SIZE) {
+            checkFilmResolutionInterrupted();
+            List<String> batch = fallbackCodes.subList(offset,
+                    Math.min(offset + FILM_QUERY_BATCH_SIZE, fallbackCodes.size()));
+            for (MovieFilmDO film : filmMapper.selectList(Wrappers.<MovieFilmDO>lambdaQuery()
+                    .in(MovieFilmDO::getFilmCode, batch))) {
+                checkFilmResolutionInterrupted();
+                if (filmsByCode.putIfAbsent(film.getFilmCode(), film) != null) {
+                    throw new TooManyResultsException("排期影片标准编码重复：" + film.getFilmCode());
+                }
+            }
+        }
+        for (Map.Entry<String, String> entry : firstCodes.entrySet()) {
+            checkFilmResolutionInterrupted();
+            if (!mappings.containsKey(entry.getKey())) {
+                resolvedFilms.put(entry.getKey(), require(filmsByCode.get(entry.getValue()),
+                        "排期影片未同步", entry.getKey()));
+            }
+        }
+
+        // 复用同一解析结果逐场校验；null 沿用已有映射，空串及其它非 null 值仍必须与实际标准码一致。
+        for (Schedule schedule : schedules) {
+            checkFilmResolutionInterrupted();
+            sameCode(schedule.filmCode(), resolvedFilms.get(schedule.supplierFilmId()).getFilmCode(),
+                    "排期影片编码冲突", schedule.supplierFilmId());
+        }
+        checkFilmResolutionInterrupted();
+        return resolvedFilms;
+    }
+
+    /**
+     * 查询分片和内存循环均响应线程中断，保留中断标记，由编排层将取消传播到整轮任务。
+     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#77-排期同步减少往返与跨页连续派发2026-11-05
+     */
+    private static void checkFilmResolutionInterrupted() {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new MovieSyncAbortedException("排期影片批量解析线程已中断");
+        }
     }
 
     /** 用渠道城市 ID 查标准城市，禁止把原始城市 ID 直接当平台主键。 */

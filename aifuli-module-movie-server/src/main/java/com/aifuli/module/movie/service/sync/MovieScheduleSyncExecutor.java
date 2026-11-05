@@ -23,12 +23,15 @@ import java.util.function.Function;
 /**
  * 单轮排期的有界执行作用域；调度线程收割结果，工作线程仅处理独立影院。
  * 必须在整轮锁作用域内关闭，且全部工作线程退出前不得释放整轮锁。
- * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#76-排期有界并发与分段耗时2026-11-05
+ * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#77-排期同步减少往返与跨页连续派发2026-11-05
+ * @param <R> 工作线程返回的独立影院结果，仅由调度线程归并
  */
 @Slf4j
-final class MovieScheduleSyncExecutor implements AutoCloseable {
+final class MovieScheduleSyncExecutor<R> implements AutoCloseable {
     /** 容量等待和结果轮询的检查间隔，保持取消可感知。 */
     private static final long CHECK_INTERVAL_MS = 200;
+    /** 无结果时的真实锁探测间隔；工作线程关键边界仍每次检查真实锁。 */
+    private static final long WAIT_LOCK_CHECK_INTERVAL_NANOS = TimeUnit.SECONDS.toNanos(1);
     /** 退出等待超过该秒数只提示一次，不以超时为由提前释放整轮锁。 */
     private static final long SHUTDOWN_NOTICE_SECONDS = 30;
     /** 本轮唯一的调度线程，工作线程同时感知其取消信号。 */
@@ -38,11 +41,15 @@ final class MovieScheduleSyncExecutor implements AutoCloseable {
     /** 所有工作线程共享首个终止原因，防止失锁后继续处理其它影院。 */
     private final AtomicReference<MovieSyncAbortedException> aborted = new AtomicReference<>();
     /** 待收割的 Future 仅由调度线程修改，数量受提交窗口限制。 */
-    private final Set<Future<?>> pending = new HashSet<>();
+    private final Set<Future<R>> pending = new HashSet<>();
     /** 每轮独占执行器，不复用其它任务的线程或无限排队。 */
     private final ThreadPoolExecutor executor;
+    /** 跨页复用完成队列，避免页尾慢影院阻止下一页派发。 */
+    private final ExecutorCompletionService<R> completion;
     /** 在途与排队任务总上限，避免一次性提交全国影院。 */
     private final int maxPending;
+    /** 仅由调度线程读写的探测时间，不缓存工作线程的锁所有权结果。 */
+    private long lastWaitLockCheckNanos = System.nanoTime();
     /** 关闭标记对所有工作线程可见。 */
     private volatile boolean closed;
 
@@ -70,18 +77,19 @@ final class MovieScheduleSyncExecutor implements AutoCloseable {
                         throw abort("电影排期等待队列容量时被中断", exception);
                     }
                 });
+        this.completion = new ExecutorCompletionService<>(executor, new ArrayBlockingQueue<>(maxPending));
     }
 
     /**
-     * 处理一页影院，按完成顺序归并；普通影院失败由调用方转换为结果。
-     * 页面返回时本页任务已全部收割，因此账号切换和下一页不会留下隐式后台工作。
+     * 派发一页影院，窗口满时按完成顺序归并；返回时允许仍有本页任务在途。
+     * 下一页复用相同窗口，账号切换及汇总前由调用方显式 await，关闭仍等待真实退出。
+     * 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#77-排期同步减少往返与跨页连续派发2026-11-05
      */
-    <T, R> void execute(List<T> items, Function<T, R> action, Consumer<R> receiver) {
-        ExecutorCompletionService<R> completion = new ExecutorCompletionService<>(executor, new ArrayBlockingQueue<>(maxPending));
+    <T> void submit(List<T> items, Function<T, R> action, Consumer<R> receiver) {
         for (T item : items) {
             check();
             while (pending.size() >= maxPending) {
-                receive(completion, receiver);
+                receive(receiver);
             }
             pending.add(completion.submit(withContext(() -> {
                 check();
@@ -93,14 +101,24 @@ final class MovieScheduleSyncExecutor implements AutoCloseable {
                 }
             })));
         }
-        while (!pending.isEmpty()) {
-            receive(completion, receiver);
-        }
     }
 
-    /** 返回包含轮次取消检查的守卫，供刷新版本、转换和事务写入边界复用。 */
+    /** 当前账号全部结果收割后才能切换账号或生成最终汇总，不以派发完成代表同步成功。 */
+    void await(Consumer<R> receiver) {
+        while (!pending.isEmpty()) {
+            receive(receiver);
+        }
+        check();
+    }
+
+    /** 返回真实会话锁守卫，仅用于外呼、刷新和事务写入等关键边界。 */
     Runnable guard() {
         return this::checkLock;
+    }
+
+    /** 转换及批量映射循环复用本地取消检查，不在每个影片上增加 JDBC 往返。 */
+    Runnable cancellationCheck() {
+        return this::check;
     }
 
     /** 队列及结果操作只检查内存取消信号，避免每次派发都增加一次串行 JDBC 往返。 */
@@ -125,15 +143,17 @@ final class MovieScheduleSyncExecutor implements AutoCloseable {
         }
     }
 
-    /** 调度线程独占归并结果；轮询用于及时响应其它工作线程发现的失锁。 */
-    private <R> void receive(ExecutorCompletionService<R> completion, Consumer<R> receiver) {
+    /** 调度线程独占归并结果；本地取消保持短轮询，真实锁探测最多每秒一次。 */
+    private void receive(Consumer<R> receiver) {
         try {
             Future<R> completed;
             do {
                 check();
                 completed = completion.poll(CHECK_INTERVAL_MS, TimeUnit.MILLISECONDS);
-                if (completed == null) {
+                if (completed == null
+                        && System.nanoTime() - lastWaitLockCheckNanos >= WAIT_LOCK_CHECK_INTERVAL_NANOS) {
                     checkLock();
+                    lastWaitLockCheckNanos = System.nanoTime();
                 }
             } while (completed == null);
             pending.remove(completed);
@@ -151,7 +171,7 @@ final class MovieScheduleSyncExecutor implements AutoCloseable {
     }
 
     /** 原生线程池显式传递 MDC，语义与公共 MdcTaskDecorator 一致，不引入 monitor 依赖。 */
-    private <R> Callable<R> withContext(Callable<R> action) {
+    private Callable<R> withContext(Callable<R> action) {
         Map<String, String> parent = MDC.getCopyOfContextMap();
         return () -> {
             Map<String, String> previous = MDC.getCopyOfContextMap();
