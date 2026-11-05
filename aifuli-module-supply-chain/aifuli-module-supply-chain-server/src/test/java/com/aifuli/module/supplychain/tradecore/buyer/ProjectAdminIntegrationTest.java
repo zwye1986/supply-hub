@@ -277,7 +277,7 @@ class ProjectAdminIntegrationTest {
             assertThat(stillSamePointer.getCurrentVersionId()).isEqualTo(version1Id);
             var listingPageAfterL2 = listingQuery.page(projectCode, 1, 20).getList();
             assertThat(listingPageAfterL2).hasSize(1);
-            assertThat(listingPageAfterL2.getFirst().finalPriceCents()).isEqualTo(L1_CENTS);
+            assertThat(listingPageAfterL2.getFirst().finalPriceCents()).isEqualTo(L2_CENTS);
             assertThat(listingPageAfterL2.getFirst().distPriceCents()).isEqualTo(L2_CENTS);
             assertThat(listingPageAfterL2.getFirst().projectPriceCovered()).isFalse();
             assertThat(listingPageAfterL2.getFirst().priceSourceName()).isEqualTo("一级");
@@ -310,7 +310,12 @@ class ProjectAdminIntegrationTest {
             assertThat(genericBuyerRow.distPriceCents()).isEqualTo(10_000L);
             var genericProjectRow = listingQuery.page(projectCode, 1, 20).getList().getFirst();
             assertThat(genericProjectRow.distPriceCents()).isEqualTo(10_000L);
-            assertThat(genericProjectRow.finalPriceCents()).isEqualTo(frozenBeforeGeneric);
+            assertThat(genericProjectRow.finalPriceCents()).isEqualTo(10_000L);
+            assertThat(genericProjectRow.projectPriceCovered()).isFalse();
+            assertThat(genericProjectRow.projectPriceCents()).isNull();
+            assertThat(projectQueries.get(projectCode).projectPriceSkuCount()).isZero();
+            assertThat(listingVersionMapper.selectById(listingMapper.selectByCode(listingCode)
+                    .getCurrentVersionId()).getBuyerSettlementUnitPrice()).isEqualTo(frozenBeforeGeneric);
             listings.patchL3(projectCode, listingCode, L3AdjustMode.FOLLOW_L2, null, null, 1L);
             assertThat(listingQuery.page(projectCode, 1, 20).getList().getFirst().finalPriceCents())
                     .isEqualTo(10_000L);
@@ -631,7 +636,7 @@ class ProjectAdminIntegrationTest {
         assertThat(json.<JsonNode>valueToTree(row.projectPricingConfig())).isEqualTo(inherited);
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.projectPriceCents()).isNull();
-        assertThat(json.valueToTree(row).path("pricingRule").asText()).isEqualTo("分销价=建议销售价");
+        assertThat(json.valueToTree(row).path("pricingRule").isNull()).isTrue();
         assertThat(row.finalPriceCents()).isEqualTo(10_000L);
         assertThat(row.priceSource()).isEqualTo(PriceSource.L1.name());
         assertThat(row.priceSourceName()).isEqualTo(context.getBean(BuyerMapper.class)
@@ -911,7 +916,7 @@ class ProjectAdminIntegrationTest {
                 .isEqualTo(7_860L);
         var projectBRow = listingQuery.page(projectB, 1, 20).getList().getFirst();
         assertThat(projectBRow.distPriceCents()).isEqualTo(6_860L);
-        assertThat(projectBRow.finalPriceCents()).isEqualTo(7_860L);
+        assertThat(projectBRow.finalPriceCents()).isEqualTo(6_860L);
         assertThat(projectBRow.priceSource()).isEqualTo(PriceSource.L2.name());
 
         verifyConcurrentProjectPricing(listings, listingMapper, listingVersionMapper, projectA, listingA);
