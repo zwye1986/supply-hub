@@ -429,7 +429,7 @@ SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购�
 投影（同一集合，不用独立路径）：
 
 - `view=simple`：名称/编号下拉 `{ buyerCode, buyerName }`
-- `view=parent-options`：`excludeBuyerCode`、`forLevel`，供「上级分销商」下拉
+- `view=parent-options`：`excludeBuyerCode`、`forLevel`，供「上级分销商」下拉，返回 `{ buyerCode, buyerName, distributionLevel }`。`distributionLevel` 为候选上级自身的组织等级（数值），直接读取 `sc_buyer.distribution_level`；`forLevel=2` 返回一级候选（值为1），`forLevel=3` 返回二级候选（值为2），不是当前表单的目标等级。继续排除归档、自身与子孙，保留原排序及非法等级校验，不改变 `view=simple` 投影。（2026-11-05，Bug 173）
 
 `GET /supply-chain/buyers/{buyerCode}`、`POST /supply-chain/buyers`、`PUT /supply-chain/buyers/{buyerCode}` 档案字段对齐前端分销商表单：名称、联系人、分销品类/类型（`sellableCategories[]` / `productTypes[]` 枚举名，不是类目 id）、合作模式、类型、择优倾向、结算方式/周期、对接方式、合作开始日、说明、公司/信用代码/法人/地址/银行/证件、余额 `openingBalanceCents`（创建为期初；编辑为目标总余额，允许 0，省略或 null 不动账）。详情中的 `legalPersonMobile`、`bankAccount`、`contacts[].mobile`、`primaryContactMobile` 及证件 fileKey 均按原值回显，不提供 `legalPersonMobileMasked` / `bankAccountMasked` 字段。字典见专文 §3。
 
