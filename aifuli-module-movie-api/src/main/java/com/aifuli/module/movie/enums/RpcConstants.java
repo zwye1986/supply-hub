@@ -11,7 +11,7 @@ public final class RpcConstants {
     /** 独立电影应用的服务注册名称，与 spring.application.name 保持一致。 */
     public static final String NAME = "movie-server";
 
-    /** 系统间电影领域接口前缀，商城 C 端接口由商城应用提供。 */
+    /** 系统间电影领域接口前缀；ToC 查询由中台项目签名入口调用内部受控 RPC。 */
     public static final String PREFIX = "/rpc-api/movie";
 
     /** 常量类不允许实例化。 */

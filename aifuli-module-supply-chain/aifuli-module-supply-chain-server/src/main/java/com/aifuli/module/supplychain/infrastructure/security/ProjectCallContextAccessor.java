@@ -48,6 +48,15 @@ public interface ProjectCallContextAccessor {
     }
 
     /**
+     * 获取精确电影操作的可信项目上下文；认证关闭或旧 SPI 未实现时失败关闭。
+     * 设计见 docs/superpowers/specs/2026-11-06-movie-toc-query-design.md §5。
+     */
+    default ProjectContext requireMovieContext(String expectedOperationCode) {
+        throw com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception(
+                com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_AUTH_INVALID);
+    }
+
+    /**
      * 标准商品的不可变认证快照：仅含项目、分销商、应用、版本和操作，无用户/渠道身份。
      * 详见 {@code docs/superpowers/specs/2026-09-30-project-signed-standard-order-http-design.md#21-认证实施边界}。
      */

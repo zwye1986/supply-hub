@@ -76,7 +76,7 @@ class ProjectCapabilityAdminIntegrationTest {
     @Test
     void enableDisableAndReenableKeepIdentityAndAppendAuditsOnlyOnChanges() {
         assertThat(service.list("PRJ_CAP")).extracting("capabilityCode")
-                .containsExactly("STANDARD_PRODUCT", "O2O", "INSTORE");
+                .containsExactly("STANDARD_PRODUCT", "O2O", "INSTORE", "MOVIE");
         assertThat(service.list("PRJ_CAP")).allSatisfy(row -> {
             assertThat(row.status()).isEqualTo("NOT_ENABLED");
             assertThat(row.version()).isNull();
@@ -156,6 +156,52 @@ class ProjectCapabilityAdminIntegrationTest {
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_capability", Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_capability_audit", Integer.class)).isEqualTo(1);
+    }
+
+    /** 真实迁移与管理流程证明电影和标准商品能力互不授予，停用保留独立版本与审计。 */
+    @Test
+    void movieEnableDisableAndReenableRemainIndependentOfStandardProduct() {
+        assertThat(service.enableMovie("PRJ_CAP", null, 81L).changed()).isTrue();
+        assertThat(service.list("PRJ_CAP").getFirst().status()).isEqualTo("NOT_ENABLED");
+        assertThat(service.list("PRJ_CAP").get(3).status()).isEqualTo("ENABLED");
+        Long movieId = jdbc.queryForObject("SELECT id FROM sc_project_capability WHERE capability_code='MOVIE'", Long.class);
+        assertThat(service.enableMovie("PRJ_CAP", 0L, 82L).changed()).isFalse();
+        assertThatThrownBy(() -> service.disableMovie("PRJ_CAP", 0L, false, "原因", 82L))
+                .isInstanceOf(ServiceException.class).hasFieldOrPropertyWithValue("code", PROJECT_CAPABILITY_CONFIRMATION_REQUIRED.getCode());
+        assertThat(service.disableMovie("PRJ_CAP", 0L, true, "暂停电影浏览", 82L).changed()).isTrue();
+        assertThatThrownBy(() -> service.enableMovie("PRJ_CAP", 0L, 83L))
+                .isInstanceOf(ServiceException.class).hasFieldOrPropertyWithValue("code", PROJECT_CAPABILITY_VERSION_CONFLICT.getCode());
+        service.enable("PRJ_CAP", null, 84L);
+        assertThat(service.list("PRJ_CAP").get(3).status()).isEqualTo("DISABLED");
+        assertThat(service.enableMovie("PRJ_CAP", 1L, 85L).changed()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT id FROM sc_project_capability WHERE capability_code='MOVIE'", Long.class))
+                .isEqualTo(movieId);
+        assertThat(jdbc.queryForList("SELECT operator_id FROM sc_project_capability_audit WHERE capability_code='MOVIE' ORDER BY id", Long.class))
+                .containsExactly(81L, 82L, 85L);
+        assertThat(service.list("PRJ_CAP").getFirst().version()).isZero();
+        assertThat(service.list("PRJ_CAP").get(3).version()).isEqualTo(2L);
+    }
+
+    /** MOVIE 沿用 ACTIVE 开通、关闭不限状态、无行关闭不制造授权及事务回滚合同。 */
+    @Test
+    void movieManagementRejectsSuspendedEnableAndRollsBackAuthorizationWithAudit() {
+        assertThat(service.disableMovie("PRJ_CAP", null, true, "未开通", 81L).changed()).isFalse();
+        var tx = new TransactionTemplate(context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
+        tx.executeWithoutResult(status -> { service.enableMovie("PRJ_CAP", null, 81L); status.setRollbackOnly(); });
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_capability", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_capability_audit", Integer.class)).isZero();
+        jdbc.update("UPDATE sc_buyer_project SET status=20");
+        assertThatThrownBy(() -> service.enableMovie("PRJ_CAP", null, 81L))
+                .isInstanceOf(ServiceException.class).hasFieldOrPropertyWithValue("code", PROJECT_STATUS_INVALID.getCode());
+        jdbc.update("UPDATE sc_buyer_project SET status=10");
+        service.enableMovie("PRJ_CAP", null, 81L);
+        jdbc.update("UPDATE sc_buyer_project SET status=20");
+        service.disableMovie("PRJ_CAP", 0L, true, "暂停项目仍可关闭电影", 81L);
+        assertThat(service.list("PRJ_CAP").get(3).status()).isEqualTo("DISABLED");
+        assertThatThrownBy(() -> jdbc.update("UPDATE sc_project_capability SET capability_code='UNKNOWN'"))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.update("UPDATE sc_project_capability_audit SET capability_code='UNKNOWN'"))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
     }
 
     @Configuration(proxyBeanMethods = false)

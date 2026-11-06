@@ -78,6 +78,11 @@ xxl:
 # 独立电影供给同步，先完成显式 MySQL 迁移和 MongoDB 索引部署再开启。
 # 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md
 movie:
+  browse:
+    # 与中台一致的查询专用令牌，不复用供应商配置RPC令牌；默认强制HTTPS。
+    # 设计：docs/superpowers/specs/2026-11-06-movie-toc-query-design.md#5-内部-rpc-与安全
+    rpc-token: ${MOVIE_BROWSE_RPC_TOKEN:}
+    rpc-require-https: true
   supply:
     # 三渠道统一停售提前量；Nacos 刷新后下次查询生效，不影响采集入库。
     stop-sell-before-start: 45m

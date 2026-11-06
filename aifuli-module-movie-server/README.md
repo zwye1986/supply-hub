@@ -3,8 +3,32 @@
 独立启动类：`com.aifuli.module.movie.MovieServerApplication`。默认服务名 `movie-server`，默认端口 `58191`。
 模块只扫描 `com.aifuli.module.movie`，不加入商城聚合应用；平台主数据没有商城 `tenant_id`。
 
-已实现六张主数据/Mapping 表的 DO 与 Mapper、JC/JY/LX 主数据与排期同步、多账号配置、MongoDB 快照写入和在售查询。安全配置仅开放 `/actuator/health`，其余请求拒绝访问。
-业务 RPC、实时验座报价与出票流程尚未实现。
+已实现六张主数据/Mapping 表的 DO 与 Mapper、JC/JY/LX 主数据与排期同步、多账号配置、MongoDB 快照写入，以及下述八项供给查询。电影安全链开放健康检查与受独立令牌保护的八个查询 RPC。
+实时验座报价与出票流程尚未实现。
+
+## ToC 供给查询（2026-11-06）
+
+接入应用服务端通过网关调用 `/open-api/movie/v1`，中台复用项目 HMAC 验签、防重放和 MOVIE 能力校验后，使用 `MovieBrowseApi` 调用独立电影进程；应用密钥不得放在浏览器或客户端。详细参数、字段及语义见 [电影 ToC 查询设计](../docs/superpowers/specs/2026-11-06-movie-toc-query-design.md)。
+
+以下接口均为 **POST + application/json**，参数放在原始签名正文，拒绝非空 query string。契约版本 `1.0.0`，用户/渠道 scope 留空。
+
+| 路径后缀 | 操作码 | 必填参数 |
+| --- | --- | --- |
+| `/cities/list` | `MOVIE_CITY_LIST` | `{}` |
+| `/films/hot` | `MOVIE_FILM_HOT_LIST` | `cityCode` |
+| `/films/soon` | `MOVIE_FILM_SOON_LIST` | `cityCode` |
+| `/films/detail` | `MOVIE_FILM_DETAIL` | `filmCode` |
+| `/cinemas/list` | `MOVIE_CINEMA_LIST` | `cityCode` |
+| `/cinemas/detail` | `MOVIE_CINEMA_DETAIL` | `cinemaCode` |
+| `/cinemas/schedules` | `MOVIE_CINEMA_SCHEDULE_LIST` | `cinemaCode`、`showDate` |
+| `/films/shows` | `MOVIE_FILM_SHOW_LIST` | `cityCode`、`filmCode`、`showDate` |
+
+影片、影院与场次列表支持 `pageNo`/`pageSize`，默认1/20，最大每页100；影院列表支持关键词、行政区、影片及日期筛选。热映要求城市中有在售排期，待映读取上架待映主数据，保留尚未排片的影片。场次按 `showGroupId` 去重，`standardSalePriceYuan` 取当前有效供给最低 `netPrice`，单位人民币元；供应商成本和账号不对外返回。日期为 `yyyy-MM-dd`，开场/散场/停售时间为 ISO 字符串，语义时区 Asia/Shanghai，保留毫秒精度。
+
+部署顺序：先执行供应链 Liquibase `072-project-movie-capability`，再通过项目能力管理的 `/movie/enable` 为所需项目开通 MOVIE；未开通时失败关闭，不自动授予存量项目。电影与中台配置相同的 `MOVIE_BROWSE_RPC_TOKEN`（32..512字符），与供给配置 RPC 令牌分开。电影端默认 `movie.browse.rpc-require-https=true`；中台通过 `spring.cloud.openfeign.client.config.movieBrowse.url` 配置受控 HTTPS 地址，或使用支持 HTTPS 的服务发现配置。仅受控本地 HTTP 联调才在电影端显式关闭 HTTPS 要求。
+
+两端模板分别为 `script/deploy/movie/movie-server-{local,test}.yaml` 与 `supply-chain-movie-config.yaml`。内部前缀 `/rpc-api/movie/browse` 不经过公网网关开放。此次不创建电影表或变更既有 MongoDB 索引；真实数据库、能力开通和全链路签名联调清单见 `docs/集成测试.md` 的“电影 ToC 八项查询验收”。
+
 
 ## 供应商配置目标与当前实现
 

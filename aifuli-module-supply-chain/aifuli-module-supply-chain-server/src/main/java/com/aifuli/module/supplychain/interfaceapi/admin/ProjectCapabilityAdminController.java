@@ -21,8 +21,9 @@ import static com.aifuli.framework.security.core.util.SecurityFrameworkUtils.get
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.*;
 
 /**
- * 项目接入能力管理；只有标准商品写端点，操作人取登录态，复用项目查询/编辑权限。
+ * 项目接入能力管理；标准商品与电影独立写端点，操作人取登录态，复用项目查询/编辑权限。
  * 见 docs/superpowers/specs/2026-10-12-project-standard-product-capability-design.md#3-http-合同。
+ * 电影设计见 docs/superpowers/specs/2026-11-06-movie-toc-query-design.md §5。
  */
 @Tag(name = "管理后台 - 项目接入能力")
 @RestController
@@ -51,6 +52,25 @@ public class ProjectCapabilityAdminController {
     @Operation(summary = "关闭项目标准商品下单与卡密访问，保留订单摘要查询")
     public CommonResult<ChangeResult> disable(@PathVariable String projectCode, @Valid @RequestBody DisableRequest request) {
         return success(service.disable(projectCode, request.expectedVersion(), request.confirmed(), request.reason(), getLoginUserId()));
+    }
+
+    /** 通过既有项目编辑权限开通 MOVIE，不接受调用者自报操作人。 */
+    @PostMapping("/movie/enable")
+    @PreAuthorize(PROJECT_UPDATE_EXPRESSION)
+    @Operation(summary = "开启项目电影浏览能力")
+    public CommonResult<ChangeResult> enableMovie(@PathVariable String projectCode,
+                                                 @Valid @RequestBody EnableRequest request) {
+        return success(service.enableMovie(projectCode, request.expectedVersion(), getLoginUserId()));
+    }
+
+    /** 关闭后八个电影查询均拒绝，原因和版本审计沿用标准能力流程。 */
+    @PostMapping("/movie/disable")
+    @PreAuthorize(PROJECT_UPDATE_EXPRESSION)
+    @Operation(summary = "关闭项目电影浏览能力")
+    public CommonResult<ChangeResult> disableMovie(@PathVariable String projectCode,
+                                                  @Valid @RequestBody DisableRequest request) {
+        return success(service.disableMovie(projectCode, request.expectedVersion(), request.confirmed(),
+                request.reason(), getLoginUserId()));
     }
 
     /** expectedVersion=null 为从未开通，不接受客户端传操作人。 */

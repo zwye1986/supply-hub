@@ -28,6 +28,13 @@
             <version>${revision}</version>
         </dependency>
 
+        <!-- 电影浏览仅依赖共享 RPC 合同，禁止依赖 movie-server 或跨库查询（2026-11-06 设计 §5）。 -->
+        <dependency>
+            <groupId>com.aifuli</groupId>
+            <artifactId>aifuli-module-movie-api</artifactId>
+            <version>${revision}</version>
+        </dependency>
+
         <dependency>
             <groupId>com.aifuli</groupId>
             <artifactId>aifuli-spring-boot-starter-biz-tenant</artifactId>

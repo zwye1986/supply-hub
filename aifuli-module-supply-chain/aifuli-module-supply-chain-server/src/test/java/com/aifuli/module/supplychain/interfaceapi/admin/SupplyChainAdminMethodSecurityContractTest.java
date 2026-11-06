@@ -128,8 +128,18 @@ class SupplyChainAdminMethodSecurityContractTest {
         assertThatThrownBy(() -> projectCapabilityController.disable("PRJ_1",
                 new ProjectCapabilityAdminController.DisableRequest(0L, true, "暂停接入")))
                 .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> projectCapabilityController.enableMovie("PRJ_1",
+                new ProjectCapabilityAdminController.EnableRequest(null))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> projectCapabilityController.disableMovie("PRJ_1",
+                new ProjectCapabilityAdminController.DisableRequest(0L, true, "暂停电影")))
+                .isInstanceOf(AccessDeniedException.class);
         SecurityContextHolder.clearContext();
         assertThatThrownBy(() -> projectCapabilityController.list("PRJ_1"))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> projectCapabilityController.enableMovie("PRJ_1",
+                new ProjectCapabilityAdminController.EnableRequest(null))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> projectCapabilityController.disableMovie("PRJ_1",
+                new ProjectCapabilityAdminController.DisableRequest(0L, true, "暂停电影")))
                 .isInstanceOf(AccessDeniedException.class);
     }
 
@@ -144,6 +154,11 @@ class SupplyChainAdminMethodSecurityContractTest {
                     new ProjectCapabilityAdminController.DisableRequest(0L, true, "暂停接入"));
             org.mockito.Mockito.verify(projectCapabilityService).enable("PRJ_1", null, operatorId);
             org.mockito.Mockito.verify(projectCapabilityService).disable("PRJ_1", 0L, true, "暂停接入", operatorId);
+            projectCapabilityController.enableMovie("PRJ_1", new ProjectCapabilityAdminController.EnableRequest(null));
+            projectCapabilityController.disableMovie("PRJ_1",
+                    new ProjectCapabilityAdminController.DisableRequest(0L, true, "暂停电影"));
+            org.mockito.Mockito.verify(projectCapabilityService).enableMovie("PRJ_1", null, operatorId);
+            org.mockito.Mockito.verify(projectCapabilityService).disableMovie("PRJ_1", 0L, true, "暂停电影", operatorId);
         }
     }
 
@@ -170,6 +185,18 @@ class SupplyChainAdminMethodSecurityContractTest {
                     .content("{\"expectedVersion\":7,\"confirmed\":true,\"reason\":\"" + reason + "\"}"))
                     .andExpect(status().isBadRequest());
         }
+        mvc.perform(post(path + "/movie/enable").contentType("application/json")
+                .content("{\"expectedVersion\":null}")).andExpect(status().isOk());
+        mvc.perform(post(path + "/movie/enable").contentType("application/json")
+                .content("{\"expectedVersion\":-1}")).andExpect(status().isBadRequest());
+        mvc.perform(post(path + "/movie/disable").contentType("application/json")
+                .content("{\"expectedVersion\":0,\"confirmed\":true,\"reason\":\"暂停电影\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(post(path + "/movie/disable").contentType("application/json")
+                .content("{\"expectedVersion\":0,\"confirmed\":true,\"reason\":\" \"}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(post(path + "/unknown/enable").contentType("application/json").content("{}"))
+                .andExpect(status().isNotFound());
         mvc.perform(post(path + "/o2o/enable").contentType("application/json").content("{}"))
                 .andExpect(status().isNotFound());
     }
