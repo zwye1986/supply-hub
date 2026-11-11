@@ -1,0 +1,14 @@
+# 仅供 pro143 / aifuli-supplyhub-test / test 分组中的五份指定配置追加。
+# 必须先核对原配置、备份并取得远端变更批准；本文件不由应用自动加载。
+# 目标 dataId：gateway-server-test.yaml、system-server-test.yaml、infra-server-test.yaml、
+# member-server-test.yaml、supply-chain-server-test.yaml。
+# 同机 host 网络已确认，127.0.0.1 对应宿主机发布的 Logstash TCP 50000。
+# 详细发布、CAS 并发保护、逐服务验证与回退：
+# docs/superpowers/specs/2026-11-03-elk-test-runtime-enablement-design.md §3～§6。
+---
+aifuli:
+  logging:
+    elk:
+      enabled: true
+      host: 127.0.0.1
+      port: 50000

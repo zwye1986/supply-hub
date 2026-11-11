@@ -28,18 +28,20 @@ import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
 import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
 import com.aifuli.module.supplychain.infrastructure.security.HmacFingerprintPort;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerSkuPricingVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSkuPricingVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.StandardPricingQuoteDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerSkuPricingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.StandardPricingQuoteMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
-import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeDO;
-import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeModeDO;
+import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
-import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper;
-import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeModeMapper;
+import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.aifuli.module.supplychain.api.fulfillment.dto.SupplierValidTimeState;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengType201AssetCodec;
@@ -61,6 +63,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -84,6 +87,8 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @Service
 @RequiredArgsConstructor
 public class OrderViewQueryService {
+    private final OrderFailureViewQuery failureViews;
+    private final com.aifuli.module.supplychain.border.order.dal.mysql.OrderStatusLogMapper statusLogs;
 
     private static final String TRANSACTION_MANAGER = "supplyChainTransactionManager";
     private static final int DEFAULT_PAGE_NO = 1;
@@ -124,10 +129,11 @@ public class OrderViewQueryService {
     private final SupplierRoutingRoundMapper routingRoundMapper;
     private final SensitiveAccessAuditMapper auditMapper;
     private final StandardPricingQuoteMapper quoteMapper;
+    private final ProjectSkuPricingVersionMapper projectPricingVersionMapper;
+    private final BuyerSkuPricingVersionMapper buyerPricingVersionMapper;
     private final PlatformSkuMapper platformSkuMapper;
     private final PlatformSpuMapper platformSpuMapper;
-    private final SupplierSupplyScopeMapper supplyScopeMapper;
-    private final SupplierSupplyScopeModeMapper supplyScopeModeMapper;
+    private final SupplierOfferMapper offerMapper;
     private final EnvelopeCryptoPort envelopeCrypto;
     private final HmacFingerprintPort hmacFingerprint;
     private final BusinessNoGenerator businessNoGenerator;
@@ -157,7 +163,7 @@ public class OrderViewQueryService {
         pageParam.setPageNo(query.pageNo() == null ? DEFAULT_PAGE_NO : query.pageNo());
         pageParam.setPageSize(query.pageSize() == null ? DEFAULT_PAGE_SIZE : query.pageSize());
         PageResult<SupplyChainOrderDO> page = orderMapper.selectPage(pageParam, wrapper);
-        List<OrderView> rows = assembleRows(page.getList(), null);
+        List<OrderView> rows = assembleRows(page.getList(), null, false);
         return new PageResult<>(rows, page.getTotal());
     }
 
@@ -174,7 +180,7 @@ public class OrderViewQueryService {
             return supplierView(orderNo, userId);
         }
         SupplyChainOrderDO order = requireOrderByNo(orderNo);
-        List<OrderView> rows = assembleRows(List.of(order), userId);
+        List<OrderView> rows = assembleRows(List.of(order), userId, true);
         OrderView view = rows.get(0);
         log.info("订单前端契约详情完成 orderNo={} bizType={} assetLoaded={}",
                 orderNo, view.bizType(), view.items() != null && !view.items().isEmpty());
@@ -194,11 +200,11 @@ public class OrderViewQueryService {
         }
         SupplierDO supplier = attempt.getSupplierId() == null ? null
                 : supplierMapper.selectById(attempt.getSupplierId());
-        List<OrderView> rows = assembleRows(List.of(order), null);
+        List<OrderView> rows = assembleRows(List.of(order), null, true);
         OrderView view = rows.get(0);
-        String supplyMode = resolveSupplyMode(attempt.getSupplierId(), order);
+        String supplyMode = resolveSupplyMode(attempt);
         List<SupplierOrderView> supplierOrders = List.of(toSupplierOrderView(attempt, supplier));
-        // 供货模式与发货时间本期按设计 §3.3：供货模式取供应商供货范围配置，取不到为空；shipTime/deliveryMode 本期空
+        // 供货模式按所选 Offer 当前配置展示；shipTime/deliveryMode 本期空。
         OrderView detail = withSupplierView(view, order, attempt, supplyMode, supplierOrders);
         log.info("B端订单前端契约详情完成 bOrderNo={} orderNo={} userId={}", bOrderNo, order.getOrderNo(), userId);
         return detail;
@@ -277,16 +283,17 @@ public class OrderViewQueryService {
         }
         log.info("订单前端契约导出 rows={} bizTypes={} statuses={}",
                 orders.size(), query.bizTypes(), query.statuses());
-        return assembleRows(orders, null);
+        return assembleRows(orders, null, false);
     }
 
     // ------------------------------------------------------------------ 组装
 
     /**
      * 批量把总单 DO 组装为前端 OrderView。userId 非空时解密交付资产并写审计（仅详情调用）；
-     * 列表与导出路径传 null，不触碰资产。
+     * 列表与导出路径传 null，不触碰资产。冻结价格版本和履约请求指针只在详情读取。
+     * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#322-订单详情金额与价格修订2026-10-14已评审通过。
      */
-    private List<OrderView> assembleRows(List<SupplyChainOrderDO> orders, Long userId) {
+    private List<OrderView> assembleRows(List<SupplyChainOrderDO> orders, Long userId, boolean detail) {
         if (orders.isEmpty()) {
             return List.of();
         }
@@ -311,14 +318,22 @@ public class OrderViewQueryService {
             StandardPricingQuoteDO quote = order.getPricingQuoteId() == null ? null
                     : quotes.get(order.getPricingQuoteId());
             List<BOrderDO> attempts = attemptsByOrder.getOrDefault(order.getId(), List.of());
+            boolean standardDetail = detail && SupplyChainOrderType.CARD.name().equals(order.getOrderType());
+            BOrderDO selectedAttempt = standardDetail ? selectDetailAttempt(order, attempts) : null;
+            SupplierDO selectedSupplier = selectedAttempt == null ? null : suppliers.get(selectedAttempt.getSupplierId());
             OrderItemView item = toItemView(order, quote,
-                    userId == null ? OrderAssets.EMPTY : loadAssets(order, userId));
+                    userId == null ? OrderAssets.EMPTY : loadAssets(order, userId), standardDetail, selectedAttempt);
+            // 平台已成功时，历史失败尝试也不再生成处置摘要；尝试编号和历史仍保留。
+            // 设计：docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#82-成功订单不展示失败处置。
+            boolean includeFailureClosure = userId != null
+                    && !Objects.equals(order.getOrderStatus(), SupplyChainOrderStatus.SUCCEEDED.getCode());
             List<SupplierOrderView> supplierOrders = attempts.stream()
                     .map(attempt -> toSupplierOrderView(attempt,
-                            attempt.getSupplierId() == null ? null : suppliers.get(attempt.getSupplierId())))
+                            attempt.getSupplierId() == null ? null : suppliers.get(attempt.getSupplierId()), includeFailureClosure))
                     .toList();
             rows.add(new OrderView(
                     order.getOrderNo(),
+                    order.getBuyerOrderNo(),
                     null,
                     OrderViewMappings.bizType(order.getOrderType(),
                             sku == null ? null : sku.getFulfillmentType(),
@@ -326,7 +341,8 @@ public class OrderViewQueryService {
                     OrderViewMappings.platformStatus(SupplyChainOrderStatus.fromCode(order.getOrderStatus())),
                     order.getBuyerSettlementAmount(),
                     order.getQuantity(),
-                    order.getDisplaySupplierName(),
+                    standardDetail ? (selectedSupplier == null ? null : selectedSupplier.getSupplierName())
+                            : order.getDisplaySupplierName(),
                     order.getBuyerNameSnapshot(),
                     order.getProjectNameSnapshot(),
                     order.getBuyerUserId(),
@@ -338,12 +354,12 @@ public class OrderViewQueryService {
                     order.getSalesUnitPriceCents(),
                     quote == null ? null : quote.getDistributionUnitPriceCents(),
                     order.getBuyerSettlementAmount(),
-                    null,
+                    order.getBuyerSettlementAmount(),
                     List.of(item),
                     supplierOrders,
                     List.of(),
                     order.getCreatedAt(),
-                    null, null, null));
+                    null, null, null, userId == null ? null : terminalReason(order)));
         }
         return rows;
     }
@@ -351,18 +367,54 @@ public class OrderViewQueryService {
     /** source=SUPPLIER 视图回填：总单号关联、供货模式、单条供应商尝试。 */
     private OrderView withSupplierView(OrderView view, SupplyChainOrderDO order, BOrderDO attempt,
                                        String supplyMode, List<SupplierOrderView> supplierOrders) {
-        return new OrderView(view.orderNo(), order.getOrderNo(), view.bizType(), view.status(),
-                view.amount(), view.qty(), view.supplierName(), view.distributorName(), view.projectName(),
+        OrderItemView item = view.items().getFirst();
+        OrderItemView supplierItem = new OrderItemView(item.skuCode(), item.skuName(), item.qty(),
+                item.salePrice(), item.distPrice(), item.cardInfos(), item.rechargeInfo(),
+                item.ticketCode(), item.pickupCode(), attempt.getSupplierSettlementUnitPrice(),
+                item.baseDistPrice(), item.projectPrice());
+        return new OrderView(view.orderNo(), view.distributorOrderNo(), order.getOrderNo(), view.bizType(),
+                OrderViewMappings.supplierStatus(BOrderFulfillmentStatus.fromCode(attempt.getFulfillmentStatus())),
+                view.amount(), view.qty(), supplierOrders.getFirst().supplierName(), view.distributorName(), view.projectName(),
                 view.buyerMobile(), view.buyerName(), view.payMethod(), view.payTradeNo(),
                 view.receiverName(), view.receiverPhone(), view.receiverAddress(),
                 view.couponAmount(), view.freightAmount(), view.goodsAmount(), view.serviceFee(),
                 view.salePrice(), view.distPrice(), view.distributorPayAmount(), view.projectPayAmount(),
-                view.items(), supplierOrders, view.traces(), view.createdAt(),
-                supplyMode, null, null);
+                List.of(supplierItem), supplierOrders, view.traces(), view.createdAt(),
+                supplyMode, null, null, view.terminalReasonCode());
     }
 
+    /** 平台终结原因来自平台状态日志，不以某个供应商尝试替代总单状态真相。 */
+    private String terminalReason(SupplyChainOrderDO order) {
+        if (!java.util.Objects.equals(SupplyChainOrderStatus.FAILED.getCode(), order.getOrderStatus())) return null;
+        var rows = statusLogs.selectList(new LambdaQueryWrapper<com.aifuli.module.supplychain.border.order.dal.dataobject.OrderStatusLogDO>()
+                .eq(com.aifuli.module.supplychain.border.order.dal.dataobject.OrderStatusLogDO::getOrderId, order.getId())
+                .eq(com.aifuli.module.supplychain.border.order.dal.dataobject.OrderStatusLogDO::getToOrderStatus, order.getOrderStatus())
+                .orderByDesc(com.aifuli.module.supplychain.border.order.dal.dataobject.OrderStatusLogDO::getId));
+        return rows.isEmpty() ? null : rows.getFirst().getReasonCode();
+    }
+
+    /**
+     * 详情价格只沿报价凭证冻结引用读取不可变版本；未知与真实零价严格区分。
+     * 项目显式覆盖才有专属价，供应价只来自所选履约尝试，不使用定价时最低供货价。
+     * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#322-订单详情金额与价格修订2026-10-14已评审通过。
+     */
     private OrderItemView toItemView(SupplyChainOrderDO order, StandardPricingQuoteDO quote,
-                                     OrderAssets assets) {
+                                     OrderAssets assets, boolean detail, BOrderDO attempt) {
+        ProjectSkuPricingVersionDO projectVersion = !detail || quote == null || quote.getProjectPricingVersionId() == null
+                ? null : projectPricingVersionMapper.selectById(quote.getProjectPricingVersionId());
+        BuyerSkuPricingVersionDO buyerVersion = projectVersion == null || projectVersion.getBuyerPricingVersionId() == null
+                ? null : buyerPricingVersionMapper.selectById(projectVersion.getBuyerPricingVersionId());
+        Long projectPrice = null;
+        if (projectVersion != null && StringUtils.hasText(projectVersion.getOverrideJson())) {
+            try {
+                JsonNode inherited = objectMapper.readTree(projectVersion.getOverrideJson()).path("distributionInherited");
+                if (inherited.isBoolean() && !inherited.booleanValue()) {
+                    projectPrice = projectVersion.getDistributionPriceCents();
+                }
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new IllegalStateException("订单冻结项目定价覆盖配置无法解析，versionId=" + projectVersion.getId(), e);
+            }
+        }
         return new OrderItemView(
                 order.getSkuCodeSnapshot(),
                 order.getSkuNameSnapshot(),
@@ -372,10 +424,42 @@ public class OrderViewQueryService {
                 assets.cardInfos(),
                 assets.rechargeInfo(),
                 assets.ticketCodes(),
-                assets.pickupCodes());
+                assets.pickupCodes(),
+                attempt == null ? null : attempt.getSupplierSettlementUnitPrice(),
+                buyerVersion == null ? null : buyerVersion.getDistributionPriceCents(),
+                projectPrice);
+    }
+
+    /**
+     * 平台详情选择当前/最终尝试：成功按成功事实，进行中按请求指针，失败/取消按最后尝试。
+     * 不读可能残留的 activeFlag，不改变总单的首次供应商快照；指针失配时保持未知。
+     * attempts 已由 loadAttempts 按 attemptNo/id 升序加载。
+     * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#322-订单详情金额与价格修订2026-10-14已评审通过。
+     */
+    private BOrderDO selectDetailAttempt(SupplyChainOrderDO order, List<BOrderDO> attempts) {
+        if (attempts.isEmpty()) return null;
+        if (Objects.equals(order.getOrderStatus(), SupplyChainOrderStatus.SUCCEEDED.getCode())) {
+            return attempts.reversed().stream()
+                    .filter(attempt -> Objects.equals(attempt.getFulfillmentStatus(), BOrderFulfillmentStatus.SUCCEEDED.getCode()))
+                    .findFirst().orElse(null);
+        }
+        FulfillmentRequestDO request = fulfillmentRequestMapper.selectByOrderId(order.getId());
+        if (request != null && request.getActiveBOrderId() != null) {
+            return attempts.stream().filter(attempt -> Objects.equals(attempt.getId(), request.getActiveBOrderId()))
+                    .findFirst().orElse(null);
+        }
+        if (Objects.equals(order.getOrderStatus(), SupplyChainOrderStatus.FAILED.getCode())
+                || Objects.equals(order.getOrderStatus(), SupplyChainOrderStatus.CANCELLED.getCode())) {
+            return attempts.getLast();
+        }
+        return null;
     }
 
     private SupplierOrderView toSupplierOrderView(BOrderDO attempt, SupplierDO supplier) {
+        return toSupplierOrderView(attempt, supplier, true);
+    }
+
+    private SupplierOrderView toSupplierOrderView(BOrderDO attempt, SupplierDO supplier, boolean detail) {
         BOrderFulfillmentStatus status = BOrderFulfillmentStatus.fromCode(attempt.getFulfillmentStatus());
         return new SupplierOrderView(
                 attempt.getBOrderNo(),
@@ -383,7 +467,7 @@ public class OrderViewQueryService {
                 OrderViewMappings.supplierStatus(status),
                 attempt.getExpectedSupplierSettlementAmount(),
                 attempt.getRequestedQuantity(),
-                attempt.getCreatedAt());
+                attempt.getCreatedAt(), detail ? failureViews.read(attempt) : null);
     }
 
     private RouteStep toStep(BOrderDO attempt, Map<Long, SupplierDO> suppliers,
@@ -439,7 +523,10 @@ public class OrderViewQueryService {
                         text(payload, "cardCode"), text(payload, "cardSecret"),
                         asset.getValidFrom(), asset.getValidUntil(),
                         decoded.card() == null ? null : decoded.card().validTimeRaw(),
-                        decoded.card() == null ? null : decoded.card().validTimeState()));
+                        decoded.card() == null ? null : decoded.card().validTimeState(),
+                        decoded.card() == null ? null : decoded.card().supplierCardType(),
+                        decoded.card() == null ? null : decoded.card().checkCode(),
+                        decoded.card() == null ? null : decoded.card().urlPass()));
                 case "ACCOUNT_BOUND_BENEFIT" -> rechargeInfos.add(new RechargeInfo(
                         order.getFulfillmentAccountValue(),
                         text(payload, "voucherCode"),
@@ -650,8 +737,8 @@ public class OrderViewQueryService {
                     codes.add(SupplyChainOrderStatus.CREATED.getCode());
                     codes.add(SupplyChainOrderStatus.PROCESSING.getCode());
                     codes.add(SupplyChainOrderStatus.PARTIALLY_SUCCEEDED.getCode());
-                    codes.add(SupplyChainOrderStatus.MANUAL.getCode());
                 }
+                case OrderViewMappings.PLATFORM_MANUAL -> codes.add(SupplyChainOrderStatus.MANUAL.getCode());
                 case OrderViewMappings.PLATFORM_SUCCESS -> codes.add(SupplyChainOrderStatus.SUCCEEDED.getCode());
                 case OrderViewMappings.PLATFORM_FAILED -> codes.add(SupplyChainOrderStatus.FAILED.getCode());
                 case OrderViewMappings.PLATFORM_CLOSED -> codes.add(SupplyChainOrderStatus.CANCELLED.getCode());
@@ -819,30 +906,13 @@ public class OrderViewQueryService {
         return attempt == null ? null : attempt.getOrderId();
     }
 
-    /** 供货模式：供应商 + SPU 商品类型命中的供货范围行 → 模式子表首行；取不到为空（设计 §4.5）。 */
-    private String resolveSupplyMode(Long supplierId, SupplyChainOrderDO order) {
-        if (supplierId == null || order.getPlatformSkuId() == null) {
-            return null;
-        }
-        PlatformSkuDO sku = platformSkuMapper.selectById(order.getPlatformSkuId());
-        if (sku == null || sku.getSpuId() == null) {
-            return null;
-        }
-        PlatformSpuDO spu = platformSpuMapper.selectById(sku.getSpuId());
-        if (spu == null || !StringUtils.hasText(spu.getProductType())) {
-            return null;
-        }
-        SupplierSupplyScopeDO scope = supplyScopeMapper.selectOne(
-                new LambdaQueryWrapper<SupplierSupplyScopeDO>()
-                        .eq(SupplierSupplyScopeDO::getSupplierId, supplierId)
-                        .eq(SupplierSupplyScopeDO::getProductType, spu.getProductType())
-                        .last("LIMIT 1"));
-        if (scope == null || scope.getId() == null) {
-            return null;
-        }
-        List<SupplierSupplyScopeModeDO> modes =
-                supplyScopeModeMapper.selectByScopeIds(List.of(scope.getId()));
-        return modes.isEmpty() ? null : modes.get(0).getSupplyMode();
+    /**
+     * 兼容供应商详情同样取所选 Offer 当前配置，不把范围支持能力当成本次供货模式。
+     * 设计：docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#81-当前合作商品供货模式与业务类型。
+     */
+    private String resolveSupplyMode(BOrderDO attempt) {
+        SupplierOfferDO offer = attempt.getOfferId() == null ? null : offerMapper.selectById(attempt.getOfferId());
+        return offer == null ? null : offer.getOfferSupplyMode();
     }
 
     /** 路由耗时：首个路由轮次计算完成时间 → 总单终态时间；任一缺失则为空。 */
@@ -901,15 +971,20 @@ public class OrderViewQueryService {
         }
     }
 
-    /** 前端 OrderVO 对齐视图；金额单位为分。商城侧字段（buyerName/payMethod 等）本期为空。 */
+    /**
+     * 前端 OrderVO 对齐视图；金额单位为分。商城侧字段（buyerName/payMethod 等）本期为空。
+     * 分销商订单编号直接取总单，不依赖供应商尝试是否存在。
+     * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#321-订单编号回显修订2026-10-14。
+     */
     public record OrderView(
             @Schema(description = "供应链中台订单号") String orderNo,
+            @Schema(description = "采购商侧C端订单号，CARD场景必填") String distributorOrderNo,
             @Schema(description = "source=SUPPLIER时的关联平台总单号") String relatedPlatformOrderNo,
             @Schema(description = "业务类型：VIRTUAL_CARD/VIRTUAL_RECHARGE/DINING/MOVIE/HEMA/INSTORE") String bizType,
-            @Schema(description = "平台订单状态：WAIT_PAY/PROCESSING/SUCCESS/FAILED/CLOSED") String status,
-            @Schema(description = "采购商应结算订单金额，单位为分") Long amount,
+            @Schema(description = "平台订单状态：WAIT_PAY/PROCESSING/SUCCESS/FAILED/CLOSED/MANUAL；供应商视图保留MANUAL/CANCELLED") String status,
+            @Schema(description = "采购商应向中台结算的订单金额，单位为分") Long amount,
             @Schema(description = "数量") Long qty,
-            @Schema(description = "供应商名称快照") String supplierName,
+            @Schema(description = "供应商名称；标准商品详情与供货单价对应同一尝试，列表保留首次快照") String supplierName,
             @Schema(description = "分销商名称快照") String distributorName,
             @Schema(description = "受理时项目名称快照；CARD场景有值，非项目场景可空") String projectName,
             @Schema(description = "下单人手机号（采购商用户标识）") String buyerMobile,
@@ -925,15 +1000,16 @@ public class OrderViewQueryService {
             @Schema(description = "平台服务费，单位为分") Long serviceFee,
             @Schema(description = "商品销售单价，单位为分") Long salePrice,
             @Schema(description = "报价凭证冻结的分销单价，单位为分") Long distPrice,
-            @Schema(description = "分销商应付金额，单位为分") Long distributorPayAmount,
-            @Schema(description = "项目应付金额；语义待定本期为空") Long projectPayAmount,
+            @Schema(description = "采购商应向中台结算的订单金额，单位为分") Long distributorPayAmount,
+            @Schema(description = "采购商应向中台结算的订单金额，单位为分；与分销商应付金额一致，不表示实际付款") Long projectPayAmount,
             @Schema(description = "商品行；CARD场景单商品单行") List<OrderItemView> items,
             @Schema(description = "供应商履约尝试列表") List<SupplierOrderView> supplierOrders,
             @Schema(description = "物流轨迹；虚拟履约本期为空数组") List<Object> traces,
             @Schema(description = "订单受理时间") LocalDateTime createdAt,
             @Schema(description = "供货模式；source=SUPPLIER时按供货范围配置解析") String supplyMode,
             @Schema(description = "发货时间；本期为空") LocalDateTime shipTime,
-            @Schema(description = "交付方式；本期为空") String deliveryMode) {
+            @Schema(description = "交付方式；本期为空") String deliveryMode,
+            @Schema(description = "平台终结原因码；仅失败详情返回可靠事实") String terminalReasonCode) {
     }
 
     /** 前端商品行；资产字段仅在详情接口返回明文（TODO(安全)：过渡方案）。 */
@@ -946,12 +1022,16 @@ public class OrderViewQueryService {
             @Schema(description = "卡号卡密资产明文；仅卡密类返回") List<CardInfo> cardInfos,
             @Schema(description = "直充资产明文；仅直充/账户权益返回") List<RechargeInfo> rechargeInfo,
             @Schema(description = "券码资产明文；仅券码类返回") List<String> ticketCode,
-            @Schema(description = "券链接资产明文；仅券链接类返回") List<String> pickupCode) {
+            @Schema(description = "券链接资产明文；仅券链接类返回") List<String> pickupCode,
+            @Schema(description = "供应商结算单价，单位CNY分；仅详情所选履约尝试有值") Long supplyPrice,
+            @Schema(description = "冻结分销商版本的基础分销单价，单位CNY分；仅详情返回，缺历史引用为空") Long baseDistPrice,
+            @Schema(description = "冻结项目版本的专属分销单价，单位CNY分；仅详情显式覆盖时返回，继承或未知为空") Long projectPrice) {
     }
 
     /**
      * 管理端授权卡号卡密投影（含敏感审计），有效期仅来自受保护payload，不推算日期。
      * 设计：docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#72-task7授权查询与有效期展示契约。
+     * 七型附加凭证：docs/superpowers/specs/2026-10-29-huasheng-seven-card-delivery-design.md#5-授权查询与管理端交付。
      */
     public record CardInfo(
             @Schema(description = "卡号明文") String cardCode,
@@ -960,7 +1040,13 @@ public class OrderViewQueryService {
             @Schema(description = "有效期结束时间") LocalDateTime validUntil,
             @Schema(description = "供应商批次有效期原文，不保证日期格式") String validTimeRaw,
             @Schema(description = "供应商有效期字段状态：ABSENT字段缺失，NULL显式null，VALUE字符串（包括空字符串）；旧资产不提供")
-            SupplierValidTimeState validTimeState) {
+            SupplierValidTimeState validTimeState,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(description = "供应商卡片数字type（201～304七型之一）；旧非华昇资产不提供") Integer supplierCardType,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(description = "校验码：203的crc或303的urlPass") String checkCode,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Schema(description = "303的链接验证码；302已由cardSecret交付，不重复提供") String urlPass) {
         @Override public String toString() { return "CardInfo[sensitive values omitted]"; }
     }
 
@@ -975,10 +1061,11 @@ public class OrderViewQueryService {
     public record SupplierOrderView(
             @Schema(description = "B端履约尝试编号") String supplierOrderNo,
             @Schema(description = "供应商名称") String supplierName,
-            @Schema(description = "供应商订单状态：WAIT_SHIP/SHIPPED/FINISHED/FAILED") String status,
+            @Schema(description = "供应商订单状态：WAIT_SHIP/SHIPPED/FINISHED/FAILED/MANUAL/CANCELLED") String status,
             @Schema(description = "预计供应商结算金额，单位为分") Long amount,
             @Schema(description = "请求履约数量") Long qty,
-            @Schema(description = "尝试创建时间") LocalDateTime createdAt) {
+            @Schema(description = "尝试创建时间") LocalDateTime createdAt,
+            @Schema(description = "失败处置详情；列表为空") OrderFailureViewQuery.View failureClosure) {
     }
 
     /** 前端 OrderRouteRecordVO 对齐视图。 */

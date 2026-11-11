@@ -108,6 +108,10 @@ public class ProjectStandardAssetPayloadDecoder {
                         asset.getValidFrom(), asset.getValidUntil());
                 dto.setValidTimeRaw(card.validTimeRaw());
                 dto.setValidTimeState(card.validTimeState());
+                // 附加凭证只来自严格验证的受保护原字段；设计：2026-10-29-huasheng-seven-card-delivery-design.md §5。
+                dto.setSupplierCardType(card.supplierCardType());
+                dto.setCheckCode(card.checkCode());
+                dto.setUrlPass(card.urlPass());
             }
             dto.setAssetNo(asset.getAssetNo());
             dto.setSequenceNo(asset.getSequenceNo());

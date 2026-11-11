@@ -45,9 +45,13 @@ import com.aifuli.module.supplychain.tradecore.account.domain.Money;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerCommandService;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerProjectAccessResolver;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerResolver;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.ProjectListingDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerListingPublicationService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
@@ -55,10 +59,15 @@ import com.aifuli.module.supplychain.tradecore.catalog.application.RechargeFrequ
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerListingAvailabilityDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerListingDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectListingVersionDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSkuPricingDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSkuPricingVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerListingAvailabilityMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerListingMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.ListingAvailability;
@@ -184,6 +193,50 @@ class ProjectStandardAcceptanceIntegrationTest {
     }
 
     /**
+     * 真实永久报价消费、Reader、路由、建单和资金链路：当前价涨跌均不能替换冻结结算价。
+     * 仅替换既有测试的定价计算边界，报价／当前价格版本／受理及资金均实际落独占 MySQL。
+     * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     */
+    @Test
+    void acceptanceUsesFrozenPriceInBothDirectionsAndPersistsEconomicRoutingBasis() {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            seed(context, 10_000L);
+            JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            BuyerFulfillmentCommandFacade facade = context.getBean(BuyerFulfillmentCommandFacade.class);
+            // 成本 100 元：先冻结 90，再把本项目当前价改成 110；不能用当前利润授权旧报价。
+            currentProjectPrice(context, PROJECT_A, 9_000L);
+            issueQuote(context, PROJECT_A, "FROZEN-LOSS");
+            currentProjectPrice(context, PROJECT_A, 11_000L);
+            long beforeOutbox = count(jdbc, "sc_outbox_event");
+            var rejected = facade.acceptFulfillment(acceptanceRequest(PROJECT_A, "FROZEN-LOSS"));
+            assertThat(rejected.getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.REJECTED_RETRYABLE);
+            assertThat(rejected.getRejectionCode()).isEqualTo(AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER.name());
+            assertThat(count(jdbc, "sc_supply_chain_order")).isZero();
+            assertThat(count(jdbc, "sc_fund_reservation")).isZero();
+            assertThat(count(jdbc, "sc_outbox_event")).isEqualTo(beforeOutbox);
+            assertThat(jdbc.queryForObject("SELECT distribution_unit_price_cents FROM sc_standard_pricing_quote "
+                    + "WHERE buyer_order_no='FROZEN-LOSS'", Long.class)).isEqualTo(9_000L);
+            assertThat(jdbc.queryForObject("SELECT status FROM sc_standard_pricing_quote "
+                    + "WHERE buyer_order_no='FROZEN-LOSS'", String.class)).isEqualTo("ISSUED");
+
+            // 反方向：先冻结 110，再把当前价改成 90；其它当前准入仍有效时按冻结价 110 建单。
+            issueQuote(context, PROJECT_A, "FROZEN-PROFIT");
+            currentProjectPrice(context, PROJECT_A, 9_000L);
+            var accepted = facade.acceptFulfillment(acceptanceRequest(PROJECT_A, "FROZEN-PROFIT"));
+            assertThat(accepted.getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            assertThat(jdbc.queryForObject("SELECT buyer_settlement_amount FROM sc_supply_chain_order "
+                    + "WHERE order_no=?", Long.class, accepted.getOrderNo())).isEqualTo(11_000L);
+            assertThat(jdbc.queryForObject("SELECT distribution_unit_price_cents FROM sc_standard_pricing_quote "
+                    + "WHERE buyer_order_no='FROZEN-PROFIT'", Long.class)).isEqualTo(11_000L);
+            assertThat(jdbc.queryForObject("SELECT JSON_EXTRACT(fact_snapshot_json,'$.distributionUnitPriceCents') "
+                    + "FROM sc_supplier_routing_round WHERE order_id=(SELECT id FROM sc_supply_chain_order WHERE order_no=?)",
+                    Long.class, accepted.getOrderNo())).isEqualTo(11_000L);
+            assertThat(jdbc.queryForObject("SELECT supplier_settlement_unit_price FROM sc_supplier_routing_record "
+                    + "WHERE selected_flag=1", Long.class)).isEqualTo(10_000L);
+        }
+    }
+
+    /**
      * 用例一（设计 §3）：同采购商的两个项目使用相同 buyerOrderNo，必须各自创建独立回执与订单。
      *
      * <p>当前实现受理幂等键仍是 (buyer_id, buyer_order_no)：第二笔在 claim 内因项目不同
@@ -195,6 +248,18 @@ class ProjectStandardAcceptanceIntegrationTest {
             seed(context);
             BuyerFulfillmentCommandFacade facade = context.getBean(BuyerFulfillmentCommandFacade.class);
             JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            // 项目 A 使用另一启用分销商结算；同 Buyer 的项目 B 保持原资金身份。
+            String settlementCode = context.getBean(BuyerCommandService.class).createBuyer(
+                    new BuyerCommandService.CreateBuyerCommand(null, "独立结算方", "独立结算方", null, null,
+                            SOURCE_SYSTEM, "tenant-settlement", LocalDateTime.now(ZoneOffset.UTC), 1L));
+            context.getBean(BuyerAccountOpeningService.class).open(
+                    new BuyerAccountOpeningService.OpeningBalanceCommand(settlementCode, Money.cny(25_000L),
+                            1L, "evidence://settlement-opening", new byte[32], "独立结算方测试期初额", "trace-settlement", null));
+            Long settlementId = context.getBean(BuyerMapper.class).selectByBuyerCode(settlementCode).getId();
+            var projectMapper = context.getBean(BuyerProjectMapper.class);
+            var projectA = projectMapper.selectByProjectCode(PROJECT_A);
+            projectA.setSettlementBuyerId(settlementId);
+            projectMapper.updateById(projectA);
             String sharedOrderNo = "C-PROJECT-KEY-SHARED";
             issueQuote(context, PROJECT_A, sharedOrderNo);
             issueQuote(context, PROJECT_B, sharedOrderNo);
@@ -218,6 +283,22 @@ class ProjectStandardAcceptanceIntegrationTest {
                     "SELECT project_id FROM sc_supply_chain_order WHERE buyer_order_no=?",
                     Long.class, sharedOrderNo)).containsExactlyInAnyOrder(
                     projectId(jdbc, PROJECT_A), projectId(jdbc, PROJECT_B));
+            assertThat(jdbc.queryForObject("SELECT settlement_buyer_id FROM sc_fulfillment_request WHERE request_no=?",
+                    Long.class, first.getFulfillmentRequestNo())).isEqualTo(settlementId);
+            assertThat(jdbc.queryForObject("SELECT buyer_id FROM sc_fund_reservation WHERE reference_no=?",
+                    Long.class, first.getFulfillmentRequestNo())).isEqualTo(settlementId);
+            assertThat(jdbc.queryForObject("SELECT buyer_id FROM sc_supply_chain_order WHERE order_no=?",
+                    Long.class, first.getOrderNo())).isEqualTo(projectA.getBuyerId());
+            assertThat(jdbc.queryForObject("SELECT settlement_buyer_id FROM sc_fulfillment_request WHERE request_no=?",
+                    Long.class, second.getFulfillmentRequestNo())).isEqualTo(projectA.getBuyerId());
+            var funds = context.getBean(FundReservationService.class);
+            funds.commitByReference(settlementId, "CARD_ORDER", first.getFulfillmentRequestNo(),
+                    first.getOrderNo(), "trace-settlement", "cause");
+            assertThat(jdbc.queryForObject("SELECT frozen FROM sc_buyer_account WHERE buyer_id=?",
+                    Long.class, settlementId)).isZero();
+            assertThat(jdbc.queryForObject("SELECT frozen FROM sc_buyer_account WHERE buyer_id=?",
+                    Long.class, projectA.getBuyerId())).isPositive();
+
         }
     }
 
@@ -488,6 +569,10 @@ class ProjectStandardAcceptanceIntegrationTest {
      * 奇那梦供应商报价与主路由。与既有 FulfillmentAcceptanceIntegrationTest.seed 等价。
      */
     private static Long seed(ConfigurableApplicationContext context) {
+        return seed(context, 9_000L);
+    }
+
+    private static Long seed(ConfigurableApplicationContext context, long supplierPrice) {
         // 普通流程fixture明确建立已核验READY（测试密钥端口仅返回测试专用32字节key），不改变生产初始CLOSED。
         var gateJdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
         byte[] gateFingerprint = context.getBean(RechargeFrequencyMigrationGateService.class)
@@ -512,11 +597,11 @@ class ProjectStandardAcceptanceIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_001",
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "话费直充", null, null, "中台受理后不可自动退款或撤销", 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 PLATFORM_SKU_CODE, "SPU_001", "话费直充 100 元", FulfillmentType.DIRECT_RECHARGE.code(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus(PLATFORM_SKU_CODE, CatalogEntityStatus.ACTIVE, 1L);
+        // 受理测试准备既存 ACTIVE 目录，首次合作写流程由供给生命周期测试负责。
+        gateJdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code=?", PLATFORM_SKU_CODE);
         String listingNo = catalog.createBuyerListing(
                 new ProductCatalogCommandService.CreateBuyerListingCommand(
                         BUYER_CODE, PLATFORM_SKU_CODE, BUYER_SKU_CODE, 1L));
@@ -536,7 +621,7 @@ class ProjectStandardAcceptanceIntegrationTest {
                         "trace-account", null));
 
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(PLATFORM_SKU_CODE);
-        createQnmOffer(context, sku, now);
+        createQnmOffer(context, sku, now, supplierPrice);
         // 044 预置引导策略占用同类型唯一 active 位；受理链路种子发布自有 CARD_PRIMARY 策略，先停用预置。
         RoutingPolicyPresetFixture.deactivatePresetPolicy(new JdbcTemplate(
                 context.getBean("supplyChainDataSource", DataSource.class)));
@@ -560,8 +645,60 @@ class ProjectStandardAcceptanceIntegrationTest {
         return buyerId;
     }
 
+    /** 追加真实项目不可变版本，计算仍复用本类已有定价桩；不改写已经签出的报价或旧价格版本。 */
+    private static void currentProjectPrice(ConfigurableApplicationContext context, String projectCode, long price) {
+        var service = context.getBean(GenericBatchPricingService.class);
+        CurrentProjectPricing computed = service.ensureCurrentProjectVersion(projectCode, PLATFORM_SKU_CODE);
+        var productMapper = context.getBean(BuyerProductMapper.class);
+        Long buyerId = context.getBean(BuyerMapper.class).selectByBuyerCode(BUYER_CODE).getId();
+        var product = productMapper.selectByBuyerAndSku(buyerId, computed.platformSkuId());
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        if (product == null) {
+            product = BuyerProductDO.builder()
+                    .buyerProductCode("BPD_FROZEN_PRICE").buyerId(buyerId).platformSkuId(computed.platformSkuId())
+                    .status((short) 10).version(0L).createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
+            productMapper.insert(product);
+        }
+        var listingMapper = context.getBean(ProjectListingMapper.class);
+        Long projectId = context.getBean(BuyerProjectMapper.class).selectByProjectCode(projectCode).getId();
+        var listing = listingMapper.selectByProjectAndBuyerProduct(projectId, product.getId());
+        if (listing == null) {
+            listing = ProjectListingDO.builder()
+                    .listingCode("PLT_FROZEN_PRICE").projectId(projectId).buyerProductId(product.getId())
+                    .status((short) 10).version(0L).createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
+            listingMapper.insert(listing);
+            var listingVersion = ProjectListingVersionDO.builder()
+                    .listingId(listing.getId()).versionNo(1).buyerSettlementUnitPrice(price).settlementPriceLevel("L2")
+                    .priceSource("INHERITED").l3AdjustMode("FOLLOW_L2").currency("CNY")
+                    .publishedBy(1L).publishedAt(now).createdAt(now).build();
+            context.getBean(ProjectListingVersionMapper.class).insert(listingVersion);
+            listing.setCurrentVersionId(listingVersion.getId());
+            listingMapper.updateById(listing);
+        }
+        var pricingMapper = context.getBean(ProjectSkuPricingMapper.class);
+        var pricing = pricingMapper.selectByListingId(listing.getId());
+        if (pricing == null) {
+            pricing = ProjectSkuPricingDO.builder()
+                    .listingId(listing.getId()).pricingStatus("READY").version(0L).createdAt(now).updatedAt(now).build();
+            pricingMapper.insert(pricing);
+        }
+        var versionMapper = context.getBean(ProjectSkuPricingVersionMapper.class);
+        var previous = versionMapper.selectLatest(pricing.getId());
+        var version = ProjectSkuPricingVersionDO.builder().pricingId(pricing.getId())
+                .versionNo(previous == null ? 1 : previous.getVersionNo() + 1).buyerPricingVersionId(1L)
+                .overrideJson("{}").effectiveConfigJson(computed.version().getEffectiveConfigJson())
+                .marketPriceCents(10_000L).suggestedSalePriceCents(10_000L).supplyPriceCents(10_000L)
+                .distributionPriceCents(price).salesPriceCents(10_000L).pricingStatus("READY").currency("CNY")
+                .publishedAt(now).createdAt(now).build();
+        versionMapper.insert(version);
+        pricing.setCurrentVersionId(version.getId());
+        pricingMapper.updateById(pricing);
+        when(service.ensureCurrentProjectVersion(projectCode, PLATFORM_SKU_CODE)).thenReturn(
+                new CurrentProjectPricing(version, computed.listingId(), computed.platformSkuId(), computed.platformSkuCode()));
+    }
+
     private static void createQnmOffer(ConfigurableApplicationContext context,
-                                       PlatformSkuDO sku, LocalDateTime now) {
+                                       PlatformSkuDO sku, LocalDateTime now, long supplierPrice) {
         SupplierMapper supplierMapper = context.getBean(SupplierMapper.class);
         SupplierDO supplier = SupplierDO.builder().supplierCode("QINAMENG").supplierName("奇那梦")
                 .shortName("奇那梦").supplierType("STANDARD_SUPPLIER")
@@ -612,7 +749,7 @@ class ProjectStandardAcceptanceIntegrationTest {
         SupplierOfferMapper offerMapper = context.getBean(SupplierOfferMapper.class);
         offerMapper.insert(offer);
         SupplierOfferVersionDO version = SupplierOfferVersionDO.builder().offerId(offer.getId())
-                .versionNo(1).externalSkuCode("QNM-TELCO-100").supplierSettlementUnitPrice(9_000L)
+                .versionNo(1).externalSkuCode("QNM-TELCO-100").supplierSettlementUnitPrice(supplierPrice)
                 .currency("CNY").connectorVersionId(connectorVersion.getId())
                 .inventorySourceId(inventory.getId()).minQuantity(1L).maxQuantity(1L).quantityStep(1L)
                 .primaryCapabilityCode("CREATE_RECHARGE").completionMode("QUERY_OR_CALLBACK")
@@ -690,7 +827,7 @@ class ProjectStandardAcceptanceIntegrationTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
+    @Import({com.aifuli.module.supplychain.testsupport.OrderNoTestConfiguration.class, SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class, BuyerResolver.class,
             BuyerProjectAccessResolver.class,
             ProductCatalogCommandService.class, ProductCenterTestConfiguration.class, BuyerListingPublicationService.class,
@@ -737,6 +874,10 @@ class ProjectStandardAcceptanceIntegrationTest {
          * 使报价的 platformSkuId/listingId 与受理链路实际锁定的商品一致。
          * 写法参照 StandardPricingQuotePermanentKeyIntegrationTest 的定价 stub。
          */
+        @Bean com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceCoordinator suggestedSalePriceCoordinator() {
+            return mock(com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceCoordinator.class);
+        }
+
         @Bean
         GenericBatchPricingService genericBatchPricingService(PlatformSkuMapper skuMapper,
                                                               BuyerListingMapper listingMapper,

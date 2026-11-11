@@ -37,6 +37,8 @@ public class SupplierOfferDO {
     /** 时效性评分，人工录入，0-100，默认80 */
     private Integer timelinessScore;
     private Long currentVersionId;
+    /** 当前商业条款修订号；NULL表示历史版本语义，首次商业保存为1，此后递增。 */
+    private Long commercialRevision;
     private Short status;
     @Version
     private Long version;

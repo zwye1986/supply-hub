@@ -104,13 +104,21 @@ public class ProjectAdminController {
                   "categoryName": "会员权益",
                   "marketPriceCents": 49000,
                   "suggestPriceCents": 10000,
+                  "suggestedSalePriceStatus": "READY",
+                  "suggestedSalePriceUnavailableReason": null,
+                  "lastValidSuggestedSalePrice": null,
+                  "lastValidSuggestedSalePriceCalculatedAt": null,
                   "suggestedSalePriceCents": 12000,
                   "platformBasePriceCents": 9000,
                   "distPriceCents": 9500,
                   "projectPriceCents": 9800,
                   "finalPriceCents": 9800,
                   "priceSource": "L3",
+                  "priceSourceName": "福利项目",
                   "projectPriceCovered": true,
+                  "pricingRule": null,
+                  "targetSchemaCode": "VOUCHER_DELIVERY_TARGET",
+                  "targetSchemaVersion": 1,
                   "projectPricingConfig": {
                     "distributionInherited": false,
                     "distributionRule": {
@@ -232,7 +240,9 @@ public class ProjectAdminController {
     @Operation(summary = "分页查询项目商品",
             description = "只返回未移除行。SPU、类型与分类取平台商品主数据，marketPriceCents 取 SKU 市场划线价；"
                     + "projectPricingConfig 为当前项目综合定价版本保存的五组覆盖配置；"
-                    + "finalPriceCents 为旧冻结版本单价，distPriceCents 为当前有效 L2。金额单位 CNY 分。",
+                    + "priceSourceName 在项目专属分销价时为项目名称，否则为项目关联分销商名称；"
+                    + "pricingRule 为兼容空字段，项目专属规则读取当前配置中 distributionInherited=false 的 distributionRule；"
+                    + "finalPriceCents 有专属价时取项目价，否则取当前上级分销价 distPriceCents。金额单位 CNY 分。",
             responses = @ApiResponse(responseCode = "200", description = "项目商品分页响应",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ProjectProductsPageResponse.class,
@@ -329,14 +339,14 @@ public class ProjectAdminController {
         return new CreateProjectCommand(
                 request.getProjectName(), request.getBuyerCode(), request.getProjectType(),
                 request.getStartDate(), request.getEndDate(), request.getSettlementPartyType(),
-                request.getDescription(), request.getStatus(), getLoginUserId());
+                request.getDescription(), request.getStatus(), getLoginUserId(), request.getSettlementBuyerCode());
     }
 
     private UpdateProjectCommand toUpdateCommand(String projectCode, ProjectSaveReqVO request) {
         return new UpdateProjectCommand(
                 projectCode, request.getProjectName(), request.getBuyerCode(), request.getProjectType(),
                 request.getStartDate(), request.getEndDate(), request.getSettlementPartyType(),
-                request.getDescription(), request.getStatus(), getLoginUserId());
+                request.getDescription(), request.getStatus(), getLoginUserId(), request.getSettlementBuyerCode());
     }
 
     /**
@@ -409,6 +419,10 @@ public class ProjectAdminController {
         private LocalDate endDate;
         @Schema(description = "结算方，本期仅DISTRIBUTOR")
         private String settlementPartyType;
+        /** 采购商永久业务编码；选择已启用结算方，启动后不可修改。 */
+        @Size(max = 32)
+        @Schema(description = "采购商永久业务编码（结算方）；创建省略默认关联分销商，更新省略保持原值")
+        private String settlementBuyerCode;
         @Size(max = 500)
         @Schema(description = "项目说明")
         private String description;

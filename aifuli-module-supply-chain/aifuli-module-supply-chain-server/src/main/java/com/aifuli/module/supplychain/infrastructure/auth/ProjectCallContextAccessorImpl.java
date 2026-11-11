@@ -54,6 +54,20 @@ public class ProjectCallContextAccessorImpl implements ProjectCallContextAccesso
                 context.keyVersion(), context.operationCode());
     }
 
+    /** 精确核对电影操作、MOVIE 能力与 NONE scope；设计见 docs/superpowers/specs/2026-11-06-movie-toc-query-design.md §5。 */
+    @Override
+    public ProjectContext requireMovieContext(String expectedOperationCode) {
+        ProjectAuthContext context = requireScope(ProjectAuthOperations.ScopeType.NONE);
+        ProjectAuthOperations.Operation operation = ProjectAuthOperations.findByOperationCode(expectedOperationCode)
+                .orElseThrow(() -> exception(BUYER_AUTH_INVALID));
+        if (operation.scopeType() != ProjectAuthOperations.ScopeType.NONE
+                || !ProjectAuthOperations.CAPABILITY_MOVIE.equals(operation.requiredCapability())
+                || !operation.operationCode().equals(context.operationCode())) {
+            throw exception(BUYER_AUTH_INVALID);
+        }
+        return new ProjectContext(context.projectId());
+    }
+
     private ProjectAuthContext requireScope(ProjectAuthOperations.ScopeType expectedScope) {
         ProjectAuthContext context = ProjectAuthContextHolder.get();
         if (context == null || context.scopeType() != expectedScope) {

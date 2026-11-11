@@ -2,9 +2,13 @@ package com.aifuli.module.supplychain.border.fulfillment.application.huashengflo
 
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.*;
+import com.aifuli.module.supplychain.infrastructure.ledger.DefaultAppendScheduleIdentityLedgerService;
 import com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventRepository;
 import com.aifuli.module.supplychain.infrastructure.security.*;
+import com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer;
+import com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry;
 import com.aifuli.module.supplychain.supplieradapter.metadata.*;
+import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
 import com.aifuli.module.supplychain.tradecore.supply.application.*;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.CredentialItemDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.*;
@@ -152,6 +156,10 @@ class HuashengFrozenConfigurationIntegrationTest {
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class, OutboxEventRepository.class,
             SupplierConfigurationCommandService.class, ConnectorCredentialBindingValidator.class, ConnectorValidationService.class,
             ConnectorValidationRecordService.class, ConnectorPublicationService.class, PublishedConnectorConfigurationResolver.class,
+            // 发布器新增SKU供给联动与技术准备依赖，使用真实服务，不绕过发布/冻结校验。
+            // 设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#115-冻结配置集成夹具依赖补齐2026-10-29。
+            ProductCenterTestConfiguration.class, SupplierOfferPublicationService.class, AdapterTypeAllowList.class,
+            DatabasePersistentTimer.class, PersistentTimerHandlerRegistry.class, DefaultAppendScheduleIdentityLedgerService.class,
             AdapterMetadataRegistry.class, ClosedJsonSchemaValidator.class, HuashengOrderV1Metadata.class, SupplierCredentialCommandService.class,
             AesGcmEnvelopeCrypto.class, DefaultCredentialSetResolver.class, FrozenCredentialSetResolver.class, SupplierEndpointPolicy.class})
     static class Config {

@@ -86,7 +86,7 @@ public class BuyerAdminQueryService {
      * 分页查询分销商组织树。根列表只含一级，二级和三级放进 {@code children}；归档行永不出现。
      *
      * <p>先一次读出未归档分销商，再在内存中筛选、挂接和按一级分页。命中二级或三级时带回一级祖先，
-     * 并且只保留命中分支；挂不回未归档一级的节点丢弃。项目数、SKU 数按可见子树累加，合作模式、
+     * 并且只保留命中分支；挂不回未归档一级的节点丢弃。项目数仅统计本级，SKU 数按可见子树累加，合作模式、
      * 可售品类、商品类型取可见子树并集。设计见
      * {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。</p>
      */
@@ -157,11 +157,22 @@ public class BuyerAdminQueryService {
     }
 
     public List<SimpleBuyerItem> listSimple(String buyerName, String buyerCode) {
+        return listSimple(buyerName, buyerCode, null);
+    }
+
+    /**
+     * 名称下拉继续排除归档，并支持显式状态筛选；结算方候选调用只选 ACTIVE。
+     * 不做组织范围筛选，不改变普通关联分销商下拉的兼容投影。
+     * 设计：docs/superpowers/specs/2026-10-14-project-settlement-buyer-design.md#4-前端。
+     */
+    public List<SimpleBuyerItem> listSimple(String buyerName, String buyerCode, List<BuyerStatus> statuses) {
         log.info("简易分销商列表 buyerName={} buyerCode={}", buyerName, buyerCode);
         List<BuyerDO> buyers = buyerMapper.selectList(new LambdaQueryWrapper<BuyerDO>()
                 .like(hasText(buyerName), BuyerDO::getBuyerName, buyerName)
                 .eq(hasText(buyerCode), BuyerDO::getBuyerCode, buyerCode)
                 .ne(BuyerDO::getStatus, BuyerStatus.ARCHIVED.getCode())
+                .in(statuses != null && !statuses.isEmpty(), BuyerDO::getStatus,
+                        statuses == null ? List.of() : statuses.stream().map(BuyerStatus::getCode).toList())
                 .orderByDesc(BuyerDO::getUpdatedAt));
         List<SimpleBuyerItem> items = new ArrayList<>();
         for (BuyerDO buyer : buyers) {
@@ -172,9 +183,10 @@ public class BuyerAdminQueryService {
 
     /**
      * 上级下拉：forLevel=2 只回一级，forLevel=3 只回二级；排除 excludeBuyerCode 及其子孙。
-     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#61-组织树}。
+     * 返回候选上级自身等级供表单展示，不使用表单目标等级替代。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
-    public List<SimpleBuyerItem> listParentOptions(String excludeBuyerCode, Integer forLevel) {
+    public List<ParentBuyerItem> listParentOptions(String excludeBuyerCode, Integer forLevel) {
         log.info("上级分销商下拉 excludeBuyerCode={} forLevel={}", excludeBuyerCode, forLevel);
         short requiredLevel = requiredParentLevel(forLevel);
         Set<Long> excludedIds = excludeIds(excludeBuyerCode);
@@ -182,16 +194,23 @@ public class BuyerAdminQueryService {
                 .eq(BuyerDO::getDistributionLevel, requiredLevel)
                 .ne(BuyerDO::getStatus, BuyerStatus.ARCHIVED.getCode())
                 .orderByDesc(BuyerDO::getUpdatedAt));
-        List<SimpleBuyerItem> items = new ArrayList<>();
+        List<ParentBuyerItem> items = new ArrayList<>();
         for (BuyerDO buyer : buyers) {
             if (excludedIds.contains(buyer.getId())) {
                 continue;
             }
-            items.add(new SimpleBuyerItem(buyer.getBuyerCode(), buyer.getBuyerName()));
+            items.add(new ParentBuyerItem(buyer.getBuyerCode(), buyer.getBuyerName(), buyer.getDistributionLevel()));
         }
         return items;
     }
 
+    /**
+     * 查询当前分销商档案及本级数量，不遍历下级。项目按关联归属而非结算方计数，排除归档；
+     * 分销商品仅计有效关联，不受平台 SKU 的发布或供给状态影响。两项分别由数据库 COUNT 返回，
+     * 无关联时为 0，避免为详情加载全部项目或商品。直属上级名称与编码复用同一次上级查询，
+     * 名称仅用于展示，不替代编辑提交的编码；无上级或上级缺失时均不伪造名称。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
     public BuyerDetail get(String buyerCode) {
         log.info("查询分销商详情 buyerCode={}", buyerCode);
         BuyerDO buyer = requireBuyer(buyerCode);
@@ -219,16 +238,25 @@ public class BuyerAdminQueryService {
         BuyerAccountDO account = accountMapper.selectByBuyerId(buyer.getId());
         BuyerContactDO primary = contacts.isEmpty() ? null : contacts.getFirst();
         String parentBuyerCode = null;
+        String parentBuyerName = null;
         if (buyer.getParentBuyerId() != null) {
             BuyerDO parent = buyerMapper.selectById(buyer.getParentBuyerId());
             parentBuyerCode = parent == null ? null : parent.getBuyerCode();
+            parentBuyerName = parent == null ? null : parent.getBuyerName();
         }
+        long projectCount = projectMapper.selectCount(new LambdaQueryWrapper<BuyerProjectDO>()
+                .eq(BuyerProjectDO::getBuyerId, buyer.getId())
+                .ne(BuyerProjectDO::getStatus, BuyerProjectStatus.ARCHIVED.getCode()));
+        long skuCount = productMapper.selectCount(new LambdaQueryWrapper<BuyerProductDO>()
+                .eq(BuyerProductDO::getBuyerId, buyer.getId())
+                .eq(BuyerProductDO::getStatus, CatalogEntityStatus.ACTIVE.getCode()));
         return new BuyerDetail(
                 buyer.getId(),
                 buyer.getBuyerCode(),
                 buyer.getBuyerName(),
                 BuyerStatus.fromCode(buyer.getStatus()).name(),
                 parentBuyerCode,
+                parentBuyerName,
                 buyer.getDistributionLevel() == null ? null : buyer.getDistributionLevel().intValue(),
                 buyer.getDistributorType(),
                 buyer.getSupplyPreference(),
@@ -247,6 +275,8 @@ public class BuyerAdminQueryService {
                         firstVersion(buyer)),
                 licenseFileKeys,
                 qualificationFileKeys,
+                decrypt(buyer.getIdFrontCipher(), buyer.getId(), "idFront", buyer.getDocumentKeyVersion()),
+                decrypt(buyer.getIdBackCipher(), buyer.getId(), "idBack", buyer.getDocumentKeyVersion()),
                 integrationModes,
                 cooperationModes,
                 sellableCategories,
@@ -255,7 +285,9 @@ public class BuyerAdminQueryService {
                         c.getContactName(), c.getContactMobile(), c.getContactEmail())).toList(),
                 primary == null ? null : primary.getContactName(),
                 primary == null ? null : primary.getContactMobile(),
-                account == null || account.getBalance() == null ? 0L : account.getBalance());
+                account == null || account.getBalance() == null ? 0L : account.getBalance(),
+                projectCount,
+                skuCount);
     }
 
     /**
@@ -545,7 +577,8 @@ public class BuyerAdminQueryService {
     }
 
     /**
-     * 按可见子树生成列表节点。数量先加子节点已经汇总的值，集合先保留本节点顺序再追加下级新值。
+     * 按可见子树生成列表节点。项目数仅取本级，SKU 数累加子节点汇总值，集合保留本节点顺序再追加下级新值。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
     private BuyerListItem toTreeNode(BuyerDO buyer, Map<Long, List<BuyerDO>> childrenByParent, Set<Long> included,
                                      Map<Long, List<String>> sellableCategories, Map<Long, List<String>> productTypes,
@@ -569,7 +602,6 @@ public class BuyerAdminQueryService {
         long projectCount = projectCounts.getOrDefault(buyer.getId(), 0L);
         long skuCount = skuCounts.getOrDefault(buyer.getId(), 0L);
         for (BuyerListItem child : children) {
-            projectCount += child.projectCount();
             skuCount += child.skuCount();
         }
         return new BuyerListItem(
@@ -739,6 +771,13 @@ public class BuyerAdminQueryService {
             @Schema(description = "采购商标准名称") String buyerName) {
     }
 
+    @Schema(description = "上级分销商下拉项，等级为候选上级自身等级")
+    public record ParentBuyerItem(
+            @Schema(description = "采购商永久业务编码") String buyerCode,
+            @Schema(description = "采购商标准名称") String buyerName,
+            @Schema(description = "组织等级：1一级 2二级 3三级") Short distributionLevel) {
+    }
+
     @Schema(description = "分销商全部下级，包含直属下级和孙级")
     public record BuyerChildItem(
             @Schema(description = "采购商永久业务编码") String buyerCode,
@@ -761,7 +800,7 @@ public class BuyerAdminQueryService {
             @Schema(description = "本级及可见下级可售品类并集") List<String> sellableCategories,
             @Schema(description = "本级及可见下级商品类型并集") List<String> productTypes,
             @Schema(description = "本级及可见下级合作模式并集") List<String> cooperationModes,
-            @Schema(description = "本级及可见下级未归档项目数合计") long projectCount,
+            @Schema(description = "当前分销商未归档关联项目数，不含下级，无关联时为0，只读") long projectCount,
             @Schema(description = "本级及可见下级有效分销商品数合计") long skuCount,
             @Schema(description = "合作时间，取档案合作开始时间；未填或年份不晚于1970时回落创建时间，Asia/Shanghai") LocalDateTime cooperationTime,
             @Schema(description = "主联系人姓名") String primaryContactName,
@@ -771,7 +810,9 @@ public class BuyerAdminQueryService {
 
     /**
      * 分销商详情。档案敏感字段在管理端查询权限内按原值回显，下级不嵌套；
-     * {@code accountBalanceCents} 只读。库内信封加密与日志脱敏规则不变。
+     * {@code accountBalanceCents}、本级未归档项目数和有效分销商品 SKU 数只读，数量均不含下级。
+     * 身份证正反面使用证件密钥版本及各自 AAD 解密为 fileKey，未保存的一面返回 null。
+     * 库内信封加密与日志脱敏规则不变。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
     public record BuyerDetail(
@@ -780,6 +821,8 @@ public class BuyerAdminQueryService {
             @Schema(description = "采购商标准名称") String buyerName,
             @Schema(description = "管理状态：ACTIVE / SUSPENDED / BLACKLIST") String status,
             @Schema(description = "上级分销商编码，一级为空") String parentBuyerCode,
+            @Schema(description = "直属上级采购商标准名称，无上级或上级记录不存在时为空，仅展示",
+                    accessMode = Schema.AccessMode.READ_ONLY) String parentBuyerName,
             @Schema(description = "组织等级：1一级 2二级 3三级") Integer distributionLevel,
             @Schema(description = "分销商类型：ENTERPRISE企业 PERSONAL个人 PLATFORM平台") String distributorType,
             @Schema(description = "供货择优倾向，不改变路由引擎") String supplyPreference,
@@ -796,6 +839,8 @@ public class BuyerAdminQueryService {
             @Schema(description = "开户账号") String bankAccount,
             @Schema(description = "执照文件fileKey") List<String> licenseFileKeys,
             @Schema(description = "资质文件fileKey") List<String> qualificationFileKeys,
+            @Schema(description = "法人身份证正面fileKey") String idFrontFileKey,
+            @Schema(description = "法人身份证反面fileKey") String idBackFileKey,
             @Schema(description = "对接方式：API、H5、MANUAL") List<String> integrationModes,
             @Schema(description = "合作模式") List<String> cooperationModes,
             @Schema(description = "可售品类") List<String> sellableCategories,
@@ -803,7 +848,11 @@ public class BuyerAdminQueryService {
             @Schema(description = "联系人列表") List<ContactLine> contacts,
             @Schema(description = "主联系人姓名") String primaryContactName,
             @Schema(description = "主联系人手机号") String primaryContactMobile,
-            @Schema(description = "采购商账本余额，单位CNY分，只读") long accountBalanceCents) {
+            @Schema(description = "采购商账本余额，单位CNY分，只读") long accountBalanceCents,
+            @Schema(description = "当前分销商未归档关联项目数，不含下级，无关联时为0，只读",
+                    accessMode = Schema.AccessMode.READ_ONLY, example = "0") long projectCount,
+            @Schema(description = "当前分销商有效分销商品SKU数，已移除不计入，不含下级，无关联时为0，只读",
+                    accessMode = Schema.AccessMode.READ_ONLY, example = "0") long skuCount) {
     }
 
     /** 分销商详情商品类型回显项；id 为可提交的商品类型业务编码。 */

@@ -167,9 +167,12 @@ public class SupplierConfigurationQueryService {
                 errorCodeMapMapper.selectByConnectorVersionId(versionId).stream()
                         .map(SupplierConfigurationQueryService::toErrorView).toList();
         boolean draft = Short.valueOf(ConnectorVersionStatus.DRAFT.getCode()).equals(version.getStatus());
+        // 空模板的只读采集适配器不提供初始化动作；见电影供给详细设计 §8.4。
+        MappingTemplates templates = metadata.mappingTemplates();
+        boolean hasTemplates = !templates.statusMappings().isEmpty() || !templates.errorCodeMappings().isEmpty();
         return new MappingsView(statusMappings, errorCodeMappings,
                 version.getId(), version.getVersionNo(), version.getStatus(), connector.getCurrentVersionId(),
-                draft && statusMappings.isEmpty() && errorCodeMappings.isEmpty(),
+                draft && hasTemplates && statusMappings.isEmpty() && errorCodeMappings.isEmpty(),
                 draft && metadata.statusMappingAppendAllowed(), draft && metadata.errorMappingAppendAllowed(),
                 metadata.mappingDescription());
     }

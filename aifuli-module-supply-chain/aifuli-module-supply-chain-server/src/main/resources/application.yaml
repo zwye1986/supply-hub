@@ -53,6 +53,15 @@ aifuli:
       - /open-api/supply-chain/project/v2/orders
       - /open-api/supply-chain/project/v2/orders/query
       - /open-api/supply-chain/project/v2/orders/assets/query
+      # 电影仅免登录 token；八路径仍必须经 HMAC Filter 和精确操作可信上下文（2026-11-06 设计 §5）。
+      - /open-api/movie/v1/cities/list
+      - /open-api/movie/v1/films/hot
+      - /open-api/movie/v1/films/soon
+      - /open-api/movie/v1/films/detail
+      - /open-api/movie/v1/cinemas/list
+      - /open-api/movie/v1/cinemas/detail
+      - /open-api/movie/v1/cinemas/schedules
+      - /open-api/movie/v1/films/shows
       - /v3/api-docs
       - /v3/api-docs/**
       - /webjars/**
@@ -62,6 +71,10 @@ aifuli:
       - /admin-api/supply-chain/v3/api-docs/**
   supply-chain:
     enabled: true
+    order-no:
+      env: ${AIFULI_SUPPLY_CHAIN_ORDER_NO_ENV:}
+      scope: ${AIFULI_SUPPLY_CHAIN_ORDER_NO_SCOPE:}
+      segment-size: ${AIFULI_SUPPLY_CHAIN_ORDER_NO_SEGMENT_SIZE:1000}
     catalog:
       # 自动目录后台扫描与投影评估配置：默认启用；关闭时不承诺保存后自动重试收敛。
       # 每批最多目录数、固定延迟秒数与最大评估有效期秒数，非正数启动拒绝。
@@ -113,5 +126,12 @@ aifuli:
     title: 供应链中台
     description: 提供供应链中台管理、采购商 RPC 与供应商回调接口
     version: ${aifuli.info.version}
+
+# 中台和 movie-server 均通过 MOVIE_BROWSE_RPC_TOKEN 注入同一独立令牌（32..512 字符），禁止复用配置 RPC 凭证。
+# 中台只以 X-Movie-Browse-Token 出站；默认由电影端强制 HTTPS，仅受控本地联调在电影端设置 rpc-require-https=false。
+# 设计见 docs/superpowers/specs/2026-11-06-movie-toc-query-design.md §5。
+movie:
+  browse:
+    rpc-token: ${MOVIE_BROWSE_RPC_TOKEN:}
 
 debug: false

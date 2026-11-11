@@ -546,11 +546,11 @@ class FulfillmentAcceptanceIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_001",
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "话费直充", null, null, "中台受理后不可自动退款或撤销", 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "话费直充 100 元", FulfillmentType.DIRECT_RECHARGE.code(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
+        // 受理原子性夹具准备既存 ACTIVE 目录，不借人工上架接口绕过首次合作规则。
+        gateJdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_001_100'");
         String listingNo = catalog.createBuyerListing(
                 new ProductCatalogCommandService.CreateBuyerListingCommand(
                         "BYR_001", "SKU_001_100", "WS-TELCO-100", 1L));
@@ -769,6 +769,12 @@ class FulfillmentAcceptanceIntegrationTest {
         assertThat(count(jdbc, "sc_supplier_routing_round")).isEqualTo(rounds);
         assertThat(count(jdbc, "sc_b_order")).isEqualTo(bOrders);
         assertThat(count(jdbc, "sc_fulfillment_operation")).isEqualTo(operations);
+        var orderNumbers = jdbc.queryForList("SELECT order_no FROM sc_supply_chain_order", String.class);
+        var billNumbers = jdbc.queryForList("SELECT billno FROM sc_b_order", String.class);
+        assertThat(orderNumbers).allSatisfy(value -> assertThat(value).matches("[0-9]{24}"));
+        assertThat(billNumbers).allSatisfy(value -> assertThat(value).matches("[0-9]{24}"));
+        var allNumbers = new ArrayList<>(orderNumbers); allNumbers.addAll(billNumbers);
+        assertThat(allNumbers).doesNotHaveDuplicates();
     }
 
     private static long count(JdbcTemplate jdbc, String table) {
@@ -877,7 +883,7 @@ class FulfillmentAcceptanceIntegrationTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
+    @Import({com.aifuli.module.supplychain.testsupport.OrderNoTestConfiguration.class, SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class, BuyerResolver.class,
             BuyerProjectAccessResolver.class,
             ProductCatalogCommandService.class, ProductCenterTestConfiguration.class, BuyerListingPublicationService.class,
@@ -906,7 +912,8 @@ class FulfillmentAcceptanceIntegrationTest {
             com.aifuli.module.supplychain.border.fulfillment.application.RechargeFrequencyQueryService.class,
             com.aifuli.module.supplychain.border.fulfillment.application.StandardOrderIdentityMigrationService.class,
             com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer.class,
-            com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class})
+            com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class,
+            com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceCoordinator.class})
     static class TestConfiguration {
         @Bean
         com.aifuli.module.supplychain.infrastructure.security.RechargeFrequencyIdentityKeyProvider frequencyKey() {

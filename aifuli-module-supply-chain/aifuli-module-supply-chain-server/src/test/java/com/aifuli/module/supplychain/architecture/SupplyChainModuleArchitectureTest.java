@@ -45,6 +45,14 @@ class SupplyChainModuleArchitectureTest {
             .resideInAnyPackage("..dal..", "..tradecore..", "..interfaceapi..")
             .allowEmptyShould(true);
 
+    /** 电影保持独立进程；中台只消费 movie-api，禁止引入电影的数据库或本地服务实现。 */
+    static final ArchRule supply_chain_does_not_depend_on_movie_implementation = noClasses()
+            .that().resideInAPackage("com.aifuli.module.supplychain..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage("com.aifuli.module.movie.dal..", "com.aifuli.module.movie.service..",
+                    "com.aifuli.module.movie.framework..", "com.aifuli.module.movie.integration..",
+                    "com.aifuli.module.movie.job..");
+
     /**
      * Offer 身份上的人工评分是路由预备输入，引擎不依赖评分服务。
      * PRD 三策略模型（STABLE/COMPOSITE）经 {@code RoutingCandidate} 不可变快照注入评分，
@@ -93,6 +101,7 @@ class SupplyChainModuleArchitectureTest {
      */
     static final ArchRule supply_matching_does_not_read_category_tree = noClasses()
             .that().haveSimpleName("SupplierCooperativeProductService")
+            .or().haveSimpleName("SupplierSupplyScopeMatcher")
             .or().haveSimpleName("PlatformSkuQueryService")
             .or().haveSimpleName("BuyerProductQueryService")
             .should().dependOnClassesThat().haveSimpleName("ProductCategoryMapper");
@@ -297,6 +306,12 @@ class SupplyChainModuleArchitectureTest {
     @Test
     void movieConfigApiIsIndependent() {
         movie_config_api_is_independent.check(importedClasses);
+    }
+
+    /** 电影查询只能通过共享契约跨进程调用，不能直接拼装电影本地 Bean。 */
+    @Test
+    void supplyChainDoesNotDependOnMovieImplementation() {
+        supply_chain_does_not_depend_on_movie_implementation.check(importedClasses);
     }
 
     @Test

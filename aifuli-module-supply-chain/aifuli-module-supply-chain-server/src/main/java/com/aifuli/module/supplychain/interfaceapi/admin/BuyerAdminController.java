@@ -105,6 +105,7 @@ public class BuyerAdminController {
                     + "pageNo/pageSize/total 只计一级。筛选用 buyerName/buyerCode/distributionLevels/"
                     + "cooperationModes/sellableCategories/status 与 updatedFrom/To。"
                     + "命中二级或三级时带回一级祖先，children 只保留命中分支。"
+                    + "projectCount 只统计当前分销商未归档关联项目，不含下级，无关联时返回0；skuCount 仍按可见子树汇总。"
                     + "view=simple 返回 {buyerCode,buyerName}[]；"
                     + "view=parent-options 收 excludeBuyerCode、forLevel。金额单位 CNY 分。",
             responses = @ApiResponse(responseCode = "200", description = "默认分销商分页响应",
@@ -129,7 +130,8 @@ public class BuyerAdminController {
             @Parameter(description = "页码，从 1 开始") @RequestParam(required = false) Integer pageNo,
             @Parameter(description = "每页条数") @RequestParam(required = false) Integer pageSize) {
         if (VIEW_SIMPLE.equals(view)) {
-            return success(queryService.listSimple(buyerName, buyerCode));
+            return success(queryService.listSimple(buyerName, buyerCode, status == null ? List.of()
+                    : status.stream().map(BuyerAdminController::parseBuyerStatus).toList()));
         }
         if (VIEW_PARENT_OPTIONS.equals(view)) {
             return success(queryService.listParentOptions(excludeBuyerCode, forLevel));
@@ -154,7 +156,8 @@ public class BuyerAdminController {
     @PreAuthorize(BUYER_QUERY_EXPRESSION)
     @Operation(summary = "分销商详情",
             description = "身份用 buyerCode。档案字段在查询权限内按原值回显，含内部主键和只读 accountBalanceCents；"
-                    + "下级不嵌套，日志仍禁止记录完整敏感字段。")
+                    + "只读 projectCount 为当前分销商未归档关联项目数，skuCount 为当前分销商有效分销商品SKU数（已移除不计入）；"
+                    + "两项均不含下级，无关联时返回0；项目数与列表一致，SKU数不采用列表的可见子树汇总口径。下级不嵌套，日志仍禁止记录完整敏感字段。")
     public CommonResult<BuyerDetail> get(@PathVariable String buyerCode) {
         return success(queryService.get(buyerCode));
     }
@@ -193,7 +196,7 @@ public class BuyerAdminController {
     @PutMapping("/{buyerCode}")
     @PreAuthorize(BUYER_UPDATE_EXPRESSION)
     @Operation(summary = "编辑分销商档案",
-            description = "身份用 buyerCode。编辑再带 openingBalanceCents 拒绝。金额单位 CNY 分。")
+            description = "身份用 buyerCode。openingBalanceCents 为目标总余额，省略或 null 不动账；差额写调账流水。金额单位 CNY 分。")
     public CommonResult<Boolean> update(@PathVariable String buyerCode,
                                           @Valid @RequestBody BuyerSaveReqVO request) {
         commandService.update(toUpdateCommand(buyerCode, request));
@@ -375,7 +378,7 @@ public class BuyerAdminController {
                 request.getLicenseFileKey(), request.getIdFrontFileKey(), request.getIdBackFileKey(),
                 request.getQualificationFileKey(), request.getLicenseFileKeys(),
                 request.getQualificationFileKeys(), request.getSellableCategories(), request.getProductTypes(),
-                request.getOpeningBalanceCents(), getLoginUserId());
+                request.getOpeningBalanceCents(), getLoginUserId(), traceId());
     }
 
     /**
@@ -487,7 +490,7 @@ public class BuyerAdminController {
         @Schema(description = "动态商品类型编码")
         private List<String> productTypes;
         @Min(0)
-        @Schema(description = "期初余额，单位CNY分，仅创建可写")
+        @Schema(description = "账户总余额，单位为分；创建为期初余额，空视为0；编辑为目标余额，省略或null不动账")
         private Long openingBalanceCents;
     }
 

@@ -26,6 +26,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 class SupplyChainErrorMappingTest {
 
     @Test
+    void productTypeDisableRejectionHasExplicitFrontendMessageAndConditionalRetry() {
+        assertErrorContract(SupplyChainErrorCodeConstants.PRODUCT_TYPE_DISABLE_FORBIDDEN_HAS_PRODUCTS,
+                1_050_001_186, "该商品类型下已存在平台商品，无法禁用。",
+                RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE);
+    }
+
+    @Test
+    void externalSkuConflictHasFrontendBusinessCodeAndDoesNotRetry() {
+        assertErrorContract(SupplyChainErrorCodeConstants.SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT, 1_050_001_183,
+                "供应商商品编码「{}」已被{}占用，下架商品仍占用编码，请核对后修改。", RetryDirective.DO_NOT_RETRY);
+    }
+
+    @Test
     void supplierSalePriceRejectionHasStableCodeAndDoesNotRetry() throws Exception {
         ErrorCode code = java.util.Arrays.stream(SupplyChainErrorCodeConstants.class.getFields())
                 .filter(field -> field.getName().equals("SUPPLIER_OFFER_SUGGESTED_SALE_PRICE_INVALID"))

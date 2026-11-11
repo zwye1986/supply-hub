@@ -20,6 +20,11 @@
             <groupId>com.aifuli</groupId>
             <artifactId>aifuli-common</artifactId>
         </dependency>
+        <!-- 日期时间合同显式使用JSR310序列化器，避免中台EpochMillis默认覆盖电影ISO时间。 -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
+        </dependency>
         <!-- 契约编译依赖由消费应用提供，不把服务实现带入调用方 -->
         <dependency>
             <groupId>org.springframework</groupId>

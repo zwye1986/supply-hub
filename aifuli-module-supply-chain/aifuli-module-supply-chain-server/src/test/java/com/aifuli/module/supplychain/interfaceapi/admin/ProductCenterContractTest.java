@@ -62,6 +62,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ProductCenterContractTest {
 
     @Test
+    void dynamicSuggestedPriceStatusAndHistoryHaveExplicitOpenApiProperties() {
+        for (Class<?> type : List.of(SkuDetail.class, ProductCatalogQueryService.ProductManagementSkuItem.class)) {
+            var schemas = ModelConverters.getInstance().read(type);
+            var schema = schemas.get(type.getSimpleName());
+            assertThat(schema.getProperties()).containsKeys("suggestedSalePrice", "suggestedSalePriceStatus",
+                    "suggestedSalePriceUnavailableReason", "lastValidSuggestedSalePrice",
+                    "lastValidSuggestedSalePriceCalculatedAt", "supplyPrice");
+            assertThat(schema.getProperties()).doesNotContainKey("suggestedPriceResolution");
+        }
+    }
+
+    @Test
     void batchSyncModeAndGroupsAreExplicitInHttpContract() {
         assertThat(Arrays.stream(ProductAdminController.ProductBatchStatusReqVO.class.getDeclaredFields()).map(f -> f.getName()))
                 .contains("syncSkuOnShelf");
@@ -208,6 +220,9 @@ class ProductCenterContractTest {
         assertThat(ProductAdminController.SuggestedSalePriceRuleReqVO.class.getDeclaredField("mode")
                 .getAnnotation(Schema.class).description())
                 .contains("supply_chain_suggested_sale_price_mode");
+        assertThat(ProductAdminController.SuggestedSalePriceRuleReqVO.class.getDeclaredField("base")
+                .getAnnotation(Schema.class).description())
+                .contains("supply_chain_suggested_sale_price_base", "历史");
         assertThat(ProductAdminController.SuggestedSalePriceRuleReqVO.class.getDeclaredField("operator")
                 .getAnnotation(Schema.class).description())
                 .contains("supply_chain_suggested_sale_price_operator");
@@ -219,6 +234,11 @@ class ProductCenterContractTest {
                         .getProperties().get("mode");
         assertThat(modeSchema.getDescription())
                 .contains("supply_chain_suggested_sale_price_mode");
+        io.swagger.v3.oas.models.media.Schema<?> baseSchema =
+                (io.swagger.v3.oas.models.media.Schema<?>) ruleSchemas.get("SuggestedSalePriceRuleView")
+                        .getProperties().get("base");
+        assertThat(baseSchema.getDescription())
+                .contains("supply_chain_suggested_sale_price_base", "历史");
         io.swagger.v3.oas.models.media.Schema<?> operatorSchema =
                 (io.swagger.v3.oas.models.media.Schema<?>) ruleSchemas.get("SuggestedSalePriceRuleView")
                         .getProperties().get("operator");
@@ -366,7 +386,7 @@ class ProductCenterContractTest {
                 "描述", "DIRECT_RECHARGE",
                 10_000L, 9_700L, 10_500L, null, false, null, 1L, 10L,
                 true, "DAY", 1L, false, true, "DAY", 1L, 1000L,
-                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false);
+                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false, null, List.of(), null);
 
         JsonNode json = new ObjectMapper().valueToTree(sku);
 
@@ -387,7 +407,7 @@ class ProductCenterContractTest {
         SkuDetail sku = new SkuDetail("SKU_1", "规格", null, null, "描述", "DIRECT_RECHARGE",
                 10_000L, 9_700L, 10_500L, null, false, null, 1L, 10L,
                 true, "DAY", 1L, false, true, "DAY", 1L, 0L,
-                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false);
+                "DIRECT_RECHARGE_TARGET", 1, "DIRECT_RECHARGE_RESULT", 1, (short) 0, false, null, List.of(), null);
         JsonNode skuJson = mapper.valueToTree(sku);
         assertThat(skuJson.get("status").isTextual()).isTrue();
         assertThat(skuJson.get("status").asText()).isEqualTo("0");
@@ -400,12 +420,14 @@ class ProductCenterContractTest {
 
         var managementSku = new ProductCatalogQueryService.ProductManagementSkuItem(
                 "SKU_1", "规格", 9_700L, 10_500L, null, null, null, false, null, null, null,
-                List.of(), 0L, "DIRECT_RECHARGE", "虚拟直充", (short) 20);
+                List.of(), 0L, "DIRECT_RECHARGE", "虚拟直充", (short) 20,
+                "SYSTEM_UNSHELVE", "系统下架", "NO_NORMAL_SUPPLIER", null);
         JsonNode managementSkuJson = mapper.valueToTree(managementSku);
         assertThat(managementSkuJson.get("status").isTextual()).isTrue();
         assertThat(managementSkuJson.get("status").asText()).isEqualTo("20");
         assertThat(managementSkuJson.get("totalInventory").asLong()).isEqualTo(0L);
         assertThat(managementSkuJson.get("skuInventory").asLong()).isEqualTo(0L);
+        assertThat(managementSkuJson.get("unshelveReason").asText()).isEqualTo("NO_NORMAL_SUPPLIER");
 
         var managementSpu = new ProductCatalogQueryService.ProductManagementSpuItem(
                 "SPU_1", "商品", null, "MOVIE", "电影", "分类", "品牌", (short) 0,
@@ -547,6 +569,14 @@ class ProductCenterContractTest {
         assertRecordComponentsDocumented(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.SupplierSimpleInfo.class);
         assertRecordComponentsDocumented(OfferFulfillmentScoreService.SkuFulfillmentScoreView.class);
         assertRecordComponentsDocumented(OfferFulfillmentScoreService.SkuScoreItem.class);
+
+        Map<String, io.swagger.v3.oas.models.media.Schema> schemas = ModelConverters.getInstance().readAll(SkuDetail.class);
+        var suppliers = (io.swagger.v3.oas.models.media.Schema<?>) schemas.get("SkuDetail").getProperties().get("suppliers");
+        assertThat(suppliers).isInstanceOf(io.swagger.v3.oas.models.media.ArraySchema.class);
+        assertThat(suppliers.getReadOnly()).isTrue();
+        assertThat(suppliers.getItems().get$ref()).isEqualTo("#/components/schemas/SupplierSimpleInfo");
+        assertThat(schemas.get("SupplierSimpleInfo").getProperties().keySet())
+                .containsExactlyInAnyOrder("supplierCode", "supplierName");
     }
 
     /** 商品列表两个字典筛选参数必须明确 SKU 状态口径及对应字典类型。 */
@@ -622,6 +652,22 @@ class ProductCenterContractTest {
      * 新增分销商品选品复用管理端聚合列表：keyword 覆盖 SKU 文本，buyerCode 排除未移除商品。
      * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#419-管理端商品列表聚合查询get-supply-chainproductsmanagement-page}。
      */
+    @Test
+    void supplierSelectionDocumentsTypeAndAncestorCoverageWithoutSellableCategoryMatching() {
+        Method aggregate = Arrays.stream(ProductAdminController.class.getDeclaredMethods())
+                .filter(method -> method.getName().equals("managementPage")).findFirst().orElseThrow();
+        Method skuPool = Arrays.stream(PlatformSkuAdminController.class.getDeclaredMethods())
+                .filter(method -> method.getName().equals("page")).findFirst().orElseThrow();
+        for (Method method : List.of(aggregate, skuPool)) {
+            assertThat(method.getAnnotation(Operation.class).description())
+                    .contains("商品类型", "父分类覆盖子分类", "不按可售品类匹配", "歧义配置不展示");
+        }
+        String excludeDescription = Arrays.stream(aggregate.getParameters())
+                .filter(parameter -> parameter.getName().equals("excludeAddedSupplierOffers"))
+                .findFirst().orElseThrow().getAnnotation(Parameter.class).description();
+        assertThat(excludeDescription).contains("分页前", "供货配置").doesNotContain("不按供货配置三码收窄");
+    }
+
     @Test
     void managementPageDocumentsKeywordAndBuyerCodeForDistributorSelect() {
         Method managementPage = Arrays.stream(ProductAdminController.class.getDeclaredMethods())
@@ -882,9 +928,10 @@ class ProductCenterContractTest {
         assertThat(schema).as("未生成 OpenAPI schema %s", recordType.getSimpleName()).isNotNull();
         Map<String, io.swagger.v3.oas.models.media.Schema> properties = schema.getProperties();
         String[] componentNames = Arrays.stream(recordType.getRecordComponents())
+                .filter(component -> !component.getAccessor().isAnnotationPresent(com.fasterxml.jackson.annotation.JsonIgnore.class))
                 .map(component -> component.getName())
                 .toArray(String[]::new);
-        // 允许额外序列化前端别名（如 SkuDetail.picUrl），但 record 组件本身必须全部出现在 OpenAPI 中。
+        // 允许前端别名；显式@JsonIgnore内部投影不属于HTTP契约，其余record组件须出现在OpenAPI中。
         assertThat(properties.keySet()).contains(componentNames);
         properties.forEach((name, property) -> {
             String description = property.getDescription();

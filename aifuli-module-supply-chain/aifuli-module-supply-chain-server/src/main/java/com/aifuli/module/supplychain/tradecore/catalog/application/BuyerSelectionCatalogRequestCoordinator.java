@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.Map;
 import java.util.Objects;
 
+import static com.aifuli.module.supplychain.routing.application.SupplierRoutingApplicationService.REJECT_DISTRIBUTION_PRICE_NOT_READY;
+
 /**
  * 首冻前准备：仅需执行的有效新尝试在首冻前调用——AUTO 经刷新门面刷新目录（ORDER_PREPARE），
  * MANUAL 零写只核真实商业发布与有效性，不改共享投影；目录未发布／暂停／退役或供给明确不可用不 proceed，
@@ -105,7 +107,11 @@ public class BuyerSelectionCatalogRequestCoordinator {
         return checkProject(identity, projectId, quantity, listingMapper.selectById(listing.getId()).getCurrentVersionId());
     }
 
-    /** 首冻授权取本项目新视图；UNKNOWN/UNAVAILABLE 均不能新建永久报价，技术故障继续上抛。见设计 §3.1/§7.2。 */
+    /**
+     * 首冻准备取本项目新视图；明确供给不可用才保存拒绝，缺价移交原报价准入与定价事务。
+     * 继续首冻不等于路由授权，实际受理仍以真实冻结价重新过滤；技术故障继续上抛。
+     * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     */
     private Preparation checkProject(BuyerAcceptanceCatalogResolver.CatalogIdentity identity,
                                      Long projectId, long quantity, Long versionId) {
         Objects.requireNonNull(projectId, "trusted projectId");
@@ -116,6 +122,9 @@ public class BuyerSelectionCatalogRequestCoordinator {
         }
         var eligibility = eligibilityReader.readProject(new RoutingInput(identity.buyerId(), projectId,
                 identity.platformSkuId(), sku.getFulfillmentType(), quantity, databaseClock.now(), Map.of()));
+        if (eligibility.reasonCodes().contains(REJECT_DISTRIBUTION_PRICE_NOT_READY)) {
+            return Preparation.proceed(versionId);
+        }
         return eligibility.confirmed() ? Preparation.proceed(versionId)
                 : Preparation.reject(versionId,
                         com.aifuli.module.supplychain.border.fulfillment.domain.AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER);

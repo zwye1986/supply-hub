@@ -1,5 +1,16 @@
 package com.aifuli.module.supplychain.tradecore.buyer;
 
+import com.aifuli.module.supplychain.tradecore.account.domain.FundReferenceType;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
+import com.aifuli.module.supplychain.tradecore.account.dal.mysql.BuyerAccountMapper;
+import com.aifuli.module.supplychain.tradecore.account.application.BuyerAccountReturnService;
+import com.aifuli.module.supplychain.tradecore.account.application.FundReservationService;
 import com.aifuli.framework.common.exception.ServiceException;
 import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
@@ -7,6 +18,7 @@ import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
 import com.aifuli.module.supplychain.tradecore.account.application.BuyerAccountOpeningService;
+import com.aifuli.module.supplychain.tradecore.account.application.BuyerAccountAdjustmentService;
 import com.aifuli.module.supplychain.tradecore.account.domain.Money;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminCommandService;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminCommandService.ContactLine;
@@ -24,6 +36,7 @@ import com.aifuli.module.supplychain.tradecore.buyer.domain.ProjectListingStatus
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductCommandService.ProductLine;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductQueryService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingCommandService.ListingLine;
@@ -43,6 +56,7 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSettlem
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.CategoryVisibility;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingDependencyChangedEvent;
@@ -158,7 +172,10 @@ class ProjectAdminIntegrationTest {
 
             String buyerA = buyers.create(createBuyer("一级", "一级科技有限公司", "91110000000000001X"));
             String buyerB = buyers.create(createBuyer("另一级", "另一级科技有限公司", "91110000000000002X"));
-            seedCatalog(context.getBean(ProductCatalogCommandService.class));
+            seedCatalog(context.getBean(ProductCatalogCommandService.class), context.getBean(CategoryCommandService.class));
+            // 项目回归准备存量ACTIVE规格；不通过已废弃的父开关和草稿人工上架绕过新业务契约。
+            new org.springframework.jdbc.core.JdbcTemplate(context.getBean("supplyChainDataSource", javax.sql.DataSource.class))
+                    .update("UPDATE sc_platform_sku SET status=10 WHERE sku_code IN ('SKU_001_100','SKU_001_200')");
             insertL1(context, "SKU_001_100", L1_CENTS);
 
             List<String> buyerProductCodes = products.addProducts(buyerA, List.of(
@@ -168,13 +185,26 @@ class ProjectAdminIntegrationTest {
             String projectCode = projects.create(new CreateProjectCommand(
                     "福利项目", buyerA, "WELFARE",
                     LocalDate.of(2026, 9, 1), LocalDate.of(2026, 12, 31),
-                    null, "说明", "DRAFT", 1L));
+                    null, "说明", "DRAFT", 1L, buyerB));
             assertThat(projectCode).startsWith("PRJ_");
+            assertThat(projectQueries.get(projectCode).settlementBuyerCode()).isEqualTo(buyerB);
+            assertThat(projectQueries.get(projectCode).settlementBuyerName()).isEqualTo("另一级");
+            var settlementRow = projectQueries.page(new ProjectAdminQueryService.ProjectPageQuery(
+                    null, projectCode, List.of(), null, List.of(), null, null, 1, 12)).getList().getFirst();
+            assertThat(settlementRow.settlementBuyerCode()).isEqualTo(buyerB);
+            assertThat(settlementRow.settlementBuyerName()).isEqualTo("另一级");
             projects.update(new UpdateProjectCommand(
                     projectCode, "福利项目", buyerA, "WELFARE",
                     LocalDate.of(2026, 9, 1), LocalDate.of(2026, 12, 31),
                     null, "说明", "ACTIVE", 1L));
             assertThat(projectQueries.get(projectCode).status()).isEqualTo("ACTIVE");
+            assertThat(projectQueries.get(projectCode).settlementBuyerCode()).isEqualTo(buyerB);
+            assertThatThrownBy(() -> projects.update(new UpdateProjectCommand(projectCode, "福利项目", buyerA,
+                    "WELFARE", LocalDate.of(2026, 9, 1), LocalDate.of(2026, 12, 31),
+                    null, "说明", null, 1L, buyerA))).isInstanceOf(ServiceException.class)
+                    .extracting(ex -> ((ServiceException) ex).getCode())
+                    .isEqualTo(SupplyChainErrorCodeConstants.PROJECT_SETTLEMENT_BUYER_IMMUTABLE.getCode());
+            verifyIndependentSettlementFunds(context, projectCode, buyerA, buyerB);
             assertThat(projectQueries.get(projectCode).productTypes())
                     .containsExactlyElementsOf(buyerQueries.get(buyerA).productTypes());
 
@@ -214,6 +244,8 @@ class ProjectAdminIntegrationTest {
             var initialListingPage = listingQuery.page(projectCode, 1, 20).getList();
             assertThat(initialListingPage).hasSize(1);
             var displayRow = initialListingPage.getFirst();
+            // 来源取关联方而非独立结算方；设计见管理端 API 详细设计 §7.2 项目商品。
+            assertThat(displayRow.priceSourceName()).isEqualTo("一级");
             assertThat(displayRow.spuCode()).isEqualTo("SPU_001");
             assertThat(displayRow.spuName()).isEqualTo("电影票");
             assertThat(displayRow.productType()).isEqualTo("MOVIE");
@@ -245,9 +277,10 @@ class ProjectAdminIntegrationTest {
             assertThat(stillSamePointer.getCurrentVersionId()).isEqualTo(version1Id);
             var listingPageAfterL2 = listingQuery.page(projectCode, 1, 20).getList();
             assertThat(listingPageAfterL2).hasSize(1);
-            assertThat(listingPageAfterL2.getFirst().finalPriceCents()).isEqualTo(L1_CENTS);
+            assertThat(listingPageAfterL2.getFirst().finalPriceCents()).isEqualTo(L2_CENTS);
             assertThat(listingPageAfterL2.getFirst().distPriceCents()).isEqualTo(L2_CENTS);
             assertThat(listingPageAfterL2.getFirst().projectPriceCovered()).isFalse();
+            assertThat(listingPageAfterL2.getFirst().priceSourceName()).isEqualTo("一级");
 
             listings.patchL3(projectCode, listingCode, L3AdjustMode.CUSTOM, 90, 0L, 1L);
             ProjectListingDO afterL3 = listingMapper.selectByCode(listingCode);
@@ -256,6 +289,8 @@ class ProjectAdminIntegrationTest {
             assertThat(version2.getVersionNo()).isEqualTo(2);
             assertThat(version2.getSettlementPriceLevel()).isEqualTo(PriceSource.L3.name());
             assertThat(version2.getPriceSource()).isEqualTo(ListingPriceSource.PROJECT_OVERRIDE.name());
+            assertThat(listingQuery.page(projectCode, 1, 20).getList().getFirst().priceSourceName())
+                    .isEqualTo("福利项目");
             assertThat(listingVersionMapper.selectById(version1Id).getBuyerSettlementUnitPrice())
                     .isEqualTo(L1_CENTS);
 
@@ -275,7 +310,12 @@ class ProjectAdminIntegrationTest {
             assertThat(genericBuyerRow.distPriceCents()).isEqualTo(10_000L);
             var genericProjectRow = listingQuery.page(projectCode, 1, 20).getList().getFirst();
             assertThat(genericProjectRow.distPriceCents()).isEqualTo(10_000L);
-            assertThat(genericProjectRow.finalPriceCents()).isEqualTo(frozenBeforeGeneric);
+            assertThat(genericProjectRow.finalPriceCents()).isEqualTo(10_000L);
+            assertThat(genericProjectRow.projectPriceCovered()).isFalse();
+            assertThat(genericProjectRow.projectPriceCents()).isNull();
+            assertThat(projectQueries.get(projectCode).projectPriceSkuCount()).isZero();
+            assertThat(listingVersionMapper.selectById(listingMapper.selectByCode(listingCode)
+                    .getCurrentVersionId()).getBuyerSettlementUnitPrice()).isEqualTo(frozenBeforeGeneric);
             listings.patchL3(projectCode, listingCode, L3AdjustMode.FOLLOW_L2, null, null, 1L);
             assertThat(listingQuery.page(projectCode, 1, 20).getList().getFirst().finalPriceCents())
                     .isEqualTo(10_000L);
@@ -319,8 +359,89 @@ class ProjectAdminIntegrationTest {
                     .isInstanceOf(ServiceException.class)
                     .extracting(ex -> ((ServiceException) ex).getCode())
                     .isEqualTo(PROJECT_BUYER_IMMUTABLE.getCode());
+            verifySettlementStartRace(projects, projectQueries, buyerA, buyerB);
+            buyers.changeStatus(buyerB, BuyerStatus.SUSPENDED, 1L);
+            assertThat(buyerQueries.listSimple(null, null, List.of(
+                    BuyerStatus.ACTIVE)))
+                    .extracting(row -> row.buyerCode()).doesNotContain(buyerB).contains(buyerA);
+            assertThat(buyerQueries.listSimple(null, null)).extracting(row -> row.buyerCode()).contains(buyerB);
             assertThat(L2_CENTS).isEqualTo(Math.round(L1_CENTS * (L2_PERCENT / 100.0d)) + L2_AMOUNT_CENTS);
+            verifyProjectCatalogOrder(context, buyerA);
         }
+    }
+
+    /** 编码顺序与插入、更新时间反向，验证全局排序后按 listing 行分页，而非只排序当前页。 */
+    private static void verifyProjectCatalogOrder(ConfigurableApplicationContext context, String buyerCode) {
+        var catalog = context.getBean(ProductCatalogCommandService.class);
+        catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
+                "SPU_002", "BRD_001", "CAT_002_001", "MOVIE", "MOVIE", "MOVIE_TICKET",
+                "排序对照商品", null, null, null, 1L));
+        for (String code : List.of("SKU_002_200", "SKU_002_100")) {
+            catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
+                    code, "SPU_002", code, FulfillmentType.DIRECT_RECHARGE.name(),
+                    12_000L, Money.CURRENCY_CNY, 1L));
+        }
+        var projects = context.getBean(ProjectAdminCommandService.class);
+        String projectCode = projects.create(new CreateProjectCommand(
+                "目录排序项目", buyerCode, "WELFARE", LocalDate.of(2026, 9, 1),
+                LocalDate.of(2026, 12, 31), null, "排序回归", "DRAFT", 1L));
+        long projectId = context.getBean(BuyerProjectMapper.class).selectByProjectCode(projectCode).getId();
+        long buyerId = context.getBean(BuyerMapper.class).selectByBuyerCode(buyerCode).getId();
+        var products = context.getBean(BuyerProductMapper.class);
+        var listings = context.getBean(ProjectListingMapper.class);
+        var skus = context.getBean(PlatformSkuMapper.class);
+        var now = LocalDateTime.of(2026, 11, 5, 12, 0);
+        for (String code : List.of("SKU_002_200", "SKU_001_200", "SKU_002_100", "SKU_001_100")) {
+            var sku = skus.selectByCode(code);
+            var product = products.selectByBuyerAndSku(buyerId, sku.getId());
+            if (product == null) {
+                product = BuyerProductDO.builder().buyerProductCode("BPR_ORDER_" + code)
+                        .buyerId(buyerId).platformSkuId(sku.getId()).status((short) 90).version(0L)
+                        .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
+                products.insert(product);
+            }
+            listings.insert(ProjectListingDO.builder().listingCode("PLT_ORDER_" + code)
+                    .projectId(projectId).buyerProductId(product.getId())
+                    .status(ProjectListingStatus.AVAILABLE.getCode()).version(0L)
+                    .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build());
+            now = now.minusMinutes(1);
+        }
+        var query = context.getBean(ProjectListingQueryService.class);
+        for (List<String> types : List.of(List.<String>of(), List.of("MOVIE"),
+                List.of(" ", "MOVIE,EQUITY_PRODUCT", "MOVIE"))) {
+            var first = query.page(projectCode, types, 1, 3);
+            assertThat(first.getTotal()).isEqualTo(4L);
+            assertThat(first.getList()).extracting(row -> row.platformSkuCode())
+                    .containsExactly("SKU_001_100", "SKU_001_200", "SKU_002_100");
+            var second = query.page(projectCode, types, 2, 3);
+            assertThat(second.getTotal()).isEqualTo(4L);
+            assertThat(second.getList()).extracting(row -> row.platformSkuCode()).containsExactly("SKU_002_200");
+            assertThat(query.page(projectCode, types, 3, 3).getList()).isEmpty();
+            var all = query.page(projectCode, types, 1, PageParam.PAGE_SIZE_NONE);
+            assertThat(all.getTotal()).isEqualTo(4L);
+            assertThat(all.getList()).extracting(row -> row.platformSkuCode())
+                    .containsExactly("SKU_001_100", "SKU_001_200", "SKU_002_100", "SKU_002_200");
+        }
+        assertThat(query.page(projectCode, List.of("EQUITY_PRODUCT"), 1, 3).getTotal()).isZero();
+        // 存量业务编码与内部主键、SKU 前缀反序，防止误用 SPU 主键或只按 SKU 排序。
+        var spus = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper.class);
+        var earlierSpu = spus.selectByCode("SPU_002");
+        earlierSpu.setSpuCode("SPU_000");
+        assertThat(spus.updateById(earlierSpu)).isEqualTo(1);
+        for (List<String> types : List.of(List.<String>of(), List.of("MOVIE"))) {
+            assertThat(query.page(projectCode, types, 1, 3).getList()).extracting(row -> row.platformSkuCode())
+                    .containsExactly("SKU_002_100", "SKU_002_200", "SKU_001_100");
+        }
+        // 无关联的历史 listing 不能因新增排序 JOIN 消失，类型筛选仍排除无法命中类型的行。
+        listings.insert(ProjectListingDO.builder().listingCode("PLT_ORDER_MISSING")
+                .projectId(projectId).buyerProductId(Long.MAX_VALUE)
+                .status(ProjectListingStatus.AVAILABLE.getCode()).version(0L)
+                .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build());
+        var historical = query.page(projectCode, 1, PageParam.PAGE_SIZE_NONE);
+        assertThat(historical.getTotal()).isEqualTo(5L);
+        assertThat(historical.getList().getFirst().listingCode()).isEqualTo("PLT_ORDER_MISSING");
+        assertThat(historical.getList().getFirst().platformSkuCode()).isNull();
+        assertThat(query.page(projectCode, List.of("MOVIE"), 1, 3).getTotal()).isEqualTo(4L);
     }
 
     /**
@@ -329,7 +450,7 @@ class ProjectAdminIntegrationTest {
      */
     private static void verifyGenericBatchPricing(ConfigurableApplicationContext context,
                                                    String buyerA, String projectCode,
-                                                   String buyerProductCode, String listingCode) {
+                                                   String buyerProductCode, String listingCode) throws Exception {
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_100");
         sku.setMarketPrice(10_000L);
         sku.setSuggestedSalePrice(10_000L);
@@ -401,6 +522,7 @@ class ProjectAdminIntegrationTest {
         assertThat(inlineRow.finalPriceCents()).isEqualTo(9_000L);
         assertThat(inlineRow.priceSource()).isEqualTo(PriceSource.L3.name());
         assertThat(inlineRow.projectPriceCovered()).isTrue();
+        assertThat(inlineRow.priceSourceName()).isEqualTo("行内专属价项目");
         assertThat(context.getBean(ProjectAdminQueryService.class).get(inlineProjectCode).projectPriceSkuCount())
                 .isEqualTo(1);
         var projectPage = context.getBean(ProjectAdminQueryService.class).page(
@@ -461,6 +583,108 @@ class ProjectAdminIntegrationTest {
         JsonNode recalculatedConfig = responseMapper.valueToTree(context.getBean(ProjectListingQueryService.class)
                 .page(projectCode, 1, 20).getList().getFirst().projectPricingConfig());
         assertThat(recalculatedConfig).isEqualTo(responseMapper.valueToTree(savedOverrides));
+
+        verifyRevivalRestoresAllInheritance(context, sku, inlineProjectCode, inlineListingCode, projectCode);
+    }
+
+    /**
+     * 五组覆盖必须在移除重加时一起失效；有效重复添加、显式新定价和失败事务不能被误当成清空操作。
+     * 设计见 docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#52-项目商品移除后重新添加的五组继承恢复2026-10-23。
+     */
+    private static void verifyRevivalRestoresAllInheritance(ConfigurableApplicationContext context, PlatformSkuDO sku,
+                                                           String projectCode, String listingCode,
+                                                           String otherProjectCode) throws Exception {
+        var pricing = context.getBean(GenericBatchPricingService.class);
+        var listings = context.getBean(ProjectListingCommandService.class);
+        var query = context.getBean(ProjectListingQueryService.class);
+        var listingMapper = context.getBean(ProjectListingMapper.class);
+        var identityMapper = context.getBean(
+                com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper.class);
+        var versionMapper = context.getBean(
+                com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper.class);
+        var json = context.getBean(ObjectMapper.class);
+        var distribution = new FormulaRule(PriceMode.CUSTOM, PriceBase.SUGGESTED_SALE_PRICE,
+                new BigDecimal("100"), FixedOperator.SUBTRACT, new BigDecimal("40"));
+        var overrides = new GenericBatchPricingService.ProjectOverrides(false, distribution,
+                false, new FormulaRule(PriceMode.CUSTOM, PriceBase.MARKET_PRICE,
+                        new BigDecimal("115"), FixedOperator.ADD, BigDecimal.ZERO),
+                false, new ServiceFeeRule(new BigDecimal("3"), FixedOperator.ADD,
+                        new BigDecimal("2"), false, "项目服务费"),
+                false, new HideRule(new BigDecimal("30"), new BigDecimal("25")),
+                false, new TaxMetadata(true, "NON_TAXABLE", "不征税"));
+        pricing.saveProject(projectCode, List.of(listingCode), overrides, 1L);
+        JsonNode otherConfig = json.valueToTree(query.page(otherProjectCode, 1, 20)
+                .getList().getFirst().projectPricingConfig());
+        var withoutPricing = new ListingLine(sku.getSkuCode(), null, null, null);
+
+        // 对照：尚未移除的同一商品重复添加，不能丢失原五组配置。
+        assertThat(listings.addProducts(projectCode, List.of(withoutPricing), 1L)).containsExactly(listingCode);
+        assertThat(json.<JsonNode>valueToTree(query.page(projectCode, 1, 20).getList().getFirst().projectPricingConfig()))
+                .isEqualTo(json.valueToTree(overrides));
+        var listing = listingMapper.selectByCode(listingCode);
+        var oldVersion = versionMapper.selectById(identityMapper.selectByListingId(listing.getId()).getCurrentVersionId());
+        listings.retire(projectCode, listingCode, 1L);
+        assertThat(listings.addProducts(projectCode, List.of(withoutPricing), 1L)).containsExactly(listingCode);
+
+        // 独立写出五组预期，避免用生产 allInherited() 构造预期而漏掉某组回归。
+        JsonNode inherited = json.readTree("""
+                {"distributionInherited":true,"distributionRule":null,"salesInherited":true,"salesRule":null,
+                 "serviceFeeInherited":true,"serviceFeeRule":null,"hideInherited":true,"hideRule":null,
+                 "taxInherited":true,"taxMetadata":null}
+                """);
+        var row = query.page(projectCode, 1, 20).getList().getFirst();
+        assertThat(json.<JsonNode>valueToTree(row.projectPricingConfig())).isEqualTo(inherited);
+        assertThat(row.projectPriceCovered()).isFalse();
+        assertThat(row.projectPriceCents()).isNull();
+        assertThat(json.valueToTree(row).path("pricingRule").isNull()).isTrue();
+        assertThat(row.finalPriceCents()).isEqualTo(10_000L);
+        assertThat(row.priceSource()).isEqualTo(PriceSource.L1.name());
+        assertThat(row.priceSourceName()).isEqualTo(context.getBean(BuyerMapper.class)
+                .selectById(context.getBean(BuyerProjectMapper.class).selectByProjectCode(projectCode).getBuyerId())
+                .getBuyerName());
+        assertThat(context.getBean(ProjectAdminQueryService.class).get(projectCode).projectPriceSkuCount()).isZero();
+        var restored = versionMapper.selectById(identityMapper.selectByListingId(listing.getId()).getCurrentVersionId());
+        PricingConfig effective = json.readValue(restored.getEffectiveConfigJson(), PricingConfig.class);
+        assertThat(restored.getDistributionPriceCents()).isEqualTo(10_000L);
+        assertThat(restored.getSalesPriceCents()).isEqualTo(10_000L);
+        assertThat(effective.serviceFeeRule().percentage()).isEqualByComparingTo("2");
+        assertThat(effective.serviceFeeRule().operand()).isEqualByComparingTo("1");
+        assertThat(effective.serviceFeeRule().copy()).isEqualTo("服务费：");
+        assertThat(effective.hideRule().distributionThresholdPercent()).isEqualByComparingTo("10");
+        assertThat(effective.hideRule().salesThresholdPercent()).isEqualByComparingTo("5");
+        assertThat(effective.taxMetadata().taxIncluded()).isFalse();
+        assertThat(versionMapper.selectById(oldVersion.getId())).isEqualTo(oldVersion);
+        assertThat(listingMapper.selectByCode(listingCode).getId()).isEqualTo(listing.getId());
+        assertThat(json.<JsonNode>valueToTree(query.page(otherProjectCode, 1, 20).getList().getFirst().projectPricingConfig()))
+                .isEqualTo(otherConfig);
+
+        // 对照：移除后显式传新配置，按本次五组请求生效，而不是强制全继承或恢复旧配置。
+        listings.retire(projectCode, listingCode, 1L);
+        assertThat(listings.addProducts(projectCode, List.of(new ListingLine(sku.getSkuCode(), null,
+                null, null, overrides)), 1L)).containsExactly(listingCode);
+        assertThat(json.<JsonNode>valueToTree(query.page(projectCode, 1, 20).getList().getFirst().projectPricingConfig()))
+                .isEqualTo(json.valueToTree(overrides));
+        var beforeRollback = identityMapper.selectByListingId(listing.getId());
+        listings.retire(projectCode, listingCode, 1L);
+        assertThatThrownBy(() -> listings.addProducts(projectCode, List.of(withoutPricing,
+                new ListingLine("SKU_NOT_IN_BUYER", null, null, null)), 1L)).isInstanceOf(ServiceException.class);
+        assertThat(listingMapper.selectByCode(listingCode).getStatus()).isEqualTo(ProjectListingStatus.REMOVED.getCode());
+        assertThat(identityMapper.selectByListingId(listing.getId()).getCurrentVersionId())
+                .isEqualTo(beforeRollback.getCurrentVersionId());
+
+        // 模拟恢复前依赖事实变化：旧建议价减40元变负。必须先清旧覆盖，不能让级联执行旧规则而阻断恢复。
+        Long originalSuggestedPrice = sku.getSuggestedSalePrice();
+        sku.setSuggestedSalePrice(3_000L);
+        assertThat(context.getBean(PlatformSkuMapper.class).updateById(sku)).isEqualTo(1);
+        listings.addProducts(projectCode, List.of(withoutPricing), 1L);
+        assertThat(json.<JsonNode>valueToTree(query.page(projectCode, 1, 20).getList().getFirst().projectPricingConfig()))
+                .isEqualTo(inherited);
+        assertThat(query.page(projectCode, 1, 20).getList().getFirst().finalPriceCents()).isEqualTo(10_000L);
+        assertThat(versionMapper.selectById(oldVersion.getId())).isEqualTo(oldVersion);
+        // 恢复共享场景的基础事实，后续旧价格链与通用定价回显断言继续使用原建议价。
+        sku.setSuggestedSalePrice(originalSuggestedPrice);
+        assertThat(context.getBean(PlatformSkuMapper.class).updateById(sku)).isEqualTo(1);
+        pricing.recalculatePlatformSku(new PricingDependencyChangedEvent(sku.getId()));
     }
 
     private static FormulaRule directMarket() {
@@ -692,7 +916,7 @@ class ProjectAdminIntegrationTest {
                 .isEqualTo(7_860L);
         var projectBRow = listingQuery.page(projectB, 1, 20).getList().getFirst();
         assertThat(projectBRow.distPriceCents()).isEqualTo(6_860L);
-        assertThat(projectBRow.finalPriceCents()).isEqualTo(7_860L);
+        assertThat(projectBRow.finalPriceCents()).isEqualTo(6_860L);
         assertThat(projectBRow.priceSource()).isEqualTo(PriceSource.L2.name());
 
         verifyConcurrentProjectPricing(listings, listingMapper, listingVersionMapper, projectA, listingA);
@@ -791,12 +1015,14 @@ class ProjectAdminIntegrationTest {
         l1Mapper.updateById(identity);
     }
 
-    private static void seedCatalog(ProductCatalogCommandService catalog) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
-        catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
-                "CAT_001", "权益商品", null, 0, 1L));
+        // 根分类显式配置当前必填类型，子分类继续按正式规则继承，不放松分类校验。
+        categories.create(new CategoryCommandService.CreateCommand(
+                "CAT_001", "权益商品", "MOVIE", null, null, 0,
+                CategoryVisibility.VISIBLE.getCode(), CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
                 "CAT_001_001", "卡券", "CAT_001", 0, 1L));
@@ -808,15 +1034,72 @@ class ProjectAdminIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_200", "SPU_001", "电影票 200", FulfillmentType.DIRECT_RECHARGE.name(),
                 20_000L, Money.CURRENCY_CNY, 1L));
-        catalog.changeSkuStatus("SKU_001_200", CatalogEntityStatus.ACTIVE, 1L);
+    }
+
+    /** 真实 MySQL：项目归属不变，冻结/扣款/释放/返还只影响结算方账户。 */
+    private void verifyIndependentSettlementFunds(ConfigurableApplicationContext context, String code,
+                                                  String ownerCode, String settlementCode) {
+        var buyers = context.getBean(BuyerMapper.class);
+        var projects = context.getBean(BuyerProjectMapper.class);
+        var accounts = context.getBean(BuyerAccountMapper.class);
+        var funds = context.getBean(FundReservationService.class);
+        var returns = context.getBean(BuyerAccountReturnService.class);
+        long owner = buyers.selectByBuyerCode(ownerCode).getId();
+        long settlement = buyers.selectByBuyerCode(settlementCode).getId();
+        long project = projects.selectByProjectCode(code).getId();
+        var reservation = funds.freeze(new FundReservationService.FreezeCommand(
+                owner, FundReferenceType.CARD_ORDER.code(), "REQ_SETTLEMENT", Money.cny(100L), "ORDER_SETTLEMENT", "trace-settlement", "cause", project));
+        assertThat(reservation.buyerId()).isEqualTo(settlement);
+        assertThat(accounts.selectByBuyerId(owner).getFrozen()).isZero();
+        assertThat(accounts.selectByBuyerId(settlement).getFrozen()).isEqualTo(100L);
+        funds.commitByReference(settlement, FundReferenceType.CARD_ORDER.code(), "REQ_SETTLEMENT", "ORDER_SETTLEMENT", "trace-settlement", "cause");
+        assertThat(accounts.selectByBuyerId(settlement).getBalance()).isEqualTo(-100L);
+        var tx = new TransactionTemplate(context.getBean(
+                "supplyChainTransactionManager", PlatformTransactionManager.class));
+        tx.executeWithoutResult(status -> returns.returnFunds(new BuyerAccountReturnService.ReturnCommand(
+                funds.requireBuyerIdForReservation(reservation.reservationNo()), "REFUND_SETTLEMENT", 100L,
+                "ORDER_SETTLEMENT", FundReferenceType.INSTORE_ORDER.code(), "FLOW_SETTLEMENT", "trace-settlement", "cause")));
+        var released = funds.freeze(new FundReservationService.FreezeCommand(
+                owner, FundReferenceType.CARD_ORDER.code(), "REQ_RELEASE_SETTLEMENT", Money.cny(50L), "ORDER_RELEASE", "trace-settlement", "cause", project));
+        funds.releaseByReference(settlement, FundReferenceType.CARD_ORDER.code(), "REQ_RELEASE_SETTLEMENT", "ORDER_RELEASE", "trace-settlement", "cause");
+        assertThat(released.buyerId()).isEqualTo(settlement);
+        assertThat(accounts.selectByBuyerId(settlement).getBalance()).isZero();
+        assertThat(accounts.selectByBuyerId(settlement).getFrozen()).isZero();
+        assertThat(accounts.selectByBuyerId(owner).getBalance()).isZero();
+        assertThat(projects.selectByProjectCode(code).getBuyerId()).isEqualTo(owner);
+    }
+
+    /** 项目同一行锁串行化启动与草稿改结算方，启动后不可被并发更新覆盖。 */
+    private void verifySettlementStartRace(ProjectAdminCommandService projects, ProjectAdminQueryService queries,
+                                           String owner, String other) throws Exception {
+        String code = projects.create(new CreateProjectCommand("结算方并发项目", owner, "OTHER", null, null,
+                null, null, "DRAFT", 1L, owner));
+        var latch = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var start = executor.submit(() -> { latch.await(); projects.changeStatus(code,
+                    BuyerProjectStatus.ACTIVE, 1L); return true; });
+            var change = executor.submit(() -> {
+                latch.await();
+                try { projects.update(new UpdateProjectCommand(code, "结算方并发项目", owner, "OTHER", null, null,
+                        null, null, null, 1L, other)); return true; }
+                catch (ServiceException ex) {
+                    assertThat(ex.getCode()).isEqualTo(SupplyChainErrorCodeConstants.PROJECT_SETTLEMENT_BUYER_IMMUTABLE.getCode());
+                    return false;
+                }
+            });
+            latch.countDown();
+            assertThat(start.get(20, TimeUnit.SECONDS)).isTrue();
+            boolean changed = change.get(20, TimeUnit.SECONDS);
+            assertThat(queries.get(code).status()).isEqualTo("ACTIVE");
+            assertThat(queries.get(code).settlementBuyerCode()).isEqualTo(changed ? other : owner);
+        } finally { executor.shutdownNow(); }
     }
 
     private static CreateBuyerCommand createBuyer(String name, String legalEntity, String creditCode) {
@@ -865,7 +1148,9 @@ class ProjectAdminIntegrationTest {
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             AesGcmEnvelopeCrypto.class, ProductCatalogCommandService.class, ProductCenterTestConfiguration.class,
             SettlementPriceResolver.class,
-            BuyerAccountOpeningService.class, AccountLedgerWriter.class,
+            BuyerAccountOpeningService.class, BuyerAccountAdjustmentService.class, AccountLedgerWriter.class,
+            FundReservationService.class,
+            BuyerAccountReturnService.class,
             BuyerAdminCommandService.class, BuyerAdminQueryService.class,
             BuyerProductCommandService.class, BuyerProductQueryService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogReadService.class,

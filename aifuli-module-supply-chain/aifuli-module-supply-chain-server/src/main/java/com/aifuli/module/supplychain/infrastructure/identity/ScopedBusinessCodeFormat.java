@@ -5,7 +5,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 供应链七类主数据的三位永久编码格式。只处理格式，不负责号码占用和归属查询。
+ * 供应链主数据的三位永久编码格式。只处理格式，不负责号码占用和归属查询。
  * 设计见 {@code docs/superpowers/specs/2026-09-27-supply-chain-business-code-design.md#2-编码结构与容量}。
  */
 public final class ScopedBusinessCodeFormat {

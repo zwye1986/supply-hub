@@ -6,6 +6,7 @@ import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
 import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
@@ -83,7 +84,7 @@ class OfferFulfillmentScoreIntegrationTest {
             SupplierOfferMapper offerMapper = context.getBean(SupplierOfferMapper.class);
 
             String supplierCode = command.create(createCommand("评分供应商", "91110000921000001X"));
-            seedCatalog(catalog);
+            seedCatalog(catalog, context.getBean(CategoryCommandService.class));
             scopes.replaceAll(supplierCode, List.of(new ScopeLine(
                     "MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT"), 100L, 1L)), 1L);
             List<String> offerNos = offers.createPublished(supplierCode, List.of(
@@ -145,12 +146,13 @@ class OfferFulfillmentScoreIntegrationTest {
         }
     }
 
-    private static void seedCatalog(ProductCatalogCommandService catalog) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
-        catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
-                "CAT_001", "权益商品", null, 0, 1L));
+        categories.create(new CategoryCommandService.CreateCommand(
+                "CAT_001", "权益商品", "MOVIE", null, null, 0, (short) 1,
+                CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
                 "CAT_001_001", "卡券", "CAT_001", 0, 1L));
@@ -162,15 +164,12 @@ class OfferFulfillmentScoreIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_200", "SPU_001", "电影票 200", FulfillmentType.DIRECT_RECHARGE.name(),
                 20_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_200", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static CreateSupplierProfileCommand createCommand(String name, String creditCode) {

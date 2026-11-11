@@ -1,11 +1,19 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver.Resolution;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import jakarta.annotation.Resource;
+
 import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.framework.mybatis.core.util.MyBatisUtils;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.ProjectListingDO;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper;
@@ -42,6 +50,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -57,8 +66,8 @@ import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.ex
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_NOT_FOUND;
 
 /**
- * 项目商品列表：显式项目分销价覆盖优先显示当前通用版本金额；无覆盖时保留旧冻结价，
- * 项目综合定价覆盖配置按当前版本指针回显。
+ * 项目商品列表：显式项目分销价覆盖显示当前项目金额，无覆盖显示当前上级分销价；
+ * 无通用配置的历史 L3 保留兼容展示，不修改下单报价和历史冻结记录。
  * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
  */
 @Slf4j
@@ -66,10 +75,17 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @RequiredArgsConstructor
 public class ProjectListingQueryService {
 
+    @Resource
+    private com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock databaseClock;
+
+    @Resource
+    private SuggestedSalePriceResolver suggestedSalePriceResolver;
+
     private static final int DEFAULT_PAGE_NO = 1;
     private static final int DEFAULT_PAGE_SIZE = 20;
 
     private final BuyerProjectMapper projectMapper;
+    private final BuyerMapper buyerMapper;
     private final ProjectListingMapper listingMapper;
     private final ProjectListingVersionMapper listingVersionMapper;
     private final ProjectSkuPricingMapper projectPricingMapper;
@@ -83,7 +99,7 @@ public class ProjectListingQueryService {
     private final ObjectMapper objectMapper;
 
     /**
-     * 分页未移除项目商品，按更新时间倒序。配置只取当前综合定价版本；本页身份和版本分别批量读取，
+     * 分页未移除项目商品，按 SPU 编码、SKU 编码升序。配置只取当前综合定价版本；本页身份和版本分别批量读取，
      * 以同一只读事务视图避免保存时指针切换导致配置错配，不触发价格重算或版本写入。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
      */
@@ -94,7 +110,7 @@ public class ProjectListingQueryService {
 
     /**
      * 按平台 SPU 的动态商品类型过滤项目现有商品；过滤与总数统计均在数据库分页前完成。
-     * 省略或空白类型时沿用原分页查询，不改变历史接口口径。
+     * 普通查询与类型筛选均在分页前按 SPU 编码、SKU 编码和 listing 主键升序，保持按 listing 行分页。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
      */
     @Transactional(transactionManager = "supplyChainTransactionManager", readOnly = true)
@@ -111,12 +127,7 @@ public class ProjectListingQueryService {
         pageParam.setPageNo(pageNo == null ? DEFAULT_PAGE_NO : pageNo);
         pageParam.setPageSize(pageSize == null ? DEFAULT_PAGE_SIZE : pageSize);
         PageResult<ProjectListingDO> page;
-        if (productTypes.isEmpty()) {
-            page = listingMapper.selectPage(pageParam, new LambdaQueryWrapper<ProjectListingDO>()
-                    .eq(ProjectListingDO::getProjectId, project.getId())
-                    .eq(ProjectListingDO::getStatus, ProjectListingStatus.AVAILABLE.getCode())
-                    .orderByDesc(ProjectListingDO::getUpdatedAt));
-        } else if (PageParam.PAGE_SIZE_NONE.equals(pageParam.getPageSize())) {
+        if (PageParam.PAGE_SIZE_NONE.equals(pageParam.getPageSize())) {
             List<ProjectListingDO> all = listingMapper.selectAllByProductTypes(project.getId(),
                     ProjectListingStatus.AVAILABLE.getCode(), productTypes);
             page = new PageResult<>(all, (long) all.size());
@@ -128,18 +139,36 @@ public class ProjectListingQueryService {
         }
         Map<Long, ProjectSkuPricingVersionDO> pricingVersions = currentPricingVersions(page.getList());
         Map<Long, ProductContext> products = loadProducts(page.getList());
+        var skus = products.values().stream().map(ProductContext::sku).filter(Objects::nonNull).toList();
+        var suggestedPrices = resolveSuggestedPrices(skus,
+                skus.stream().anyMatch(SuggestedSalePriceResolver::isDynamic) ? databaseClock.now() : null);
         Map<Long, PlatformSpuDO> spus = loadSpus(products.values());
         Map<String, String> typeNames = loadTypeNames(spus.values());
         Map<Long, String> categoryNames = loadCategoryNames(spus.values());
+        String buyerName = loadBuyerName(project, page.getList());
         List<ProjectListingListItem> items = new ArrayList<>();
         for (ProjectListingDO listing : page.getList()) {
             ProductContext product = products.get(listing.getId());
             PlatformSpuDO spu = product == null || product.sku() == null ? null
                     : spus.get(product.sku().getSpuId());
             items.add(toListItem(listing, pricingVersions.get(listing.getId()), product, spu,
-                    typeNames, categoryNames));
+                    typeNames, categoryNames, project.getProjectName(), buyerName,
+                    product == null || product.sku() == null ? null : suggestedPrices.get(product.sku().getId())));
         }
         return new PageResult<>(items, page.getTotal());
+    }
+
+    /**
+     * 来源名称只取项目关联分销商档案，不按组织等级或历史 L1/L2 编码推测上级。
+     * 同页共享一次名称查询；空页或缺失关联时不查询，档案缺失只令展示名称为空，不改变价格。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
+     */
+    private String loadBuyerName(BuyerProjectDO project, List<ProjectListingDO> listings) {
+        if (listings.isEmpty() || project.getBuyerId() == null) {
+            return null;
+        }
+        BuyerDO buyer = buyerMapper.selectById(project.getBuyerId());
+        return buyer == null ? null : buyer.getBuyerName();
     }
 
     /**
@@ -249,7 +278,8 @@ public class ProjectListingQueryService {
 
     private ProjectListingListItem toListItem(ProjectListingDO listing, ProjectSkuPricingVersionDO pricingVersion,
                                               ProductContext context, PlatformSpuDO spu,
-                                              Map<String, String> typeNames, Map<Long, String> categoryNames) {
+                                              Map<String, String> typeNames, Map<Long, String> categoryNames,
+                                              String projectName, String buyerName, Resolution suggestedPrice) {
         BuyerProductDO product = context == null ? null : context.product();
         PlatformSkuDO sku = context == null ? null : context.sku();
         PriceBasis basis = product == null ? null : priceSource.resolve(product);
@@ -260,9 +290,14 @@ public class ProjectListingQueryService {
                 ? null : listingVersionMapper.selectById(listing.getCurrentVersionId());
         ProjectOverrides savedOverrides = savedPricingOverrides(listing.getId(), pricingVersion);
         boolean genericCovered = savedOverrides != null && !savedOverrides.distributionInherited();
+        // 当前继承配置优先于旧 L3 标记；仅历史无通用配置行保留旧专属价。
+        // 只调整管理端投影，不改变订单首次报价及历史冻结版本，见管理端 API 设计 §7.2。
+        boolean covered = genericCovered || savedOverrides == null && frozen != null
+                && PriceSource.L3.name().equals(frozen.getSettlementPriceLevel());
         Long finalPriceCents = genericCovered ? pricingVersion.getDistributionPriceCents()
-                : frozen == null ? null : frozen.getBuyerSettlementUnitPrice();
-        boolean covered = genericCovered || frozen != null && PriceSource.L3.name().equals(frozen.getSettlementPriceLevel());
+                : covered ? frozen.getBuyerSettlementUnitPrice() : distPriceCents;
+        // 名称与原项目专属价标记共用同一判断；不以金额是否为空、为零或相等推断来源。
+        // 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。
         return new ProjectListingListItem(
                 listing.getListingCode(),
                 sku == null ? null : sku.getSkuCode(),
@@ -276,14 +311,18 @@ public class ProjectListingQueryService {
                         ? null : categoryNames.get(spu.getPrimaryCategoryId()),
                 sku == null ? null : sku.getMarketPrice(),
                 suggestPriceCents,
-                sku == null ? null : sku.getSuggestedSalePrice(),
+                suggestedPrice == null ? null : suggestedPrice.amountCents(),
                 platformBasePriceCents,
                 distPriceCents,
                 covered ? finalPriceCents : null,
                 finalPriceCents,
-                genericCovered ? PriceSource.L3.name() : frozen == null ? null : frozen.getSettlementPriceLevel(),
+                covered ? PriceSource.L3.name()
+                        : basis == null || basis.distributionSource() == null ? null : basis.distributionSource().name(),
+                covered ? projectName : buyerName,
                 covered,
-                savedOverrides == null ? null : ProjectPricingConfigView.from(savedOverrides));
+                savedOverrides == null ? null : ProjectPricingConfigView.from(savedOverrides),
+                sku == null ? null : sku.getTargetSchemaCode(),
+                sku == null ? null : sku.getTargetSchemaVersion(), suggestedPrice);
     }
 
     /** 当前版本未发布时返回 null；已发布却无法解析时保留异常因果，禁止伪造全继承配置。 */
@@ -305,6 +344,8 @@ public class ProjectListingQueryService {
     /**
      * 项目商品列表行。金额单位 CNY 分。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
+     * 目标 Schema 仅投影平台 SKU 主数据，不按分类推测，见
+     * docs/superpowers/specs/2026-10-14-admin-order-entry-design.md#3-http-契约。
      */
     @Schema(name = "ProjectListingListItem", description = "项目商品列表行；金额均为 CNY 分")
     public record ProjectListingListItem(
@@ -319,15 +360,51 @@ public class ProjectListingQueryService {
             @Schema(description = "平台主类目的类目名称；主类目缺失时为空") String categoryName,
             @Schema(description = "市场划线价/吊牌价，单位为分；平台 SKU 缺失时为空，0 为有效值") Long marketPriceCents,
             @Schema(description = "历史 L1 建议结算价兼容字段，单位 CNY 分；无旧 L1 时为空") Long suggestPriceCents,
-            @Schema(description = "平台 SKU 销售建议价，单位 CNY 分；平台 SKU 缺失时为空") Long suggestedSalePriceCents,
+            @Schema(description = "当前有效销售建议价，单位CNY分；平台SKU缺失、供应价规则待计算或失败时为空", nullable = true) Long suggestedSalePriceCents,
             @Schema(description = "旧 L3 调价模式使用的 B 端平台基价，单位 CNY 分；无有效基价时为空") Long platformBasePriceCents,
             @Schema(description = "当前分销商有效分销价，优先通用定价版本，单位 CNY 分；未定价时为空") Long distPriceCents,
-            @Schema(description = "项目通用定价显式覆盖分销价时取当前项目版本分销价；否则旧冻结版本为 L3 时取冻结价，单位 CNY 分") Long projectPriceCents,
-            @Schema(description = "有项目通用分销价覆盖时取当前项目版本分销价，否则取旧冻结单价，单位 CNY 分") Long finalPriceCents,
-            @Schema(description = "项目分销价覆盖或旧冻结版本的结算层级：L1、L2、L3") String priceSource,
-            @Schema(description = "当前通用项目分销价显式覆盖，或旧冻结版本结算层级为 L3") boolean projectPriceCovered,
+            @Schema(description = "当前项目显式覆盖分销价时取当前项目版本分销价；仅无通用版本的历史 L3 取旧专属价，否则为空，单位 CNY 分") Long projectPriceCents,
+            @Schema(description = "有项目专属分销价时取项目价，否则取当前上级分销价 distPriceCents；缺价为空，单位 CNY 分") Long finalPriceCents,
+            @Schema(description = "当前展示结算价来源层级：项目专属价 L3，否则为当前上级分销价的 L1 或 L2") String priceSource,
+            @Schema(description = "定价来源名称：项目专属分销价返回当前项目名称，否则返回项目关联分销商名称；对应名称或档案缺失时为空")
+            String priceSourceName,
+            @Schema(description = "当前通用项目分销价显式覆盖，或无当前通用版本且旧冻结版本结算层级为 L3") boolean projectPriceCovered,
             @Schema(description = "当前项目综合定价版本保存的五组继承开关及覆盖规则；无当前版本时为空")
-            ProjectPricingConfigView projectPricingConfig) {
+            ProjectPricingConfigView projectPricingConfig,
+            @Schema(description = "履约目标封闭Schema编码") String targetSchemaCode,
+            @Schema(description = "履约目标Schema版本") Integer targetSchemaVersion,
+            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
+
+        /** 保留兼容字段但不注入默认公式；前端仅展示当前项目显式覆盖规则，见管理端 API 设计 §7.2。 */
+        @JsonProperty(value = "pricingRule", access = JsonProperty.Access.READ_ONLY)
+        @Schema(description = "兼容展示字段，固定为空；项目专属规则读取当前配置中 distributionInherited=false 的 distributionRule", nullable = true)
+        public String pricingRule() {
+            return null;
+        }
+
+        @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
+        @Schema(description = "当前销售建议价状态：READY可用、DEPENDENCY_MISSING待计算、CALCULATION_FAILED计算失败")
+        public String suggestedSalePriceStatus() {
+            return suggestedPriceResolution == null ? null : suggestedPriceResolution.status().name();
+        }
+
+        @JsonProperty(value = "suggestedSalePriceUnavailableReason", access = JsonProperty.Access.READ_ONLY)
+        @Schema(description = "当前销售建议价不可用原因编码；READY时为空")
+        public String suggestedSalePriceUnavailableReason() {
+            return suggestedPriceResolution == null ? null : suggestedPriceResolution.unavailableReason();
+        }
+
+        @JsonProperty(value = "lastValidSuggestedSalePrice", access = JsonProperty.Access.READ_ONLY)
+        @Schema(description = "最近一次成功计算的销售建议价，仅供历史参考，单位CNY分")
+        public Long lastValidSuggestedSalePrice() {
+            return suggestedPriceResolution == null ? null : suggestedPriceResolution.lastValidPriceCents();
+        }
+
+        @JsonProperty(value = "lastValidSuggestedSalePriceCalculatedAt", access = JsonProperty.Access.READ_ONLY)
+        @Schema(description = "最近一次成功计算销售建议价的数据库时间，毫秒时间戳，仅供历史参考", type = "integer", format = "int64")
+        public LocalDateTime lastValidSuggestedSalePriceCalculatedAt() {
+            return suggestedPriceResolution == null ? null : suggestedPriceResolution.lastValidCalculatedAt();
+        }
     }
 
     /**
@@ -421,5 +498,23 @@ public class ProjectListingQueryService {
             return source == null ? null : new ProjectTaxMetadataView(
                     source.taxIncluded(), source.taxRateCode(), source.taxRateLabel());
         }
+    }
+
+    /**
+     * 同页动态规则共用数据库时刻并批量解析；非动态规则保持原金额来源，动态规则绝不回退兼容列。
+     * 设计见 docs/superpowers/specs/2026-10-19-suggested-sale-price-supply-base-design.md#4-数据模型与唯一取值入口。
+     */
+    private java.util.Map<Long, Resolution> resolveSuggestedPrices(java.util.Collection<PlatformSkuDO> skus,
+                                                                  LocalDateTime now) {
+        var dynamic = skus.stream().filter(SuggestedSalePriceResolver::isDynamic).toList();
+        var resolved = dynamic.isEmpty() ? java.util.Map.<Long, Resolution>of()
+                : suggestedSalePriceResolver.resolve(dynamic, now);
+        java.util.Map<Long, Resolution> prices = new java.util.HashMap<>(resolved);
+        for (PlatformSkuDO sku : skus) {
+            if (!SuggestedSalePriceResolver.isDynamic(sku)) {
+                prices.put(sku.getId(), SuggestedSalePriceResolver.evaluate(sku, null, null, now));
+            }
+        }
+        return prices;
     }
 }

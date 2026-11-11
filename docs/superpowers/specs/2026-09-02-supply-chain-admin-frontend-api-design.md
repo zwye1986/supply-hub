@@ -34,7 +34,7 @@
 | a6 | 供货模式扩展为 5 种；发货时效 / 结算方式 / 对接方式可落库。可售品类 / 商品类型 / 商品分类为三级独立封闭枚举（system 字典），不是类目树 id；SPU 打同一套三码并按三码整体命中供货配置。清单与命中规则见 `docs/superpowers/specs/2026-09-07-供应链管理端表单字典与标品标签设计.md`。 |
 | a7 | 合作商品新增即 `PUBLISHED`（上架）。下架=`SUSPENDED`，移除=`RETIRED`。 |
 | a8 | 项目「已结束」=`CLOSED`，可恢复为进行中或已暂停。`ARCHIVED` 仍不可逆，本批页面不暴露。 |
-| a9 | 项目启动后不可改关联分销商。结算方本期只允许「关联分销商」；「平台结算」拒绝。 |
+| a9 | 项目启动后不可改关联分销商。结算方允许选择与关联分销商不同的已启用分销商，不校验组织范围；项目启动后不可修改。「平台结算」拒绝。详见 `2026-10-14-project-settlement-buyer-design.md`。 |
 | a10 | 项目新增 SKU 必须已是该分销商的分销商品（已有 `BuyerProduct`），禁止顺带创建。 |
 | a11 | 不提供物理删除供应商/分销商/项目。开票为独立子资源，见 a15。 |
 | a12 | 管理端对外契约用 REST：路径是名词资源，动作用 HTTP 方法。禁止 yudao 式 `/create` `/update` `/get` `/page` 以及新的动词路径（`/status` `/retire` `/batch`）。 |
@@ -89,8 +89,8 @@
 ### 3.2 金额、时间、分页
 
 - 所有金额字段后缀 `Cents`，单位 CNY 分。前端展示「元」时自行 `/100`。
-- 时间 ISO-8601 UTC。列表「日期」筛选项可收 `yyyy-MM-dd'T'HH:mm:ss` 区间。
-- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作/分销/项目商品按 `createdAt` 倒序。
+- 时间 ISO-8601 UTC。列表「日期」筛选项可收 `yyyy-MM-dd'T'HH:mm:ss` 区间；供应商列表的 `updatedFrom/updatedTo` 特按 §5.1 使用 Asia/Shanghai 本地时间，不附加时区、不转换为 UTC，本次不调整其它接口的时间契约。
+- 列表默认 `pageNo=1`、`pageSize=20`。供应商/分销商按 `updatedAt` 倒序；合作商品、分销商品和项目商品按平台 SPU 编码、SKU 编码升序（§5.5、§6.3、§7.2）。平台商品聚合列表按 SPU 编码升序分页、SKU 编码升序展示，详见商品中心设计 §4.1.9。
 - 响应包在既有 `CommonResult`；分页为 `PageResult{ list, total }`。
 
 ### 3.3 枚举 JSON
@@ -270,7 +270,24 @@ SPU / 供货范围写入的 `productClassification` 不走 `ClosedEnums`：类�
 
 筛选：`supplierName`、`supplierCode`、`sellableCategories`（多，枚举名）、`supplyModes`（多）、`status`（多，枚举名）、`updatedFrom`、`updatedTo`、`pageNo`、`pageSize`。
 
-名称下拉：同一集合加 `view=simple`，只返回状态为 `ACTIVE`（正常）的 `{ supplierCode, supplierName }[]`（可不分页）。暂停、黑名单、归档供应商不得作为商品列表筛选项。
+2026-10-23 禅道 #166 修订（本轮仅后端，前端由前端工程师独立对接）：
+
+- 普通分页列表的 `supplierName`、`supplierCode` 均为包含式 `LIKE` 匹配；编号片段 `008` 能命中 `SPL_008`，不局限前缀或完整编号。只变更列表筛选，不修改详情、编辑、状态变更等按永久业务编码精确定位的规则。筛选在数据库分页前完成，`total` 统计同一筛选结果，归档供应商始终排除。
+- 三个多选参数固定为 `sellableCategories`、`supplyModes`、`status`，值为英文枚举名，省略/空集合表示不限制该项。推荐重复键传输（OpenAPI `style=form, explode=true`），例如 `status=ACTIVE&status=SUSPENDED`；不要传 `status[0]`、`supplyModes[0]` 或旧字段 `categoryL1Ids`，后端不增加这些错误键的兼容。前端可在此接口局部使用 `qs.stringify(params, { arrayFormat: 'repeat', skipNulls: true })`，无需改全局 Axios 配置。
+- 同一多选项内为 OR，不同筛选项为 AND；品类和模式同时指定时必须命中同一条供货配置，不改变现有供货范围查询语义。`status` 为 `ACTIVE/SUSPENDED/BLACKLIST`，模式为 `API_DIRECT/DROP_SHIP/BATCH/PICKUP/H5`；品类使用 `supply_chain_sellable_category` 字典英文值。
+- `updatedFrom/updatedTo` 按用户追加要求保留前端当前的 `yyyy-MM-dd HH:mm:ss` 格式，例如 `2026-10-20 00:00:00`；同时兼容既有 ISO `T` 格式 `2026-10-20T00:00:00`。仅在这两个请求参数上使用 ISO 绑定加空格格式 fallback，不修改全局转换器或其它接口。二者分别表示 Asia/Shanghai 本地修改时间下界/上界，均包含端点、可单独省略；不附加时区或做八小时时区偏移。前端保持 `value-format="YYYY-MM-DD HH:mm:ss"` 不变，URL 中空格正常编码为 `%20` 或 `+`。无效日期/不支持的格式仍按既有参数错误处理，本次不新增区间先后校验。
+- 日期参数在 OpenAPI 声明为字符串并分别列出两种格式及空格格式示例，不再标为仅适用于 RFC3339 的 `date-time`，避免生成客户端拒绝页面现有格式。
+- Swagger 的方法说明和参数说明须包含上述匹配方式、正确参数名、多选编码、枚举来源及日期示例；列表响应结构、RBAC、事务、日志及 DDL 不变。
+
+供前端对接的请求示例（经网关，管理端登录态及 `supply-chain:supplier:query` 或 `supply-chain:admin` 权限沿用现有配置）：
+
+```http
+GET /admin-api/supply-chain/suppliers?pageNo=1&pageSize=20&supplierCode=008&sellableCategories=PHYSICAL&sellableCategories=JD&supplyModes=API_DIRECT&status=ACTIVE&status=SUSPENDED&updatedFrom=2026-10-20%2000:00:00&updatedTo=2026-10-20%2023:59:59
+```
+
+名称下拉：同一集合加 `view=simple`，只返回状态为 `ACTIVE`（正常）的 `{ supplierCode, supplierName }[]`（可不分页），名称仍模糊、编号仍精确，忽略品类/模式/状态/时间/分页筛选。暂停、黑名单、归档供应商不得作为商品列表筛选项。
+
+本次测试门禁：先用真实 MySQL 回归证明旧实现无法按编号片段命中，再检查包含匹配、状态/时间组合、归档排除与跨页 `total`；HTTP 契约检查重复键多选、空格/ISO 两种日期实际绑定与无效日期拒绝，生成的 `/v3/api-docs` 检查数组 `style/explode`、编号语义与日期示例。前端文件不改动，后端通过不代表现有页面错误参数已修复；联调证据与待办记录在 `docs/集成测试.md`。
 
 列表行：`id`、`supplierCode`、`supplierName`、`status`、聚合自供货配置的 `sellableCategories[]` / `productTypes[]` / `productClassifications[]` / `supplyModes[]`（均为枚举名）、`skuCount`（未退役 Offer 数）、`onboardedAt`、`updatedAt`、主联系人 `contactName`/`contactMobile`（原值回显）。
 
@@ -341,11 +358,15 @@ SPU / 供货范围写入的 `productClassification` 不走 `ClosedEnums`：类�
 - `GET /supply-chain/suppliers/{supplierCode}/supply-scopes`
 - `PUT /supply-chain/suppliers/{supplierCode}/supply-scopes` 全量替换
 
-行：`sellableCategory`、`productType`、`productClassification`、`categoryId`、`supplyModes[]`、`maxQuantity`、`minQuantity`。三码与模式、数量缺一拦截；`maxQuantity`、`minQuantity` 分别只校验正整数，不建立大小关系。`minQuantity` 是允许最低起订量预留字段，仅存储、回显，不参与当前业务判断。改配置不改已发布 Offer；收窄只阻止新关联。命中规则见字典专文。
+行：`id`、`sellableCategory`、`productType`、`productClassification`、`categoryId`、`supplyModes[]`、`maxQuantity`、`minQuantity`。已有行编辑须透传查询返回的 `id`，新行可省略；后端校验行身份属于当前供应商且请求内不重复，带 `id` 重建保留原主键。旧客户端无 `id` 仅兼容完整三元组不变的旧行；无法识别编辑来源时拒绝保存，返回 `SUPPLIER_SCOPE_CONFLICT`。三码与模式、数量缺一拦截；`maxQuantity`、`minQuantity` 分别只校验正整数，不建立大小关系。`minQuantity` 是允许最低起订量预留字段，仅存储、回显，不参与当前业务判断。
+
+已有行被删除，或商品类型、商品分类任一编码与保存前不同，保存前由前端二次确认，后端将原配置对应的全部未退役 Offer 置为 `RETIRED`，从当前合作商品列表和计数排除；即使新分类或其它配置仍覆盖商品，也不保留或转移原关联。之后重新添加相同配置或切回原配置均不会自动恢复，需重新选品；历史报价、履约版本与订单冻结数据保留。退役、配置替换与同步定价重算在同一供应链事务中完成，失败全部回滚。仅可售品类、供货模式、数量改变，或同一次编辑中切换后未保存又切回原类型与分类，不触发退役；删除未保存新行也不触发。本次不自动清理此前删除重加的存量关系。原关联判定、悬空引用兼容及并发规则以[供货配置类型或分类变更移除合作商品](2026-10-20-supply-scope-change-retirement-design.md)为准，替代原“改配置不改已发布 Offer”的约定。供货范围命中以[供应商供货范围按类型与分类匹配设计](2026-10-20-supplier-supply-scope-matching-design.md)为准。
 
 `categoryId` 是查询接口的回显增强字段（2026-09-21 新增，只读）：`productClassification` 为未归档类目编码（`sc_product_category.category_code`）时回填其内部主键，供前端类目树级联组件回显；为封闭枚举名（`ELECTRONICS`/`VIRTUAL_CARD`/`MOVIE_TICKET`）、类目编码已删除或类目已归档时为 `null`（归档即视为不可回显，前端兜底展示编码原样）。批量解析一次查库，不引入 N+1。`PUT` 保存接口不接收该字段，写入口径仍按 `productClassification` 编码提交。
 
 ### 5.5 合作商品
+
+**统一目录排序（2026-11-04）**：GET 列表在数据库分页前按 `spu.spu_code ASC, sku.sku_code ASC, offer.id ASC` 排序，替代历史 `createdAt DESC`。通过 `sc_supplier_offer → sc_platform_sku → sc_platform_spu` 的 LEFT JOIN 获取排序键，仍只返回原供应商未退役 Offer；缺失 SKU/SPU 的历史关联不因排序丢失，空排序键遵循 MySQL ASC 的 NULL 在前规则，同键以 Offer 主键兜底。不新增主数据状态过滤，不改变供货配置筛选、响应字段、价格、评分和计数；筛选后的候选 SKU 集合在分页前参与 SQL。普通分页及 `pageSize=-1` 共用一份过滤与排序 SQL。仍按 Offer/SKU 行分页，同一 SPU 允许跨页；前端不重排，不改为 SPU 分组分页。编码采用数据库现有字符串比较规则，不解析数字，不保证新增合作商品在第一页。与商品中心设计 §4.1.9 及分销商品 §6.3 的目录顺序一致。
 
 - `GET /supply-chain/suppliers/{supplierCode}/offers` 分页，筛选 `sellableCategory`/`productType`/`productClassification`
 - `POST /supply-chain/suppliers/{supplierCode}/offers` body `{ items: [...] }` 批量新增，默认 `PUBLISHED`。未退役的同一 SKU 再提交仍拒绝，不改成更新。新增供应商品选品走 `GET /supply-chain/products/management-page`，并传 `excludeAddedSupplierOffers=true` 与 `supplierCode` 排除未退役供应商品；省略该开关时 `supplierCode` 仍表示只看该供应商已供商品。已退役 SKU 会再次出现。不按供货配置三码收窄，也不改变 `buyerCode` 排除未移除分销商品。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`，供应商不存在返回 `SUPPLIER_NOT_FOUND`。
@@ -408,18 +429,40 @@ SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购�
 投影（同一集合，不用独立路径）：
 
 - `view=simple`：名称/编号下拉 `{ buyerCode, buyerName }`
-- `view=parent-options`：`excludeBuyerCode`、`forLevel`，供「上级分销商」下拉
+- `view=parent-options`：`excludeBuyerCode`、`forLevel`，供「上级分销商」下拉，返回 `{ buyerCode, buyerName, distributionLevel }`。`distributionLevel` 为候选上级自身的组织等级（数值），直接读取 `sc_buyer.distribution_level`；`forLevel=2` 返回一级候选（值为1），`forLevel=3` 返回二级候选（值为2），不是当前表单的目标等级。继续排除归档、自身与子孙，保留原排序及非法等级校验，不改变 `view=simple` 投影。（2026-11-05，Bug 173）
 
-`GET /supply-chain/buyers/{buyerCode}`、`POST /supply-chain/buyers`、`PUT /supply-chain/buyers/{buyerCode}` 档案字段对齐前端分销商表单：名称、联系人、分销品类/类型（`sellableCategories[]` / `productTypes[]` 枚举名，不是类目 id）、合作模式、类型、择优倾向、结算方式/周期、对接方式、合作开始日、说明、公司/信用代码/法人/地址/银行/证件、期初 `openingBalanceCents`（创建一次，允许 0）。详情中的 `legalPersonMobile`、`bankAccount`、`contacts[].mobile`、`primaryContactMobile` 及证件 fileKey 均按原值回显，不提供 `legalPersonMobileMasked` / `bankAccountMasked` 字段。字典见专文 §3。
+`GET /supply-chain/buyers/{buyerCode}`、`POST /supply-chain/buyers`、`PUT /supply-chain/buyers/{buyerCode}` 档案字段对齐前端分销商表单：名称、联系人、分销品类/类型（`sellableCategories[]` / `productTypes[]` 枚举名，不是类目 id）、合作模式、类型、择优倾向、结算方式/周期、对接方式、合作开始日、说明、公司/信用代码/法人/地址/银行/证件、余额 `openingBalanceCents`（创建为期初；编辑为目标总余额，允许 0，省略或 null 不动账）。详情中的 `legalPersonMobile`、`bankAccount`、`contacts[].mobile`、`primaryContactMobile` 及证件 fileKey 均按原值回显，不提供 `legalPersonMobileMasked` / `bankAccountMasked` 字段。字典见专文 §3。
+
+详情身份证图片回显补齐（2026-10-27，仅后端）：
+
+- `BuyerDetail` 显式返回 `idFrontFileKey`（法人身份证正面fileKey）、`idBackFileKey`（法人身份证反面fileKey），均为可空字符串，不转换为临时 URL。
+- 分别从 `sc_buyer.id_front_cipher`、`id_back_cipher` 解密，使用 `document_key_version` 和保存时的 AAD `buyer:{buyerId}:idFront` / `buyer:{buyerId}:idBack`，不得误用银行密钥版本或交换正反面。
+- 未保存的一面返回 `null`；沿用现有解密方法的空密文、空版本处理及解密失败传播规则，不新增异常吞掉或敏感日志。查询权限与库内加密不变。
+- 不新增 DDL，不修改保存链路、前端或其它接口。自动化覆盖双面、仅正面、仅反面、均未保存、银行与证件版本不同，以及详情 HTTP JSON 和 Swagger 字符串字段。
+
+详情响应增加只读数量字段（2026-10-23，用户确认仅统计当前分销商）：
+
+- `projectCount`：当前分销商未归档关联项目数，按 `sc_buyer_project.buyer_id` 归属统计，排除 `ARCHIVED`，包含草稿、启用、暂停和已结束项目；不按独立结算方统计，不包含下级分销商项目。
+- `skuCount`：当前分销商有效分销商品 SKU 数，统计 `sc_buyer_product.buyer_id` 属于当前分销商且状态为有效（`ACTIVE`）的关联记录，已移除记录不计入；不额外按平台 SKU 发布/供给状态筛选，不统计项目商品，也不包含下级分销商商品。
+- 两个字段均为非空 `int64`，无关联时返回 `0`；仅为响应字段，不参与创建或更新。详情分别使用 MyBatis Plus Lambda 条件执行一次数据库 `COUNT`，不读取全部关联记录、不遍历组织树。2026-11-05 调整后，列表与详情的项目数均只统计当前分销商，列表 SKU 数仍按可见子树汇总。
+- Swagger / Knife4j 的详情响应 schema 必须展开 `BuyerDetail.projectCount` / `skuCount`，标记只读并说明当前分销商范围、状态排除规则及无记录返回 `0`；详情操作说明同步注明仅 SKU 数与列表子树汇总不同。本次只修改后端与接口文档，不修改前端，不新增 DDL。
+- 自动化门禁覆盖详情空关联、项目归档排除、商品移除排除、上下级及其它分销商隔离、关联方与结算方区分，以及 JSON 字段与生成 OpenAPI 类型/只读说明；真实数据库场景使用独占 MySQL、完整 Liquibase 和 Mapper，人工验收维护 `docs/集成测试.md`。
+
+详情上级名称与时间展示（2026-10-25，禅道 169）：
+
+- `GET /supply-chain/buyers/{buyerCode}` 新增只读 `parentBuyerName`，表示直属上级的采购商标准名称。复用已有 `parent_buyer_id → sc_buyer.id` 查询同时读取名称和编码，不新增查询、不遍历祖先；三级必须返回直属二级名称，不能返回一级名称。无上级或上级记录不存在时名称为 `null`，原 `parentBuyerCode` 的返回与编辑提交语义不变。名称不加入创建/编辑请求，不新增 DDL。
+- 前端仓库 `/Users/mac/codespace/supplychainhubweb` 的分销商详情顶部摘要与基础信息都展示 `parentBuyerName`，为空显示 `-`，不得用编码冒充名称；不另发下拉或上级详情请求。
+- `cooperationStartedAt` 保留现有毫秒时间戳响应、历史空值回落创建时间的规则和表单日期字符串提交契约，不改全局 Jackson 或日期工具。前端详情两处统一使用现有 `formatNullableDate` 显示 `YYYY-MM-DD HH:mm:ss`，兼容数值时间戳、数字字符串、日期字符串，空值或无效值显示 `-`。沿用现有工具的浏览器本地时区口径，联调在 Asia/Shanghai 验证，不能再手动加八小时；不将本次修复扩大为全站跨时区改造。前端详情响应类型同步允许 `number | string | null`。
+- 门禁覆盖直属上级名称/编码、无上级和缺失上级、真实 MySQL/Liquibase/Mapper 的组织树读取、HTTP JSON 与 OpenAPI 只读字段，以及前端两处名称/时间一致、空值与切换后无旧数据残留；实际浏览器渲染和发布后联调分别记录，不以组件测试代替实机验收。
 
 详情响应中的 `productTypes[]` 为对象数组，字段固定为 `{ id, name }`：按已保存的 `scope_kind=PRODUCT_TYPE` 范围编码关联 `sc_product_type.type_code`，`id` 取商品类型业务编码，`name` 取商品类型名称，不暴露商品类型表内部自增主键。创建/编辑请求的 `productTypes[]` 仍提交商品类型业务编码；列表响应继续返回编码数组，避免改变列表筛选与既有投影契约。
 
-分页列表行除基础档案字段外，还返回以下只读字段。数量和集合按**本次响应里可见的子树**汇总，不把被筛选掉的同级算进去：
+分页列表行除基础档案字段外，还返回以下只读字段。项目数只统计本节点；SKU 数和集合按**本次响应里可见的子树**汇总，不把被筛选掉的同级算进去：
 
 - `children`：直属下级。一级装二级，二级装三级，三级为空数组；
 - `productTypes[]`：本节点与可见下级的并集，来源仍是 `sc_buyer_category_scope` 中 `scope_kind=PRODUCT_TYPE` 的商品类型编码。`sellableCategories[]` 同样取并集，并且只读取 `scope_kind=SELLABLE`。两类范围互相独立，禁止相互推导。并集保留本节点原有顺序，再按子节点顺序追加未见过的值；
 - `cooperationModes[]`：本节点与可见下级的合作模式并集，顺序规则与品类相同；
-- `projectCount`：本节点未归档项目数，加上 `children` 已汇总的项目数。`ARCHIVED` 项目不计入；
+- `projectCount`（2026-11-05 用户确认修订）：只统计当前分销商直接关联的未归档项目，按 `sc_buyer_project.buyer_id` 归属，不累加任何层级 `children` 的项目，也不按独立结算方归属。排除 `ARCHIVED`，无关联返回 `0`；各级独立统计，不随下级分支筛选变化。继续按当前页可见节点批量读取，不增加逐行查询。回归覆盖本级无项目但下级有项目、三级与兄弟项目隔离、命中下级分支筛选，以及 SKU 汇总不变；
 - `skuCount`：本节点有效分销商品数，加上 `children` 已汇总的商品数。已移除分销商品不计入；
 - `cooperationTime`：列表展示用合作时间，与详情 `cooperationStartedAt` 取同一回显口径，来源是 `sc_buyer.cooperation_started_at`。管理端日期选择器空值常以 Unix 0 提交。`null`、Unix 0、年份 `<=1970` 视为未填：创建回落当前业务时间（Asia/Shanghai），更新忽略该字段以免用空值覆盖已有合作开始时间；列表与详情读取历史脏值时回落到 `created_at`。已填写且年份晚于 1970 的值原样回传。名称、状态、等级、联系人和更新时间不参与汇总，仍是该节点自己的值。
 
@@ -427,7 +470,7 @@ SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购�
 
 由于同一集合接口还兼容 `view=simple` 与 `view=parent-options` 投影，Java 运行时返回类型允许保持 `CommonResult<?>`；但 OpenAPI 的默认 `200` 响应必须显式声明为 `CommonResult<PageResult<BuyerListItem>>` 对应的具体文档模型，不能退化为 `CommonResultObject`。Swagger / Knife4j 的默认分页响应必须能展开 `BuyerListItem`，并展示上述全部列表字段。
 
-期初写入既有采购商唯一账本，禁止写入供应商结算账户。管理端创建不要求前端传 evidence 文件；服务端使用受控 `entry_key=ADMIN_OPENING:{buyerId}:CNY`（或等价不可伪造键）走一次性开户。已存在账户再带余额 → 与供应商相同语义的已开户错误。编辑页余额只读。
+期初写入既有采购商唯一账本，禁止写入供应商结算账户。管理端创建不要求前端传 evidence 文件；服务端使用受控 `entry_key=ADMIN_OPENING:{buyerId}:CNY`（或等价不可伪造键）走一次性开户。分销商 PUT 编辑复用 `openingBalanceCents` 设置目标总余额，差额非零时同事务追加 `ADJUSTMENT` 流水；同值不动账，冻结金额保持不变。仅改后端的详细规则见[分销商账户余额编辑详细设计](./2026-10-23-buyer-admin-balance-adjustment-design.md)，后续版本必须解决的旧页面覆盖问题见 §6.2.1。供应商编辑余额限制不变。
 
 `PATCH /supply-chain/buyers/{buyerCode}` `{ "status": "SUSPENDED"|"ACTIVE"|"BLACKLIST" }`。批量：`PATCH /supply-chain/buyers` `{ buyerCodes, status }`（暂停/恢复）。
 
@@ -451,24 +494,65 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 编号：创建时系统生成 `buyerCode`（保持现有生成规则；若无管理端生成则新增 `BYR_` 前缀，与供应商 `SPL_` 并列）。前端 mock 的 `18-001` 格式不作为后端格式。
 
+### 6.2.1 余额编辑方案的已知缺陷与后续迭代
+
+**记录日期：2026-10-23；跟踪编号：`BUYER-BALANCE-STALE-001`；状态：已知限制，本次暂缓，后续版本必须解决。** 跟踪入口见[项目待办列表](../../待办列表.md#后续版本必须解决分销商余额编辑的旧页面覆盖问题)。
+
+**适用范围与实现状态：** 用户确认余额输入表示“调整后的账户总余额”，本次仅修改后端，保持前端请求格式不变：创建时 `openingBalanceCents` 为期初余额，编辑时为目标总余额；后端对实际差额追加 `ADJUSTMENT` 流水，账户、流水与档案同事务提交，冻结金额不变。用户明确暂不处理旧页面覆盖问题，但要求记录并在后续版本解决。原后端拒绝编辑请求携带余额字段；本次实现按[分销商账户余额编辑详细设计](./2026-10-23-buyer-admin-balance-adjustment-design.md)调整，实施、自动化和部署状态分别以实际记录为准，不表示已部署。
+
+**触发场景：** 当前前端编辑页加载账户余额后，保存档案时总会提交 `openingBalanceCents`，请求不包含余额是否被主动修改的标识或账户版本。例如页面加载余额为 100 元，期间订单扣款 10 元，数据库余额变为 90 元；用户只修改联系人后保存，页面仍提交 100 元。放开编辑余额后，后端将按目标余额追加 +10 元调账流水，使总余额回到 100 元。订单扣款流水仍在，但其对总余额的影响被本次非主动调账抵消。期间发生退款、另一管理员调账，或请求已提交后响应丢失再重试，也可能产生同类覆盖。
+
+**影响与本次边界：** 后端无法仅凭目标余额区分主动调账与旧值回传。账户行锁、服务端更新时的版本 CAS 和完整流水只能保证单次写入一致，不能证明客户端基于最新账户状态操作；同值跳过也无法消除上述风险。本次按用户确认暂不增加前端修改意图、客户端账户版本或稳定操作编号协议，不得因此宣称已解决旧页面覆盖或跨交易重试幂等。
+
+**TODO（后续版本必须完成）：** 按[项目待办列表 `BUYER-BALANCE-STALE-001`](../../待办列表.md#后续版本必须解决分销商余额编辑的旧页面覆盖问题)联动当前前端仓库 `/Users/mac/codespace/supplychainhubweb`，先修订接口契约，再实现以下能力：
+
+1. 前端仅在用户主动修改余额时提交资金字段；普通档案保存不触发余额设置。
+2. 详情返回与余额一致的账户版本，余额修改请求携带预期版本；后端锁定账户后校验版本，冲突时整体回滚并要求刷新、重新确认，禁止自动用旧目标余额重试。
+3. 同一次主动调整携带稳定操作编号；后端先识别已提交操作并回放结果，再判断新操作的版本。同编号同参数不重复动账，同编号不同参数冲突。操作编号不能在每次网络重试时重新生成。
+
+**关闭缺陷的验收要求（尚未执行）：** 覆盖“加载 100 元 → 并发扣款至 90 元 → 只改联系人保存”后余额仍为 90 元且无调账流水；主动调账与订单扣款、冻结、退款或另一管理员调账竞争时，旧版本请求明确冲突且档案、余额、流水均无部分提交；主动调整在提交成功、响应丢失、随后又发生交易后按原操作编号重试，不再次设置余额或追加流水。需完成前端交互、HTTP 契约及真实 MySQL 并发/事务测试，并将联调步骤和实际结果写入 `docs/集成测试.md`；完成这些证据后才可关闭待办。
+
 ### 6.3 分销商品
 
 即 `BuyerProduct` + 该 SKU 的 L2。
 
-- `GET /supply-chain/buyers/{buyerCode}/products` 分页。可选查询参数 `productType`（动态商品类型编码，可多选）。兼容单个值；重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B` 均表示命中任一类型。省略、空白或拆分后无有效编码时不筛选；传入后只返回该分销商未移除、且关联平台 SPU 的 `productType` 落在入参集合内的分销商品。无命中返回空页。筛选不改变按 `updatedAt` 倒序，分页默认仍为 `pageNo=1`、`pageSize=20`。命中字段取列表行同源的平台 SPU，而不是供货配置。
+**禅道 188 排序修正（2026-11-04）**：本节 GET 分销商品接口统一在数据库分页前按平台 `spu_code ASC, sku_code ASC, product.id ASC` 排序，替代历史 `updatedAt DESC` 约定；普通列表、商品类型筛选、名称/分类筛选和项目选品共用该顺序，更新时间不再影响位置。复用已有 BuyerProductMapper XML 多表查询，不在当前页内存排序；普通无筛选查询用 LEFT JOIN 保留历史缺失平台主数据的有效关联，存在筛选条件时按原关联字段求交集。不新增主数据状态过滤，不改变金额、项目排除、SKU 行粒度、total 或 pageSize=-1 语义。同一 SPU 的 SKU 全局连续，但仍可能按 SKU 页大小跨页，不改为按 SPU 分页；前端继续合并当前页相邻相同 SPU，无需修改。
+
+分销商详情中已关联「分销商品」列表的「全部商品」Tab 省略 `productType`，展示当前分销商全部未移除的关联记录。档案 `productTypes[]` 只提供具体类型 Tab，选择具体 Tab 时传该类型编码；切换 Tab 重置到第一页。档案未配置、已收窄或商品真实类型已停用，都不得使已有有效关联记录从「全部商品」中消失。该规则与列表 `skuCount` 的本级有效关联统计一致；列表仍按可见子树汇总数量，详情仍只查当前分销商。本次修正仅针对分销商已关联商品列表，不变更新增选品、项目商品页面、后端筛选契约或类型停用规则，不迁移档案和商品数据。
+
+- `GET /supply-chain/buyers/{buyerCode}/products` 分页。可选查询参数 `productType`（动态商品类型编码，可多选）。兼容单个值；重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B` 均表示命中任一类型。省略、空白或拆分后无有效编码时不筛选；传入后只返回该分销商未移除、且关联平台 SPU 的 `productType` 落在入参集合内的分销商品。无命中返回空页。筛选后仍按 SPU 编码、SKU 编码升序，分页默认仍为 `pageNo=1`、`pageSize=20`。命中字段取列表行同源的平台 SPU，而不是供货配置。
 - 项目新增商品弹窗调用同一分页接口时传可选 `projectCode`。后端先校验项目存在且归属路径中的 `buyerCode`；项目不存在或不属于该分销商均返回 `PROJECT_NOT_FOUND`。只排除**该项目** `sc_project_listing.status=AVAILABLE` 所引用的 `buyer_product_id`，不排除同一分销商其它项目的商品；已移除 listing 对应商品重新可选。排除条件与 `productType` 一起在数据库分页前生效，`total` 为过滤后数量。省略或空白 `projectCode` 保持原有分销商品列表语义及响应字段，不从请求来源或会话推断项目。项目商品详情列表仍走项目商品接口。
-- 同一分页接口为项目新增商品弹窗增加可选 `keyword`（页面「商品 名称/编号」）和 `categoryCode`（页面「商品分类」）。`keyword` 去首尾空格后，对当前平台 SPU 的 `spu_name`、`spu_code` 及 SKU 的 `sku_name`、`sku_code` 做大小写不敏感的字面子串匹配，任一字段命中即可；空白不筛选，`%`、`_` 等输入按普通字符处理。`categoryCode` 是 `sc_product_category.category_code`；由 catalog 应用层的 `ProductCategoryCoverageService` 解析该类目及全部下级类目的 ID，分销商品查询不直接访问类目 Mapper，只匹配 `sc_platform_spu.primary_category_id` 落在此集合的商品。未知类目返回空页，不把类目编码当 `product_classification` 比较。两项条件与 `productType`、项目已加入商品排除条件取交集，均在数据库分页与计数前生效；`total` 为最终命中数量，排序沿用分销商品 `updated_at` 倒序。无新增条件的旧请求与金额响应保持原义。前端搜索、重置及分页直接传 `keyword`/`categoryCode`，停止对当前页做本地筛选。
+- 同一分页接口为项目新增商品弹窗增加可选 `keyword`（页面「商品 名称/编号」）和 `categoryCode`（页面「商品分类」）。`keyword` 去首尾空格后，对当前平台 SPU 的 `spu_name`、`spu_code` 及 SKU 的 `sku_name`、`sku_code` 做大小写不敏感的字面子串匹配，任一字段命中即可；空白不筛选，`%`、`_` 等输入按普通字符处理。`categoryCode` 是 `sc_product_category.category_code`；由 catalog 应用层的 `ProductCategoryCoverageService` 解析该类目及全部下级类目的 ID，分销商品查询不直接访问类目 Mapper，只匹配 `sc_platform_spu.primary_category_id` 落在此集合的商品。未知类目返回空页，不把类目编码当 `product_classification` 比较。两项条件与 `productType`、项目已加入商品排除条件取交集，均在数据库分页与计数前生效；`total` 为最终命中数量，排序统一为 SPU 编码、SKU 编码升序。无新增条件的旧请求除排序外与金额响应保持原义。前端搜索、重置及分页直接传 `keyword`/`categoryCode`，停止对当前页做本地筛选。
 - `POST /supply-chain/buyers/{buyerCode}/products` body `{ items: [...] }` 从标品关联；已存在则 `BUYER_PRODUCT_DUPLICATE`。新增分销商品弹窗的选品列表走 `GET /supply-chain/products/management-page`，并传入 `buyerCode` 排除未移除商品；「全部商品」由调用方把该分销商档案中的商品类型编码放进 `productType`。每行可带可选 `pricing`，字段与 `PUT /buyers/{buyerCode}/products/pricing` 的覆盖组相同。`pricing` 省略时只关联并按商品默认定价初始化；传入时在同一事务内保存分销商通用定价。任一条缺少平台默认定价时整单回滚，返回 `PLATFORM_DEFAULT_PRICING_MISSING`。销售价与服务费仍可标记继承。
 - `PATCH /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}` 改价（写/清 L2 覆盖，body 含 `l2AdjustMode` 等）
 - `DELETE /supply-chain/buyers/{buyerCode}/products/{buyerProductCode}` 逻辑移除（不再出现在列表；已发布项目目录不回放删除，新项目不得再选）
 
 列表列：SPU/SKU、SPU 三码、`marketPriceCents`（平台 SKU 市场划线价/吊牌价）、`suggestedSalePriceCents`（平台 SKU 销售建议价，取 `sc_platform_sku.suggested_sale_price`，0 为有效值）、`suggestPriceCents`（历史 L1 兼容字段，仍只取旧 L1）、`platformBasePriceCents`（项目旧调价模式的 B 端平台基价）、`pricingRule`、`taxIncluded`、`taxRateCode`、`taxRateDisplay`、`distPriceCents`、`projectPriceCents`、`finalPriceCents`、`priceSource`、`projectPriceCovered`。`platformBasePriceCents` 在当前分销商通用定价版本存在时取该版本引用的平台默认定价版本 `distribution_price_cents`，不得与另一个平台版本混读；没有通用版本的历史行取旧 L1。自通用定价启用后，`distPriceCents`、`pricingRule` 及 `finalPriceCents` 的分销商层输入优先取分销商 SKU 当前通用定价版本；仅当前通用版本缺失的历史行回退旧 L1/L2 链。通用版本存在但分销价或平台版本引用缺失时，列表当前分销价留空，无 L3 覆盖时最终价也留空，不回退旧价；旧 `suggestPriceCents` 仍可独立回显历史 L1。`pricingRule` 对通用定价展示“继承商品默认 / 等于市场价 / 自定义公式”，旧链仍兼容“继承L1 / 等于L1 / 自定义公式”。项目覆盖与最终价的详细优先级、税务快照及历史回退规则见 `docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#6-管理端接口`。列表不计算、不返回不含税分销价或税额字段。
 
+分销商已关联商品列表与改价弹窗的当前规则说明，自 2026-10-24 起优先按当前版本原始 `buyerPricingConfig.distributionRule` 展示完整公式；继承时只显示「继承商品默认」，无完整覆盖规则时回退 `pricingRule`，不根据金额倒推。类型/分类中的分类编码通过已有字典或分类管理树映射为名称，未知编码保留，名称查询失败不清空商品列表。具体格式、继承与历史兼容边界见 `docs/superpowers/specs/2026-10-24-distributor-product-display-design.md`。
+
 项目新增商品弹窗的“销售建议价”列展示 `suggestedSalePriceCents`；调价公式与“等于 L1”的 B 端基数展示 `platformBasePriceCents`，文案标为“平台默认分销价”，不得将 C 端销售建议价或市场价代入结算公式。旧 `suggestPriceCents` JSON 字段保留原义，避免存量调用方静默改价。
 
 `displayThresholdPercent` 可存（利润空间低于该百分比时 C 端隐藏的配置），**本轮不实现 C 端隐藏消费**，只落库。新增时省略则落空；改价时省略则不改该列。传入时必须是 0～100 的整数，否则 `L2_OVERRIDE_INVALID`。
 
 前端未传 `l2AdjustMode` 时默认 `FOLLOW_TEMPLATE`。页面默认选项「按分销价=销售建议价」必须显式传 `EQUAL_L1`，覆盖值取当前 `suggestPriceCents`（L1），禁止用 `marketPriceCents`。
+
+#### 6.3.1 当前通用定价编辑快照（2026-10-14 修复）
+
+分销商品列表追加 `currentPricingVersionId`、`pricingStatus`、`buyerPricingConfig`，从当前分销通用
+定价版本读取原始五组继承/覆盖配置，用于编辑无损往返。`pricingStatus` 取同次读取的定价身份状态，
+不把旧版本 READY 当成身份 RECALCULATING 时的当前状态。配置形状与项目原始配置相同，包含五组
+`xxxInherited` 和对应规则；隐藏组分别返回原始 `distributionThresholdPercent`、
+`salesThresholdPercent`，不是有效最大阈值。`sourceBuyerPricingVersionId` 仍表示目录快照来源。
+旧 `displayThresholdPercent` 保持整数兼容语义，不用于新弹窗回填。
+
+无当前指针明确返回 null 版本、UNPRICED、null 配置；存在版本但原始 JSON 空白/无效、配置缺损或
+版本归属不匹配时读取失败，不伪装全继承。前端对旧服务字段缺失和读取失败阻止保存；确认 UNPRICED
+时显式展示初始化继承流程。编辑按结构回填公式，保留未展示的销售价/服务费和销售区隐藏阈值；
+分销价、隐藏组与税务提供显式继承开关，不把空输入当成继承。税务覆盖不含税时仍提交 NON_TAXABLE。
+保存仍走 `PUT /buyers/{buyerCode}/products/pricing`，完整五组提交并沿用已提交/目录刷新结果契约。
+该修复不改变共享新增选品表单的创建语义，无 DDL/旧列双写/历史迁移。
+详见 `docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#63-分销商品原始配置回显与无损编辑2026-10-14-修复`。
 
 ### 6.4 开票信息
 
@@ -481,13 +565,15 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 ### 7.1 档案
 
+结算方身份、启动后不可变性、历史回填与资金链路以 [项目独立结算方设计](./2026-10-14-project-settlement-buyer-design.md) 为准；列表/详情返回 `settlementBuyerCode` 和 `settlementBuyerName`。
+
 `GET /supply-chain/projects` 筛选：`projectName`、`projectCode`、`status[]`、`buyerCode`、`projectType[]`、`periodFrom`/`periodTo`。
 
 `GET /supply-chain/projects?view=simple`：名称/编号下拉。
 
-普通分页列表每行返回只读 `skuCount` 和 `projectPriceSkuCount`，与项目详情采用同一统计口径：只统计该项目 `status=AVAILABLE` 的项目商品；项目定价覆盖按当前通用定价版本显式覆盖分销价或旧冻结版本 L3 取并集，同一 SKU 只计一次。列表仅对本页项目批量读取商品、定价身份及当前版本，不逐卡调用详情，也不把缺失字段显示成真实的零。
+普通分页列表每行返回只读 `skuCount` 和 `projectPriceSkuCount`，与项目详情采用同一统计口径：只统计该项目 `status=AVAILABLE` 的项目商品；当前通用定价版本显式覆盖分销价才计为专属价，当前继承盖过旧 L3，仅无通用当前版本时兼容旧冻结 L3，同一 SKU 只计一次（取价规则见 §7.2）。列表仅对本页项目批量读取商品、定价身份及当前版本，不逐卡调用详情，也不把缺失字段显示成真实的零。
 
-`GET /supply-chain/projects/{projectCode}`、`POST /supply-chain/projects`、`PUT /supply-chain/projects/{projectCode}`：`projectName`、`buyerCode`、`projectType`、`startDate`、`endDate`、`settlementPartyType`（仅 `DISTRIBUTOR`）、`description`（≤500）。创建允许 `DRAFT` 或 `ACTIVE`（`POST` body 可带 `status`）；整档更新 body 可选带 `status`，未传时保持原状态，传入时按第 4.2 节状态机执行迁移，目标状态与当前状态相同时按幂等保存处理。`skuCount`、`projectPriceSkuCount` 只读统计。
+`GET /supply-chain/projects/{projectCode}`、`POST /supply-chain/projects`、`PUT /supply-chain/projects/{projectCode}`：`projectName`、`buyerCode`、`projectType`、`startDate`、`endDate`、`settlementPartyType`（仅 `DISTRIBUTOR`）、`settlementBuyerCode`（独立结算方；创建省略默认关联方、更新省略保持原值）、`description`（≤500）。创建允许 `DRAFT` 或 `ACTIVE`（`POST` body 可带 `status`）；整档更新 body 可选带 `status`，未传时保持原状态，传入时按第 4.2 节状态机执行迁移，目标状态与当前状态相同时按幂等保存处理。`skuCount`、`projectPriceSkuCount` 只读统计。
 
 `catalogMode` 默认 `MANAGED`，本批页面不展示。`appId`/`appKey` 本批不返回（避免密钥进入管理端列表）。
 
@@ -500,18 +586,26 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 即 `ProjectListing` + L3 覆盖。
 
 - `GET /supply-chain/projects/{projectCode}` 详情增加关联分销商档案配置的 `productTypes[]`（`{id,name}`），名称与分销商详情同源；由项目查询权限返回，避免项目页面额外依赖分销商查询权限。项目详情「分销商品」展示「全部商品」及这些商品类型 Tab。「全部商品」传全部非空类型编码，档案未配置类型时省略筛选参数。切换 Tab 时重置到第一页，说明区、商品列表及新增按钮仍在原位置；本次不改新增商品弹窗。
-- 项目商品分页新增可选 `productType`（动态类型编码，单值、重复键或逗号拼接均可，命中任一类型）；省略、空白或拆分后无有效编码时不筛选。服务端先限定当前项目未移除 listing，再沿 `buyer_product_id → platform_sku_id → platform_spu.product_type` 在数据库分页前筛选，`total` 与分页均按筛选后的集合计算，排序仍按 listing `updated_at` 倒序；沿用 `pageSize=-1` 不分页时返回全部命中行及其真实 `total`。类型来自平台 SPU，不使用分销商档案类型替代商品真实类型；无命中返回空页。不传类型时筛选、分页和原有金额字段口径保持不变。
+- 项目商品分页新增可选 `productType`（动态类型编码，单值、重复键或逗号拼接均可，命中任一类型）；省略、空白或拆分后无有效编码时不筛选。服务端先限定当前项目未移除 listing，再沿 `buyer_product_id → platform_sku_id → platform_spu.product_type` 在数据库分页前筛选，`total` 与分页均按筛选后的集合计算；沿用 `pageSize=-1` 不分页时返回全部命中行及其真实 `total`。类型来自平台 SPU，不使用分销商档案类型替代商品真实类型；无命中返回空页。不传类型时筛选、分页和原有金额字段口径保持不变。
+- 项目详情分销商品统一目录排序（2026-11-05）：普通查询、类型筛选及全量查询均在数据库分页前按 `spu.spu_code ASC, sku.sku_code ASC, listing.id ASC` 排序，不按更新时间、内部 SPU/SKU 主键或 listing 编码排序，也不在当前页内重排。继续按 listing/SKU 行分页，同一 SPU 可以跨页；前端沿接口顺序合并本页相邻 SPU，无需修改。普通查询用 LEFT JOIN 保留缺少分销商品、SKU 或 SPU 主数据的历史 listing，空编码遵循 MySQL ASC 的 NULL 在前规则，再以 listing 主键稳定排序；传类型时仍仅返回命中类型的行。关联不新增分销商品或平台商品状态过滤，不改变项目归属、移除过滤、总数、金额、继承和冻结快照；不新增字段、索引或数据库迁移。
 - 项目新增商品待选分页使用 `GET /supply-chain/buyers/{buyerCode}/products?projectCode={projectCode}`；由服务端按项目排除已加入商品并保持当前分销价等列表字段，不在前端用当前页项目商品过滤。
 - `POST /supply-chain/projects/{projectCode}/products` body `{ items: [...] }`：SKU 必须已是所属 Buyer 的未移除分销商品，否则 `PROJECT_SKU_NOT_IN_BUYER_CATALOG`。默认 `l3AdjustMode=FOLLOW_L2`（不写 L3）。批量配置可同时带 L3。
 - 每个 `items[]` 可选带 `pricing`，字段沿用新增分销商品的五组继承/覆盖请求，含 `distributionHideThresholdPercent` 与税务字段；省略时初始化全继承项目通用定价，传入时在新增 listing 的同一供应链事务内保存项目通用定价，任一行定价失败整批回滚。`pricing.distributionInherited=false` 且规则完整时，当前项目通用定价版本的 `distribution_price_cents` 是该 SKU 的项目专属价。旧 `l3AdjustMode` 与行内通用定价不得在同一行同时使用，避免两套 L3 来源冲突。
+- 2026-10-23 用户确认的恢复边界：上述省略 `pricing` 的全继承规则包含已移除商品的重新添加，分销价、销售价、服务费、利润隐藏、税务五组全部恢复继承，旧项目规则不再生效；listing、身份与历史版本保留。仍有效的商品重复添加不清除既有覆盖；重新添加显式传入 `pricing` 时以本次配置为准。重置与整批保存同事务，不修改历史订单或自动修复现有有效商品；事务与级联顺序见 `2026-09-15-generic-batch-pricing-design.md` §5.2。
 - `PATCH /supply-chain/projects/{projectCode}/products/{listingCode}` 改价（写/清 L3，发新 `ProjectListingVersion`）
 - `DELETE /supply-chain/projects/{projectCode}/products/{listingCode}` 逻辑移除（目录项不再可采购；历史订单仍读冻结版本）
 
 新增即对项目可采购（等价上架）。项目商品行沿 `listing.buyer_product_id → sc_buyer_product.platform_sku_id → sc_platform_sku.spu_id → sc_platform_spu` 增补 `spuCode`、`spuName`、`productType`、`productTypeName`、`productClassification`、`categoryName`、`marketPriceCents`：SPU 编码、名称、类型编码、供货命中分类码取当前 SPU 主数据；类型名称取 `sc_product_type.type_name`；分类显示名称取 SPU 主类目 `sc_product_category.category_name`；市场价取当前 SKU 的 `market_price`（市场划线价/吊牌价，CNY 分），不得由 `suggested_sale_price`、旧 L1 或 B 端分销价推算。关联主数据缺失时对应展示字段返回空值，0 分市场价是有效值；类型名称或类目名称缺失时保留编码供页面兜底显示。只增加列表展示字段，不改价格计算和冻结版本。列表原有金额：`suggestPriceCents`（历史 L1 兼容）、`suggestedSalePriceCents`（C 端 SKU 建议价）、`platformBasePriceCents`（B 端项目调价基数）、`distPriceCents`（当前有效分销价）、`projectPriceCents`、`finalPriceCents`、`priceSource`、`projectPriceCovered`。保留 `l3AdjustMode=EQUAL_L1` 请求枚举，但页面文案改为“等于平台默认分销价”；`CUSTOM` 以同一 B 端基数计算。
 
-项目商品当前通用定价版本明确覆盖分销价（`distributionInherited=false`）时，列表 `projectPriceCents` 与 `finalPriceCents` 取该版本的 `distribution_price_cents`，`priceSource=L3`、`projectPriceCovered=true`；若计算结果因依赖缺失为空，金额保持空值，不回退旧冻结价。通用版本全继承时，旧冻结金额字段仍按原语义读取，旧 L3 覆盖仍显示为专属价。`projectPriceSkuCount` 与列表采用同一覆盖判断，对通用覆盖与旧 L3 取并集，每个 listing 只计一次。此处读取版本快照，不重算价格或改写历史订单。
+项目商品列表取价（2026-11-05 修订）：当前通用定价版本明确覆盖分销价（`distributionInherited=false`）时，`projectPriceCents` 与 `finalPriceCents` 取该版本的 `distribution_price_cents`，`priceSource=L3`、`projectPriceCovered=true`；若计算结果因依赖缺失为空，金额保持空值，不回退旧冻结价。已有当前通用版本且分销价继承时，忽略旧冻结 L3 标记；没有当前通用版本的历史行才兼容旧 L3 专属价。除此之外，无专属价的 `finalPriceCents=distPriceCents`，来源层级取当前上级分销价来源，`projectPriceCents=null`。零价有效、缺价保持空值，不以旧冻结金额兜底。`projectPriceSkuCount` 与列表采用同一覆盖判断，每个 listing 只计一次。只改变管理端只读投影，不重算、不写入价格版本；下单首冻、永久报价、历史订单和资金逻辑不变。
 
-项目商品分页行追加 `projectPricingConfig`：返回该 listing 的 `sc_project_sku_pricing.current_version_id` 所指向版本的 `override_json`，映射为与 `ProjectOverrides` 同字段、同值的强类型响应对象。对象保留分销价、销售价、服务费、利润隐藏、税务五组各自的 `*Inherited` 开关和覆盖规则；税务返回服务端归一化并保存后的元数据。已有综合定价版本且全部继承时返回五组 `*Inherited=true` 的对象；没有当前综合定价版本的历史行返回 `null`，不得以旧 `ProjectListingVersion` 猜测通用规则。只读取当前指针，不按最大版本号选取，也不以 `effective_config_json` 中的继承结果冒充项目覆盖配置；当前指针悬空、版本不属于该定价身份或 JSON 损坏时应报错，不静默降级。先限定项目并分页 listing，再批量读取本页定价身份与当前版本，避免逐行增加查询。此字段只增补查询响应，原有冻结价字段及订单快照语义不变；读取不触发重算、版本发布或外部字典调用。
+定价来源名称（2026-10-16 增补，2026-11-05 对齐当前配置优先级）：`GET /supply-chain/projects/{projectCode}/products` 每行追加只读字符串 `priceSourceName`，供项目详情「分销商品」列表展示。沿用本节 `projectPriceCovered` 的判断：当前通用分销价显式覆盖，或无当前通用版本且历史冻结版本为 L3 时，返回当前项目的 `projectName`；否则返回项目关联分销商（`sc_buyer_project.buyer_id → sc_buyer.id`）的 `buyerName`，与其组织等级无关。只覆盖销售价、服务费、利润隐藏或税务不构成项目专属分销价；金额相同、为 0 或暂时为空均不改变来源主体判断。项目名称或关联分销商主数据缺失时该字段为空，不用编号、上级名称或“平台默认定价”猜测补齐。关联分销商在非空分页内至多读取一次，空页不读取。`priceSource` 与当前展示价格同源，分页、过滤、选品约束及不可售判定不变，不触发重算、写入或外部调用。OpenAPI 字段说明、响应示例与运行时 JSON 同步对齐。
+
+项目详情「分销商品」前端配套（2026-10-18 确认）：在商品列表增加「定价来源」列，直接显示该行 `priceSourceName`；为空时显示 `-`。该字段是来源主体名称，不是 `priceSource` 的 L1/L2/L3 层级码。前端不根据金额、项目覆盖标记或组织树重新判定来源；用户确认“对应层级分销商”即该项目关联的分销商。新增列不改变筛选、分页、价格或保存操作。
+
+项目专属规则空态（2026-11-05 修订，替代禅道 179 默认文案方案）：`pricingRule` 保留只读可空字段以兼容接口，但返回 `null`，不再返回“分销价=建议销售价”。前端仅在 `projectPriceCovered=true` 且当前配置 `distributionInherited=false` 时展示该项目的 `distributionRule`；无专属价显示原空态 `-`，即使继承组保留了非空规则也不得展示。仅配置税务等其它分组不构成分销价覆盖。不向原始配置填充默认规则，历史无通用配置行不猜测公式。运行时 JSON、OpenAPI 字段说明和响应示例同步对齐。
+
+项目商品分页行追加 `projectPricingConfig`：返回该 listing 的 `sc_project_sku_pricing.current_version_id` 所指向版本的 `override_json`，映射为与 `ProjectOverrides` 同字段、同值的强类型响应对象。对象保留分销价、销售价、服务费、利润隐藏、税务五组各自的 `*Inherited` 开关和覆盖规则；税务返回服务端归一化并保存后的元数据。已有综合定价版本且全部继承时返回五组 `*Inherited=true` 的对象；没有当前综合定价版本的历史行返回 `null`，不得以旧 `ProjectListingVersion` 猜测通用规则。只读取当前指针，不按最大版本号选取，也不以 `effective_config_json` 中的继承结果冒充项目覆盖配置；当前指针悬空、版本不属于该定价身份或 JSON 损坏时应报错，不静默降级。先限定项目并分页 listing，再批量读取本页定价身份与当前版本，避免逐行增加查询。原始覆盖配置不随展示转换；金额按本节当前价格投影规则返回，持久化冻结记录及订单快照不变；读取不触发重算、版本发布或外部字典调用。
 
 该 GET 的 OpenAPI/Swagger 响应须提供具体的 `code`、`msg`、`data.total`、`data.list[]` 模型，列表每个字段均有业务说明；`projectPricingConfig` 的实际 Java 响应字段直接使用带注解的强类型模型，不依赖 `@Schema(implementation=...)` 将领域记录伪装为另一种类型。Swagger 必须展开五组继承标记、覆盖规则以及公式、服务费、利润隐藏和税务的子字段，说明 `true` 继承直接上游、`false` 使用该组覆盖。继承组的规则通常为 `null`，但分销价、销售价、服务费和利润隐藏组若提交时同时带有规则，保存记录可能保留该规则；响应须原样回显，而价格计算会忽略该组规则。税务组经请求归一化后，继承时元数据为 `null`。公式说明 `(基数 × percentage / 100) operator operand`、基数和运算符枚举、加减的元与乘除系数单位；服务费说明以商品小计为基数；利润隐藏说明百分数与阈值范围；税务说明是否含税、字典编码与保存时解析的名称。文档专用外层响应模型只描述现有 JSON 契约，不改变接口签名或保存逻辑；契约测试校验实际字段类型、生成的 schema 与序列化 JSON 一致，避免 Knife4j 将泛型分页响应或嵌套配置展示为无具体字段的对象。
 
@@ -555,7 +649,7 @@ O2O / INSTORE 仍 `buyerSettlementAmount = channelPayAmount`，不读三级价�
 | `PROJECT_STATUS_INVALID` | 非法项目状态迁移 |
 | `PROJECT_SKU_NOT_IN_BUYER_CATALOG` | 项目 SKU 不是该分销商的分销商品 |
 | `SUPPLY_SCOPE_MODE_INVALID` | 供货配置模式集合为空或含未知值 |
-| `BUYER_OPENING_ALREADY_DONE` | 分销商期初已入账，禁止再改余额字段 |
+| `BUYER_OPENING_ALREADY_DONE` | 历史错误码保留；分销商 PUT 已按 2026-10-23 设计允许编辑余额，不再抛此错误 |
 | `BUYER_CREDIT_CODE_DUPLICATE` | 公司名称+统一社会信用代码联合重复 |
 | `INVOICE_FIELD_INVALID` | 开票信息字段不完整或与抬头类型冲突 |
 | `SUPPLIER_CODE_REQUIRED` | 排除已添加供应商品时必须指定供应商（`excludeAddedSupplierOffers=true` 但 `supplierCode` 空白） |
@@ -575,7 +669,7 @@ O2O / INSTORE 仍 `buyerSettlementAmount = channelPayAmount`，不读三级价�
 `*IntegrationTest`：
 
 - 供应商创建期初、编辑再带余额被拒。
-- 供货配置收窄不改已发布 Offer，阻止新关联。
+- 供货配置类型或分类变更保存时，原配置对应的全部未退役 Offer 置为 `RETIRED`，改回不恢复；即使新分类或其它配置仍覆盖也移除，重新选品产生新 Offer。原样保存及仅模式、数量、可售品类变化不误退役；配置或定价失败整笔回滚，保留历史履约版本与订单冻结数据。
 - 合作商品 `POST .../offers` 后状态为 `PUBLISHED`。
 - 分销商品改价写 L2 覆盖；项目 listing 冻结后改 L2 不影响在途单。
 - 项目 batch SKU 无 BuyerProduct 时失败。

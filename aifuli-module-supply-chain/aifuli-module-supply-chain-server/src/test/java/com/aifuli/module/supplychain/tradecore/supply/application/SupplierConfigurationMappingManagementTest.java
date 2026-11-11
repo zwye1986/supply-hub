@@ -53,6 +53,20 @@ class SupplierConfigurationMappingManagementTest {
     @InjectMocks private SupplierConfigurationCommandService command;
     @InjectMocks private SupplierConfigurationQueryService query;
 
+    /** LX 空模板不允许初始化或追加，也不会写入任意一张映射表。 */
+    @Test
+    void movieLxHasNoMappingWriteActions() {
+        draft(new com.aifuli.module.supplychain.supplieradapter.metadata.MovieLxV1Metadata());
+        assertThat(view().path("initializeAllowed").asBoolean()).isFalse();
+        assertThatThrownBy(() -> command.initializeMappings(VERSION_ID, 1L))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("没有可初始化");
+        assertThatThrownBy(() -> command.addStatusMapping(statusCommand())).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> command.addErrorCodeMapping(errorCommand("RETRY_SAFE", true)))
+                .isInstanceOf(IllegalStateException.class);
+        noInsert();
+        verify(versionMapper, never()).updateById(any(SupplierConnectorVersionDO.class));
+    }
+
     @Test
     void huashengStatusAppendIsRejectedBeforeInsert() {
         draft(new HuashengOrderV1Metadata());

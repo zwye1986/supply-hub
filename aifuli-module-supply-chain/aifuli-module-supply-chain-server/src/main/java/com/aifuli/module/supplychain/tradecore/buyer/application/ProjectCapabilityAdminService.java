@@ -27,9 +27,10 @@ import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.ex
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.*;
 
 /**
- * 项目业务接入授权，与应用凭证分离。只写标准商品能力；关闭保留历史行供摘要查询授权。
+ * 项目业务接入授权，与应用凭证分离。标准商品与电影独立开关、版本和审计。
  * 项目→能力当前读锁序、版本 CAS 与追加审计同事务，不调用供应商、不改订单或资金。
  * 设计见 docs/superpowers/specs/2026-10-12-project-standard-product-capability-design.md#2-持久化与并发。
+ * 电影能力设计见 docs/superpowers/specs/2026-11-06-movie-toc-query-design.md §5。
  */
 @Service
 @Slf4j
@@ -39,13 +40,14 @@ public class ProjectCapabilityAdminService {
     private static final String STANDARD_PRODUCT = ProjectAuthOperations.CAPABILITY_STANDARD_PRODUCT;
     private static final String O2O = "O2O";
     private static final String INSTORE = "INSTORE";
-    private static final List<String> CAPABILITIES = List.of(STANDARD_PRODUCT, O2O, INSTORE);
+    private static final List<String> CAPABILITIES = List.of(STANDARD_PRODUCT, O2O, INSTORE,
+            ProjectAuthOperations.CAPABILITY_MOVIE);
     private final BuyerProjectMapper projectMapper;
     private final ProjectCapabilityMapper capabilityMapper;
     private final ProjectCapabilityAuditMapper auditMapper;
     private final SupplyChainDatabaseClock databaseClock;
 
-    /** 三类能力只读展示；旧能力无审计时不编造开通人。 */
+    /** 四类能力只读展示；旧能力无审计时不编造开通人。 */
     @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true)
     public List<CapabilityView> list(String projectCode) {
         BuyerProjectDO project = projectMapper.selectByProjectCode(projectCode);
@@ -62,7 +64,7 @@ public class ProjectCapabilityAdminService {
     /** 开启只要求项目 ACTIVE；商品、价格、路由与凭证准入继续由各自边界负责。 */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public ChangeResult enable(String projectCode, Long expectedVersion, Long operatorId) {
-        return change(projectCode, expectedVersion, ProjectAuthStatus.ENABLED, null, operatorId);
+        return change(projectCode, STANDARD_PRODUCT, expectedVersion, ProjectAuthStatus.ENABLED, null, operatorId);
     }
 
     /** 关闭不限项目状态，但必须确认并说明原因；无能力行时不制造历史查单权。 */
@@ -71,10 +73,28 @@ public class ProjectCapabilityAdminService {
         if (!confirmed || reason == null || reason.isBlank() || reason.trim().length() > 256) {
             throw exception(PROJECT_CAPABILITY_CONFIRMATION_REQUIRED);
         }
-        return change(projectCode, expectedVersion, ProjectAuthStatus.SUSPENDED, reason.trim(), operatorId);
+        return change(projectCode, STANDARD_PRODUCT, expectedVersion, ProjectAuthStatus.SUSPENDED, reason.trim(), operatorId);
     }
 
-    private ChangeResult change(String projectCode, Long expectedVersion, ProjectAuthStatus target,
+    /** 开启电影浏览，复用项目锁、版本 CAS 和追加审计，不授予标准商品能力。 */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
+    public ChangeResult enableMovie(String projectCode, Long expectedVersion, Long operatorId) {
+        return change(projectCode, ProjectAuthOperations.CAPABILITY_MOVIE, expectedVersion,
+                ProjectAuthStatus.ENABLED, null, operatorId);
+    }
+
+    /** 关闭电影浏览不保留任何电影历史查询权，确认与原因沿用既有管理合同。 */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
+    public ChangeResult disableMovie(String projectCode, Long expectedVersion, boolean confirmed,
+                                     String reason, Long operatorId) {
+        if (!confirmed || reason == null || reason.isBlank() || reason.trim().length() > 256) {
+            throw exception(PROJECT_CAPABILITY_CONFIRMATION_REQUIRED);
+        }
+        return change(projectCode, ProjectAuthOperations.CAPABILITY_MOVIE, expectedVersion,
+                ProjectAuthStatus.SUSPENDED, reason.trim(), operatorId);
+    }
+
+    private ChangeResult change(String projectCode, String capabilityCode, Long expectedVersion, ProjectAuthStatus target,
                                 String reason, Long operatorId) {
         Objects.requireNonNull(operatorId, "项目能力操作人不能为空");
         BuyerProjectDO project = projectMapper.selectByProjectCodeForUpdate(projectCode);
@@ -82,7 +102,7 @@ public class ProjectCapabilityAdminService {
         if (target == ProjectAuthStatus.ENABLED && !Objects.equals(project.getStatus(), BuyerProjectStatus.ACTIVE.getCode())) {
             throw exception(PROJECT_STATUS_INVALID);
         }
-        ProjectCapabilityDO row = capabilityMapper.selectByProjectIdAndCodeForUpdate(project.getId(), STANDARD_PRODUCT);
+        ProjectCapabilityDO row = capabilityMapper.selectByProjectIdAndCodeForUpdate(project.getId(), capabilityCode);
         if (expectedVersion != null && expectedVersion < 0
                 || !Objects.equals(expectedVersion, row == null ? null : row.getVersion())) {
             throw exception(PROJECT_CAPABILITY_VERSION_CONFLICT);
@@ -100,7 +120,7 @@ public class ProjectCapabilityAdminService {
         if (row == null) {
             row = new ProjectCapabilityDO();
             row.setProjectId(project.getId());
-            row.setCapabilityCode(STANDARD_PRODUCT);
+            row.setCapabilityCode(capabilityCode);
             row.setStatus(target.code());
             row.setVersion(version);
             row.setCreatedAt(now);
@@ -114,7 +134,7 @@ public class ProjectCapabilityAdminService {
         }
         ProjectCapabilityAuditDO audit = new ProjectCapabilityAuditDO();
         audit.setProjectId(project.getId());
-        audit.setCapabilityCode(STANDARD_PRODUCT);
+        audit.setCapabilityCode(capabilityCode);
         audit.setBeforeStatus(before);
         audit.setAfterStatus(target.code());
         audit.setCapabilityVersion(version);
@@ -126,7 +146,7 @@ public class ProjectCapabilityAdminService {
             @Override
             public void afterCommit() {
                 log.info("[projectCapabilityChange][项目接入能力变更已提交] projectCode={}, capabilityCode={}, status={}, version={}, operatorId={}",
-                        projectCode, STANDARD_PRODUCT, target.code(), version, operatorId);
+                        projectCode, capabilityCode, target.code(), version, operatorId);
             }
         });
         return new ChangeResult(true);
@@ -142,7 +162,7 @@ public class ProjectCapabilityAdminService {
         if (affected != 1) throw exception(PROJECT_CAPABILITY_VERSION_CONFLICT);
     }
 
-    private enum CapabilityState { NOT_ENABLED, ENABLED, DISABLED }
+    public enum CapabilityState { NOT_ENABLED, ENABLED, DISABLED }
 
     /** 管理展示状态不等于商品可售；version 无行为空，用于首次开通的并发比较。 */
     public record CapabilityView(String capabilityCode, String status, Long version,

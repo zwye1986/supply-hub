@@ -12,8 +12,8 @@ import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.ex
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SKU_NOT_SALEABLE;
 
 /**
- * 平台商品有效可售状态校验，统一执行 SPU 与 SKU 双亲判断。
- * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#31-spu-与-sku-状态解耦与有效可售计算}。
+ * 平台 SKU 是唯一销售开关；父 SPU 只负责资料存在、归属与归档保护。
+ * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#31-sku-是唯一平台上下架状态}。
  */
 @Service
 @RequiredArgsConstructor
@@ -43,8 +43,9 @@ public class ProductSellabilityService {
 
     public boolean isSellable(PlatformSkuDO sku, PlatformSpuDO spu) {
         return sku != null && spu != null
+                && java.util.Objects.equals(sku.getSpuId(), spu.getId())
                 && sku.getStatus() != null && sku.getStatus() == CatalogEntityStatus.ACTIVE.getCode()
-                && spu.getStatus() != null && spu.getStatus() == CatalogEntityStatus.ACTIVE.getCode();
+                && spu.getStatus() != null && spu.getStatus() != CatalogEntityStatus.ARCHIVED.getCode();
     }
 
     private SellableProduct requireSellableInternal(PlatformSkuDO sku) {

@@ -3,8 +3,32 @@
 独立启动类：`com.aifuli.module.movie.MovieServerApplication`。默认服务名 `movie-server`，默认端口 `58191`。
 模块只扫描 `com.aifuli.module.movie`，不加入商城聚合应用；平台主数据没有商城 `tenant_id`。
 
-已实现六张主数据/Mapping 表的 DO 与 Mapper、JC/JY/LX 主数据与排期同步、多账号配置、MongoDB 快照写入和在售查询。安全配置仅开放 `/actuator/health`，其余请求拒绝访问。
-业务 RPC、实时验座报价与出票流程尚未实现。
+已实现六张主数据/Mapping 表的 DO 与 Mapper、JC/JY/LX 主数据与排期同步、多账号配置、MongoDB 快照写入，以及下述八项供给查询。电影安全链开放健康检查与受独立令牌保护的八个查询 RPC。
+实时验座报价与出票流程尚未实现。
+
+## ToC 供给查询（2026-11-06）
+
+接入应用服务端通过网关调用 `/open-api/movie/v1`，中台复用项目 HMAC 验签、防重放和 MOVIE 能力校验后，使用 `MovieBrowseApi` 调用独立电影进程；应用密钥不得放在浏览器或客户端。详细参数、字段及语义见 [电影 ToC 查询设计](../docs/superpowers/specs/2026-11-06-movie-toc-query-design.md)。
+
+以下接口均为 **POST + application/json**，参数放在原始签名正文，拒绝非空 query string。契约版本 `1.0.0`，用户/渠道 scope 留空。
+
+| 路径后缀 | 操作码 | 必填参数 |
+| --- | --- | --- |
+| `/cities/list` | `MOVIE_CITY_LIST` | `{}` |
+| `/films/hot` | `MOVIE_FILM_HOT_LIST` | `cityCode` |
+| `/films/soon` | `MOVIE_FILM_SOON_LIST` | `cityCode` |
+| `/films/detail` | `MOVIE_FILM_DETAIL` | `filmCode` |
+| `/cinemas/list` | `MOVIE_CINEMA_LIST` | `cityCode` |
+| `/cinemas/detail` | `MOVIE_CINEMA_DETAIL` | `cinemaCode` |
+| `/cinemas/schedules` | `MOVIE_CINEMA_SCHEDULE_LIST` | `cinemaCode`、`showDate` |
+| `/films/shows` | `MOVIE_FILM_SHOW_LIST` | `cityCode`、`filmCode`、`showDate` |
+
+影片、影院与场次列表支持 `pageNo`/`pageSize`，默认1/20，最大每页100；影院列表支持关键词、行政区、影片及日期筛选。热映要求城市中有在售排期，待映读取上架待映主数据，保留尚未排片的影片。场次按 `showGroupId` 去重，`standardSalePriceYuan` 取当前有效供给最低 `netPrice`，单位人民币元；供应商成本和账号不对外返回。日期为 `yyyy-MM-dd`，开场/散场/停售时间为 ISO 字符串，语义时区 Asia/Shanghai，保留毫秒精度。
+
+部署顺序：先执行供应链 Liquibase `072-project-movie-capability`，再通过项目能力管理的 `/movie/enable` 为所需项目开通 MOVIE；未开通时失败关闭，不自动授予存量项目。电影与中台配置相同的 `MOVIE_BROWSE_RPC_TOKEN`（32..512字符），与供给配置 RPC 令牌分开。电影端默认 `movie.browse.rpc-require-https=true`；中台通过 `spring.cloud.openfeign.client.config.movieBrowse.url` 配置受控 HTTPS 地址，或使用支持 HTTPS 的服务发现配置。仅受控本地 HTTP 联调才在电影端显式关闭 HTTPS 要求。
+
+两端模板分别为 `script/deploy/movie/movie-server-{local,test}.yaml` 与 `supply-chain-movie-config.yaml`。内部前缀 `/rpc-api/movie/browse` 不经过公网网关开放。此次不创建电影表或变更既有 MongoDB 索引；真实数据库、能力开通和全链路签名联调清单见 `docs/集成测试.md` 的“电影 ToC 八项查询验收”。
+
 
 ## 供应商配置目标与当前实现
 
@@ -95,7 +119,24 @@ TODO（[详细设计](../docs/business/电影子系统与中台履约详细设�
 
 五类 Job 和执行边界不设条件开关，XXL-JOB 执行器启动时统一注册全部 Handler。`movie.supply.sync` 及原 `MOVIE_*_SYNC_ENABLED` 已删除、不再生效。任务启停、Cron 和手工触发统一在调度中心操作，无需重启电影服务。原应用 cron/zone/delay/initial-delay 配置不再生效，排期不再由应用实现“完成后等待”的计划。升级时停止旧 Spring 调度实例，避免混跑。
 
-五类任务由 XXL-JOB 分别执行，CITY/CINEMA/FILM/SCHEDULE 互斥边界不变，热映与待映共享 FILM 锁。锁忙或业务失败会回传调度失败，累计 `movie.supply.sync.task.failures`，日志仅输出安全因果链摘要；可在调度中心单独重跑失败任务。每轮内部账号和影院仍串行请求，任务触发间隔不代表全国排期刷新耗时。
+五类任务由 XXL-JOB 分别执行，CITY/CINEMA/FILM/SCHEDULE 互斥边界不变，热映与待映共享 FILM 锁。锁忙或业务失败会回传调度失败，累计 `movie.supply.sync.task.failures`，日志仅输出安全因果链摘要；可在调度中心单独重跑失败任务。排期按账号顺序分页、页内并发处理影院，其它主数据任务保持现有执行方式；任务触发间隔不代表全国排期刷新耗时。
+
+排期并发配置见[详细设计 §7.6](../docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#76-排期有界并发与分段耗时2026-11-05)：
+
+```yaml
+movie:
+  supply:
+    # 单轮固定工作线程数，范围 1..32；先以 8 路验收。
+    schedule-concurrency: 8
+    # 等待队列容量，范围 1..1024；提交窗口最多为并发数加此容量。
+    schedule-queue-capacity: 16
+```
+
+发布模板支持 `MOVIE_SCHEDULE_CONCURRENCY`、`MOVIE_SCHEDULE_QUEUE_CAPACITY`。配置在每轮启动时校验并冻结，部署按重启电影进程验收，不承诺运行中线程池热变更。每院继续独立刷新 revision、独立 MongoDB 会话和完整快照事务。中断或失锁后停止派发并取消任务，全部工作线程退出后才释放整轮锁；驱动不响应中断可能延长退出等待，不能把 Future 取消视为实际写入已停止。
+
+账号请求间隔仍由中台已发布 JSON 的 `minRequestIntervalMs` 决定。当前 LX 接口无配额限制时，应通过中台合法版本发布流程设为 `0`，下一轮读取生效；其它账号保留实际配额。当前管理接口尚不提供原连接器创建后续版本，禁止原地改写已发布 v2、修改旧 Nacos 账号列表或在电影代码硬编码覆盖。该配置发布缺口及新版本排期重采步骤见 `docs/集成测试.md` 的“电影排期有界并发改造验收（2026-11-05）”。
+
+每轮新增 `[movieScheduleTiming]` 单行 INFO，记录供应商调用数、守卫检查数，以及刷新版本、主数据、供应商、转换、MongoDB、守卫累计耗时。累计值包含失败尝试，guard 与所在阶段嵌套，且并发累计值不等于整轮 `elapsedMs`；不能相加或据此直接得出纯数据库耗时。Job 入口建立本轮 MDC 编号，工作线程继承并在退出时恢复原上下文，不引入 monitor/ELK 依赖。
 
 主数据先同步 JC 城市；JY 同名唯一自动绑定仍是待业务确认的历史行为，不是行政实体相等的证明，详见审查记录。未映射记录在每轮汇总中显示。
 JC API 明确 filmId 是专资编码；未取得 ID 的待映记录逐条报告缺失，其它有效记录可继续同步。JC 影院只接受 standardId 或已有明确 Mapping，删除 cinemaId 的八位数字回退。JY 的 film_id 与 film_code、cinema_id 与 cinema_code 独立保存。
@@ -115,7 +156,7 @@ JC `disableFlag` 仅影响特惠基础成本，快票选项原样保留；本阶
 
 - JC 影院支持文档的 `data.data[]` 和旧数组响应，每页固定 1000 条；JY 分区价按 `area:…,price:…,settle_price:…;…` 解析，不能当 JSON。JY 影厅读取 hallCode，相对海报按文档 CDN 补齐。
 - JC 启用 gzip 并显式解压。账号级请求起始间隔默认 1100ms，由中台配置JSON的minRequestIntervalMs配置；该默认覆盖 JC 最低 60rpm 等级。只有确认供应商配额后才调小；进程内间隔不等于集群全局配额。
-- JY 建议主数据每日、排期每小时刷新，生产排期并发不超过 30、测试不超过 15；本实现同类请求串行，可按合同调整独立任务计划。JC 在最低配额下，一万影院单账号仅起始间隔下界约 183 分钟，不能保证全国十分钟新鲜度。
+- JY 建议主数据每日、排期每小时刷新，生产排期并发不超过 30、测试不超过 15；新并发配置同样须遵守实际账号合同，不能因为线程数可配就跳过渠道限制。JC 在最低配额下，一万影院单账号仅起始间隔下界约 183 分钟，不能保证全国十分钟新鲜度。
 - v2 排期键包含渠道、账号、原始影院和 showId，查询排除旧格式；同范围旧键由对应影院成功事务清理。升级时停止全部旧调度实例、部署集合和索引、确认副本集 URI，再刷新 v2 数据；未完成刷新前可能查不到旧供给，不允许新旧版本混跑。
 - JC 城市/影片/排期示例形态、空格签名仍有文档/旧 SDK 冲突：当前保留原数组/Java SDK 兼容路径。三渠道停售改为以下统一平台策略，不再依赖 JC stopPurchase 或 JY stop_sell_time。
 - 本次只做静态验证，未运行构建、电影单测、数据库迁移或真实供应商调用。完整待执行故障注入清单见集成测试文档。

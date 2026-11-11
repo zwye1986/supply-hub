@@ -5,6 +5,8 @@ import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDat
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
+import com.aifuli.module.supplychain.interfaceapi.admin.SupplierAdminController;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
@@ -30,6 +32,7 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSettleme
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -40,8 +43,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.testcontainers.containers.MySQLContainer;
 
+import java.time.LocalDateTime;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,6 +57,9 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_SCOPE_CONFLICT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
  * 供应商管理端建档、期初、供货配置与合作商品上架。
@@ -79,6 +87,75 @@ class SupplierAdminProfileIntegrationTest {
     static void stopContainer() {
         if (EXTERNAL_JDBC_URL == null && MYSQL.isRunning()) {
             MYSQL.stop();
+        }
+    }
+
+    /**
+     * 编号片段必须在真实 MySQL 分页前筛选；HTTP 多选与日期端点共同约束结果，归档行不能混入。
+     * 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#51-列表。
+     */
+    @Test
+    void filtersSupplierCodeFragmentBeforePagingWithRepeatedStatusesAndIsoDates() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            var command = context.getBean(SupplierProfileCommandService.class);
+            var query = context.getBean(SupplierProfileQueryService.class);
+            var mapper = context.getBean(SupplierMapper.class);
+            var codes = List.of("SPL_FILTER008_A", "OLD008NEXT", "SPL_FILTER008_ARCHIVED",
+                    "SPL_FILTER009_A", "SPL_FILTER008_OLD", "SPL_FILTER008_BLACKLIST");
+            var statuses = List.of(SupplierStatus.ACTIVE, SupplierStatus.SUSPENDED, SupplierStatus.ARCHIVED,
+                    SupplierStatus.ACTIVE, SupplierStatus.ACTIVE, SupplierStatus.BLACKLIST);
+            var from = LocalDateTime.of(2026, 10, 20, 0, 0);
+            var to = LocalDateTime.of(2026, 10, 20, 23, 59, 59);
+            var times = List.of(from, to, from.plusHours(12), from.plusHours(1), from.minusSeconds(1), from.plusHours(2));
+            for (int i = 0; i < codes.size(); i++) {
+                String generatedCode = command.create(createCommand("编号筛选夹具" + i, "FILTER-CREDIT-" + i, 0L));
+                // 仅在独占测试库构造历史编号和确定时间，不修改生产编号生成或生命周期入口。
+                mapper.update(null, new LambdaUpdateWrapper<SupplierDO>()
+                        .eq(SupplierDO::getSupplierCode, generatedCode)
+                        .set(SupplierDO::getSupplierCode, codes.get(i))
+                        .set(SupplierDO::getStatus, statuses.get(i).getCode())
+                        .set(SupplierDO::getUpdatedAt, times.get(i)));
+            }
+            var mvc = MockMvcBuilders.standaloneSetup(
+                    new SupplierAdminController(null, query, null, null, null, null, null)).build();
+            String path = "/supply-chain/suppliers";
+            mvc.perform(get(path).param("supplierCode", "008"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.data.total").value(4));
+            for (String separator : List.of(" ", "T")) {
+                for (int pageNo : List.of(1, 2)) {
+                    mvc.perform(get(path).param("supplierCode", "008")
+                                    .queryParam("status", "ACTIVE", "SUSPENDED")
+                                    .queryParam("updatedFrom", "2026-10-20" + separator + "00:00:00")
+                                    .queryParam("updatedTo", "2026-10-20" + separator + "23:59:59")
+                                    .param("pageNo", String.valueOf(pageNo)).param("pageSize", "1"))
+                            .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
+                            .andExpect(jsonPath("$.data.total").value(2))
+                            .andExpect(jsonPath("$.data.list.length()").value(1))
+                            .andExpect(jsonPath("$.data.list[0].supplierCode").value(codes.get(2 - pageNo)));
+                }
+                mvc.perform(get(path).param("supplierCode", "008")
+                                .queryParam("updatedFrom", "2026-10-20" + separator + "00:00:01"))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(2));
+                mvc.perform(get(path).param("supplierCode", "008")
+                                .queryParam("updatedTo", "2026-10-20" + separator + "23:59:58"))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(3));
+            }
+            mvc.perform(get(path).param("supplierCode", codes.getFirst()))
+                    .andExpect(jsonPath("$.data.total").value(1))
+                    .andExpect(jsonPath("$.data.list[0].supplierCode").value(codes.getFirst()));
+            mvc.perform(get(path).param("supplierCode", "UNMATCHED-CODE"))
+                    .andExpect(jsonPath("$.data.total").value(0))
+                    .andExpect(jsonPath("$.data.list").isEmpty());
+            mvc.perform(get(path).param("supplierCode", "008").param("view", "simple"))
+                    .andExpect(jsonPath("$.data").isEmpty());
+            mvc.perform(get(path).param("supplierCode", codes.getFirst()).param("view", "simple"))
+                    .andExpect(jsonPath("$.data.length()").value(1))
+                    .andExpect(jsonPath("$.data[0].supplierCode").value(codes.getFirst()));
+            for (String invalid : List.of("2026-02-30 00:00:00", "2026/10/20 00:00:00")) {
+                mvc.perform(get(path).queryParam("updatedFrom", invalid)).andExpect(status().isBadRequest());
+                mvc.perform(get(path).queryParam("updatedTo", invalid)).andExpect(status().isBadRequest());
+            }
         }
     }
 
@@ -155,7 +232,7 @@ class SupplierAdminProfileIntegrationTest {
             command.changeStatus(supplierCode, SupplierStatus.BLACKLIST, 1L);
             command.changeStatus(supplierCode, SupplierStatus.ACTIVE, 1L);
 
-            seedCatalog(catalog);
+            seedCatalog(catalog, context.getBean(CategoryCommandService.class));
             scopes.replaceAll(supplierCode, List.of(new ScopeLine(
                     "MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT", "H5"), 100L, 101L)), 1L);
             var savedScopes = query.listSupplyScopes(supplierCode);
@@ -189,38 +266,38 @@ class SupplierAdminProfileIntegrationTest {
                     .doesNotContain(offerNos.getFirst());
 
             List<String> readded = offers.createDrafts(supplierCode, List.of(
-                    // 重新选品建立新的下架身份；未退役身份的外部编码唯一，旧退役身份与冻结版本继续保留。
-                    // 设计见docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#1-核心业务规则。
+                    // 重加商业保存即生效，但不恢复已下架SKU；旧退役身份与冻结版本继续保留。
+                    // 设计见docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#53-旧合作状态与旧接口。
                     new DraftLine("SKU_001_100", "FIXED", 9_500L, null, null, "API_DIRECT", 80L, 1L, "QNM-SKU-001-100-RE")), 1L);
             assertThat(readded).hasSize(1);
             List<SupplierOfferDO> live = offers.listLive(supplierCode);
             assertThat(live).hasSize(2);
             assertThat(live).extracting(SupplierOfferDO::getStatus)
-                    .containsOnly(OfferStatus.SUSPENDED.getCode());
+                    .containsOnly(OfferStatus.PUBLISHED.getCode());
 
             String patchOfferNo = offerNos.get(1);
-            offers.changeOfferStatus(supplierCode, patchOfferNo, OfferStatus.SUSPENDED, 1L);
+            for (OfferStatus target : List.of(OfferStatus.SUSPENDED, OfferStatus.PUBLISHED)) {
+                assertThatThrownBy(() -> offers.changeOfferStatus(supplierCode, patchOfferNo, target, 1L))
+                        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("合作保存");
+            }
+            org.mockito.Mockito.verify(context.getBean(SupplierOfferPublicationService.class), org.mockito.Mockito.never())
+                    .listOnShelf(org.mockito.ArgumentMatchers.any());
             assertThat(offers.listLive(supplierCode)).filteredOn(row -> patchOfferNo.equals(row.getOfferNo()))
                     .extracting(SupplierOfferDO::getStatus)
-                    .containsExactly(OfferStatus.SUSPENDED.getCode());
-            offers.changeOfferStatus(supplierCode, patchOfferNo, OfferStatus.PUBLISHED, 1L);
-            // 本上下文的发布编排为mock：验证旧PATCH必须委派，不能直接将状态改为上架。
-            // 真实冻结/绑定/状态切换与失败回滚由SupplierOfferLifecycleIntegrationTest覆盖。
-            org.mockito.Mockito.verify(context.getBean(SupplierOfferPublicationService.class)).listOnShelf(
-                    org.mockito.ArgumentMatchers.argThat(publishCommand -> supplierCode.equals(publishCommand.supplierCode())
-                            && patchOfferNo.equals(publishCommand.offerNo()) && Long.valueOf(1L).equals(publishCommand.operatorId())));
-            assertThat(offers.listLive(supplierCode)).filteredOn(row -> patchOfferNo.equals(row.getOfferNo()))
-                    .extracting(SupplierOfferDO::getStatus)
-                    .containsExactly(OfferStatus.SUSPENDED.getCode());
+                    .containsExactly(OfferStatus.PUBLISHED.getCode());
+            var currentItems = offers.page(supplierCode, null, null, null, 1, 20).getList();
+            assertThat(currentItems).filteredOn(item -> readded.getFirst().equals(item.offerNo()))
+                    .extracting(OfferListItem::platformSkuStatus).containsExactly(CatalogEntityStatus.INACTIVE.getCode());
         }
     }
 
-    private static void seedCatalog(ProductCatalogCommandService catalog) {
+    private static void seedCatalog(ProductCatalogCommandService catalog, CategoryCommandService categories) {
         catalog.createBrand(new ProductCatalogCommandService.CreateBrandCommand(
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
-        catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
-                "CAT_001", "权益商品", null, 0, 1L));
+        categories.create(new CategoryCommandService.CreateCommand(
+                "CAT_001", "权益商品", "MOVIE", null, null, 0, (short) 1,
+                CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
                 "CAT_001_001", "卡券", "CAT_001", 0, 1L));
@@ -232,15 +309,12 @@ class SupplierAdminProfileIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_002_001",
                 "MOVIE", "MOVIE", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
                 10_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_200", "SPU_001", "电影票 200", FulfillmentType.DIRECT_RECHARGE.name(),
                 20_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_200", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static CreateSupplierProfileCommand createCommand(String name, String creditCode, long opening) {

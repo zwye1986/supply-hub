@@ -97,6 +97,10 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_outbox_event.version",
                         "sc_supplier.credit_code",
                         "sc_supplier_offer.supply_scope_id",
+                        "sc_supplier_offer.commercial_revision",
+                        "sc_supplier_offer_version.commercial_revision",
+                        "sc_platform_sku.unshelve_mode",
+                        "sc_platform_sku.unshelve_reason",
                         "sc_buyer.parent_buyer_id",
                         "sc_buyer_project.settlement_party_type",
                         "sc_supplier_supply_scope.sellable_category",
@@ -180,8 +184,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 064 追加平台SKU请求身份；原65个变更集保持，正式增量新增1个。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(66L);
+        // 001～071及两个历史追加变更；071扩展Case取卡命令与证据，不新增表。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(73L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -253,15 +257,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(126L);
-                // 063 追加 occurred_at 一个 DATETIME(3)，真实模式共 304 个 Asia/Shanghai DATETIME(3)。
+                        """)).isEqualTo(130L);
+                // 066追加四列时间、068追加三列时间；071只补Case时间注释，不改变时间列数量。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(304L);
+                        """)).isEqualTo(314L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

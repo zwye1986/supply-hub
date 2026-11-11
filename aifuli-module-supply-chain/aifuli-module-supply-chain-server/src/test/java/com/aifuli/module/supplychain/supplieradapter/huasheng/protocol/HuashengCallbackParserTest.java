@@ -332,9 +332,9 @@ class HuashengCallbackParserTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {202, 203, 301, 302, 303, 304})
-    @DisplayName("六型拒绝：非 Type 201 卡片类型在回调中均被拒绝")
-    void rejectsOtherCardTypesForSuccess(int cardType) {
+    @ValueSource(ints = {203, 301, 302, 303, 304})
+    @DisplayName("验签成功回调支持新增五型且保留独立凭证")
+    void acceptsOtherDocumentedCardTypesForSuccess(int cardType) {
         String otherCardJson = "{\n" +
                 "  \"timestamp\": 1700000000,\n" +
                 "  \"nonce\": \"nonce1\",\n" +
@@ -343,20 +343,21 @@ class HuashengCallbackParserTest {
                 "  \"num\": 1,\n" +
                 "  \"totalPrice\": \"10.00\",\n" +
                 "  \"status\": \"SUCCESS\",\n" +
-                "  \"list\": [{\"type\": " + cardType + ", \"code\": \"C\", \"pass\": \"P\", \"url\": \"http://example.com\", \"crc\": \"CRC\"}]\n" +
+                "  \"list\": [{\"type\": " + cardType + ", \"code\": \"C\", \"pass\": \"P\", \"url\": \"https://example.invalid\", \"crc\": \"CRC\", \"urlPass\": \"UP\"}]\n" +
                 "}";
         String cipherHex = encrypt(otherCardJson);
         String sign = sign(cipherHex);
 
-        assertThatThrownBy(() -> HuashengCallbackParser.parse(
+        var fact = HuashengCallbackParser.parse(
                 cipherHex.getBytes(StandardCharsets.UTF_8),
                 APP_ID,
                 sign,
                 APP_ID,
                 publicKey,
                 APP_SECRET
-        )).isInstanceOf(HuashengCallbackParseException.class)
-                .hasMessageContaining("201");
+        );
+        assertThat(fact.card().orElseThrow().type()).isEqualTo(HuashengCardType.fromRawValue(cardType).orElseThrow());
+        assertThat(fact.card().orElseThrow().urlPass().asOptional()).contains("UP");
     }
 
     @Test
@@ -509,6 +510,19 @@ class HuashengCallbackParserTest {
                 APP_SECRET
         )).isInstanceOf(HuashengCallbackParseException.class)
                 .hasMessageContaining("pass");
+    }
+
+    @Test
+    void acceptsAuthenticatedType202WithSingleCredentialAndPreservesMissingPass() {
+        String plain = validSuccessPlainJson(null).replace("\"type\": 201", "\"type\": 202")
+                .replace(",\n      \"pass\": \"CARD_PASS_002\"", "");
+        String cipher = encrypt(plain);
+        var fact = HuashengCallbackParser.parse(cipher.getBytes(StandardCharsets.UTF_8), APP_ID,
+                sign(cipher), APP_ID, publicKey, APP_SECRET);
+        assertThat(fact.card()).isPresent();
+        assertThat(fact.card().orElseThrow().type()).isEqualTo(HuashengCardType.T202);
+        assertThat(fact.card().orElseThrow().code().asOptional()).contains("CARD_CODE_001");
+        assertThat(fact.card().orElseThrow().pass().isPresent()).isFalse();
     }
 
     @Test

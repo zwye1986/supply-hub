@@ -1,7 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
 import com.aifuli.framework.common.exception.ServiceException;
-import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
@@ -33,7 +32,6 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPric
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -106,6 +104,25 @@ class BuyerProductQueryServiceTest {
     }
 
     @Test
+    void missingDynamicSuggestedPriceDoesNotExposeCompatibilityAmount() {
+        var sku = PlatformSkuDO.builder().id(11L).spuId(21L).skuCode("SKU")
+                .marketPrice(10000L).suggestedSalePrice(99999L)
+                .suggestedSalePriceRuleJson(ProductCatalogQueryServiceTest.supplyRule()).build();
+        when(skuMapper.selectById(11L)).thenReturn(sku);
+        stubPage(List.of(BuyerProductDO.builder().id(31L).buyerId(9L).platformSkuId(11L)
+                .buyerProductCode("BP").build()), 1L);
+        var resolver = new com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver(
+                mock(com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService.class),
+                mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.SkuSuggestedPriceStateMapper.class));
+        var clock = mock(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class);
+        when(clock.now()).thenReturn(java.time.LocalDateTime.of(2026, 10, 19, 12, 0));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "suggestedSalePriceResolver", resolver);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "databaseClock", clock);
+        var row = service.page("BYR_A", List.of(), 1, 20).getList().getFirst();
+        assertThat(row.suggestedSalePriceCents()).isNull();
+    }
+
+    @Test
     void rejectsMissingBuyer() {
         when(buyerMapper.selectByBuyerCode("BYR_MISSING")).thenReturn(null);
 
@@ -117,7 +134,7 @@ class BuyerProductQueryServiceTest {
 
     @Test
     void blankProductTypeDoesNotNarrowCandidates() {
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(), 0L));
+        stubPage(List.of(), 0L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of("  ", ","), null, null);
@@ -132,29 +149,20 @@ class BuyerProductQueryServiceTest {
     void projectFilterExcludesOnlyCurrentProjectAvailableListingsBeforePagination() {
         when(projectMapper.selectByProjectCode("PRJ_A")).thenReturn(
                 BuyerProjectDO.builder().id(50L).buyerId(9L).build());
-        when(listingMapper.selectList(any())).thenReturn(List.of(
-                ProjectListingDO.builder().projectId(50L).buyerProductId(31L)
-                        .status(ProjectListingStatus.AVAILABLE.getCode()).build()));
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(), 1L));
+        stubPage(List.of(), 1L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of(), "PRJ_A", 2, 10);
 
         assertThat(page.getTotal()).isEqualTo(1L);
-        ArgumentCaptor<LambdaQueryWrapper<ProjectListingDO>> listingQuery =
-                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(listingMapper).selectList(listingQuery.capture());
-        assertThat(listingQuery.getValue().getSqlSegment()).contains("project_id", "status");
-        assertThat(listingQuery.getValue().getParamNameValuePairs().values())
-                .contains(50L, ProjectListingStatus.AVAILABLE.getCode());
-        ArgumentCaptor<PageParam> pageParam = ArgumentCaptor.forClass(PageParam.class);
-        ArgumentCaptor<LambdaQueryWrapper<BuyerProductDO>> productQuery =
-                ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(productMapper).selectPage(pageParam.capture(), productQuery.capture());
-        assertThat(pageParam.getValue().getPageNo()).isEqualTo(2);
-        assertThat(pageParam.getValue().getPageSize()).isEqualTo(10);
-        assertThat(productQuery.getValue().getSqlSegment()).contains("NOT IN");
-        assertThat(productQuery.getValue().getParamNameValuePairs().values()).contains(9L, 31L);
+        ArgumentCaptor<Page<BuyerProductDO>> pageParam = ArgumentCaptor.forClass(Page.class);
+        verify(productMapper).selectPageForProjectSelection(pageParam.capture(),
+                org.mockito.ArgumentMatchers.eq(9L), any(), org.mockito.ArgumentMatchers.eq(List.of()),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(50L),
+                org.mockito.ArgumentMatchers.eq(ProjectListingStatus.AVAILABLE.getCode()));
+        assertThat(pageParam.getValue().getCurrent()).isEqualTo(2);
+        assertThat(pageParam.getValue().getSize()).isEqualTo(10);
     }
 
     @Test
@@ -167,12 +175,12 @@ class BuyerProductQueryServiceTest {
                 .extracting(ex -> ((ServiceException) ex).getCode())
                 .isEqualTo(PROJECT_NOT_FOUND.getCode());
         verify(listingMapper, never()).selectList(any());
-        verify(productMapper, never()).selectPage(any(PageParam.class), any());
+        verify(productMapper, never()).selectPageForProjectSelection(any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
     void omittedProjectKeepsBuyerProductPageUnfiltered() {
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(), 0L));
+        stubPage(List.of(), 0L);
 
         service.page("BYR_A", List.of(), null, 1, 20);
 
@@ -204,7 +212,6 @@ class BuyerProductQueryServiceTest {
                 org.mockito.ArgumentMatchers.eq("电影!%!_!!"), categoryIds.capture(),
                 org.mockito.ArgumentMatchers.eq(50L), any());
         assertThat(categoryIds.getValue()).containsExactly(100L, 101L, 102L);
-        verify(productMapper, never()).selectPage(any(PageParam.class), any());
         verify(listingMapper, never()).selectList(any());
     }
 
@@ -223,23 +230,22 @@ class BuyerProductQueryServiceTest {
 
     @Test
     void unknownProductTypeReturnsEmptyPage() {
-        stubCatalog(false);
+        stubPage(List.of(), 0L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of("MOVIE"), 1, 20);
 
         assertThat(page.getList()).isEmpty();
         assertThat(page.getTotal()).isEqualTo(0L);
-        verify(productMapper, never()).selectPage(any(PageParam.class), any());
-        assertThat(capturedSpuQuery().getParamNameValuePairs().values()).contains("MOVIE");
+        verify(productMapper).selectPageForProjectSelection(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(List.of("MOVIE")), any(), any(), any(), any());
     }
 
     @Test
     void productTypeKeepsOnlyMatchingSku() {
-        stubCatalog(true);
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("MOVIE_100").spuId(21L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder()
@@ -252,31 +258,27 @@ class BuyerProductQueryServiceTest {
         assertThat(page.getTotal()).isEqualTo(1L);
         assertThat(page.getList()).extracting(BuyerProductQueryService.BuyerProductListItem::productType)
                 .containsExactly("MOVIE");
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<LambdaQueryWrapper<BuyerProductDO>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(productMapper).selectPage(any(PageParam.class), captor.capture());
-        assertThat(captor.getValue().getSqlSegment()).contains("IN");
-        assertThat(captor.getValue().getParamNameValuePairs().values()).contains(11L);
-        assertThat(capturedSpuQuery().getParamNameValuePairs().values()).contains("MOVIE", "FOOD");
+        verify(productMapper).selectPageForProjectSelection(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(List.of("MOVIE", "FOOD")), any(), any(), any(), any());
     }
 
     @Test
     void commaSeparatedProductTypesUseInClause() {
-        stubCatalog(false);
+        stubPage(List.of(), 0L);
 
         PageResult<BuyerProductQueryService.BuyerProductListItem> page =
                 service.page("BYR_A", List.of(" MOVIE, FOOD "), 1, 20);
 
         assertThat(page.getList()).isEmpty();
-        assertThat(capturedSpuQuery().getSqlSegment()).contains("IN");
-        assertThat(capturedSpuQuery().getParamNameValuePairs().values()).contains("MOVIE", "FOOD");
+        verify(productMapper).selectPageForProjectSelection(any(), any(), any(),
+                org.mockito.ArgumentMatchers.eq(List.of("MOVIE", "FOOD")), any(), any(), any(), any());
     }
 
     @Test
     void listReturnsSkuMarketPriceAndBuyerEffectiveTaxWithoutTaxAmount() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(9600L)
                 .suggestedSalePrice(0L).build());
@@ -285,7 +287,7 @@ class BuyerProductQueryServiceTest {
         when(buyerPricingMapper.selectByBuyerProductId(31L)).thenReturn(BuyerSkuPricingDO.builder()
                 .id(71L).buyerProductId(31L).currentVersionId(72L).build());
         when(buyerPricingVersionMapper.selectById(72L)).thenReturn(BuyerSkuPricingVersionDO.builder()
-                .id(72L).pricingId(71L)
+                .id(72L).pricingId(71L).overrideJson(INHERITED_CONFIG)
                 .taxMetadataJson("{\"taxIncluded\":false,\"taxRateCode\":\"NON_TAXABLE\",\"taxRateLabel\":\"不征税\"}")
                 .build());
 
@@ -308,7 +310,7 @@ class BuyerProductQueryServiceTest {
     void listUsesCurrentGenericBuyerPricingForDistributionPriceAndRule() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(59_900L)
                 .suggestedSalePrice(49_900L).build());
@@ -320,7 +322,8 @@ class BuyerProductQueryServiceTest {
                 .id(72L).pricingId(71L).platformPricingVersionId(73L).distributionPriceCents(62_900L)
                 .overrideJson("{\"distributionInherited\":false,\"distributionRule\":{"
                         + "\"mode\":\"CUSTOM\",\"base\":\"SUGGESTED_SALE_PRICE\","
-                        + "\"percentage\":100,\"operator\":\"ADD\",\"operand\":30}}")
+                        + "\"percentage\":100,\"operator\":\"ADD\",\"operand\":30},"
+                        + "\"salesInherited\":true,\"serviceFeeInherited\":true,\"hideInherited\":true,\"taxInherited\":true}")
                 .build());
         when(platformPricingVersionMapper.selectById(73L)).thenReturn(PlatformSkuPricingVersionDO.builder()
                 .id(73L).distributionPriceCents(59_900L).build());
@@ -341,7 +344,7 @@ class BuyerProductQueryServiceTest {
     void inheritedGenericDistributionKeepsPlatformPriceSource() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(59_900L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder().id(21L).build());
@@ -350,7 +353,7 @@ class BuyerProductQueryServiceTest {
                 .id(71L).buyerProductId(31L).currentVersionId(72L).build());
         when(buyerPricingVersionMapper.selectById(72L)).thenReturn(BuyerSkuPricingVersionDO.builder()
                 .id(72L).pricingId(71L).platformPricingVersionId(73L).distributionPriceCents(59_900L)
-                .overrideJson("{\"distributionInherited\":true}")
+                .overrideJson(INHERITED_CONFIG)
                 .build());
         when(platformPricingVersionMapper.selectById(73L)).thenReturn(PlatformSkuPricingVersionDO.builder()
                 .id(73L).distributionPriceCents(59_900L).build());
@@ -368,7 +371,7 @@ class BuyerProductQueryServiceTest {
     void brokenGenericPlatformReferenceDoesNotExposeLegacyPriceAsCurrent() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).suggestedSalePrice(8_800L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder().id(21L).build());
@@ -378,9 +381,10 @@ class BuyerProductQueryServiceTest {
         when(l1VersionMapper.selectById(51L)).thenReturn(PlatformSettlementPriceVersionDO.builder()
                 .id(51L).unitPriceCents(9_800L).build());
         when(buyerPricingMapper.selectByBuyerProductId(31L)).thenReturn(BuyerSkuPricingDO.builder()
-                .id(71L).currentVersionId(72L).build());
+                .id(71L).buyerProductId(31L).currentVersionId(72L).build());
         when(buyerPricingVersionMapper.selectById(72L)).thenReturn(BuyerSkuPricingVersionDO.builder()
-                .id(72L).platformPricingVersionId(73L).distributionPriceCents(10_800L).build());
+                .id(72L).pricingId(71L).overrideJson(INHERITED_CONFIG)
+                .platformPricingVersionId(73L).distributionPriceCents(10_800L).build());
 
         BuyerProductQueryService.BuyerProductListItem item =
                 service.page("BYR_A", List.of(), 1, 20).getList().getFirst();
@@ -396,7 +400,7 @@ class BuyerProductQueryServiceTest {
     void listFallsBackToPlatformTaxForHistoricalBuyerWithoutPricingVersion() {
         BuyerProductDO product = BuyerProductDO.builder()
                 .id(31L).buyerProductCode("BPD_1").buyerId(9L).platformSkuId(11L).build();
-        when(productMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(product), 1L));
+        stubPage(List.of(product), 1L);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("SKU_1").spuId(21L).marketPrice(9600L).build());
         when(spuMapper.selectById(21L)).thenReturn(PlatformSpuDO.builder().id(21L).build());
@@ -419,21 +423,177 @@ class BuyerProductQueryServiceTest {
         assertThat(item.taxRateDisplay()).isEqualTo("不征税");
     }
 
-    private void stubCatalog(boolean spuMatches) {
-        when(productMapper.selectList(any())).thenReturn(List.of(BuyerProductDO.builder()
-                .id(31L).buyerId(9L).platformSkuId(11L).build()));
-        when(skuMapper.selectList(any())).thenReturn(List.of(PlatformSkuDO.builder()
-                .id(11L).spuId(21L).build()));
-        when(spuMapper.selectList(any())).thenReturn(spuMatches
-                ? List.of(PlatformSpuDO.builder().id(21L).productType("MOVIE").build())
-                : List.of());
+    private static final String INHERITED_CONFIG = "{\"distributionInherited\":true,\"salesInherited\":true,"
+            + "\"serviceFeeInherited\":true,\"hideInherited\":true,\"taxInherited\":true}";
+
+    /** 当前版本原始配置与旧整数列、目录快照来源各自独立，编辑必须完整保留五组。 */
+    @Test
+    void exposesOriginalFiveGroupsAndBothThresholdsFromCurrentVersion() {
+        String original = """
+                {"distributionInherited":false,"distributionRule":{"mode":"CUSTOM","base":"SUGGESTED_SALE_PRICE",
+                 "percentage":85.25,"operator":"ADD","operand":1.50},
+                 "salesInherited":false,"salesRule":{"mode":"DIRECT_MARKET_PRICE"},
+                 "serviceFeeInherited":false,"serviceFeeRule":{"percentage":3.25,"operator":"MULTIPLY",
+                 "operand":1.1250,"hideCopy":false,"copy":"原始服务费"},
+                 "hideInherited":false,"hideRule":{"distributionThresholdPercent":2,"salesThresholdPercent":5},
+                 "taxInherited":false,"taxMetadata":{"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"}}
+                """;
+        for (Integer legacyThreshold : java.util.Arrays.asList(null, 7)) {
+            stubOriginalPricing(original, legacyThreshold, "MARGIN_HIDDEN");
+            var item = service.page("BYR_A", List.of(), 1, 20).getList().getFirst();
+            var tree = new ObjectMapper().valueToTree(item);
+            assertThat(tree.path("currentPricingVersionId").asLong()).isEqualTo(72L);
+            assertThat(tree.path("pricingStatus").asText()).isEqualTo("MARGIN_HIDDEN");
+            assertThat(tree.path("sourceBuyerPricingVersionId").asLong()).isEqualTo(99L);
+            assertThat(tree.path("buyerPricingConfig")).isEqualTo(readTree(original));
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    private LambdaQueryWrapper<PlatformSpuDO> capturedSpuQuery() {
-        ArgumentCaptor<LambdaQueryWrapper<PlatformSpuDO>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
-        verify(spuMapper).selectList(captor.capture());
-        captor.getValue().getSqlSegment();
-        return captor.getValue();
+    @Test
+    void preservesInheritedRawRulesAndExplicitZeroNullableThresholds() {
+        String original = INHERITED_CONFIG.replace("\"hideInherited\":true", "\"hideInherited\":true,"
+                + "\"hideRule\":{\"distributionThresholdPercent\":0,\"salesThresholdPercent\":null}")
+                .replace("\"serviceFeeInherited\":true", "\"serviceFeeInherited\":true,"
+                        + "\"serviceFeeRule\":{\"hideCopy\":true,\"percentage\":null,\"operator\":null,\"operand\":null,\"copy\":null}");
+        stubOriginalPricing(original, 7, "DEPENDENCY_MISSING");
+        var tree = new ObjectMapper().valueToTree(service.page("BYR_A", List.of(), 1, 20).getList().getFirst());
+        assertThat(tree.path("buyerPricingConfig").path("hideInherited").asBoolean()).isTrue();
+        assertThat(tree.path("buyerPricingConfig").path("hideRule").path("distributionThresholdPercent").asInt()).isZero();
+        assertThat(tree.path("buyerPricingConfig").path("hideRule").path("salesThresholdPercent").isNull()).isTrue();
+        assertThat(tree.path("pricingStatus").asText()).isEqualTo("DEPENDENCY_MISSING");
+        assertThat(tree.path("buyerPricingConfig")).isEqualTo(readTree(original));
+    }
+
+    @Test
+    void doubleNullAndOmittedThresholdsRemainLegalHideOverrides() {
+        for (String rule : List.of("{}", "{\"distributionThresholdPercent\":null,\"salesThresholdPercent\":null}")) {
+            stubOriginalPricing(INHERITED_CONFIG.replace("\"hideInherited\":true",
+                    "\"hideInherited\":false,\"hideRule\":" + rule), 7, "DEPENDENCY_MISSING");
+            var config = new ObjectMapper().valueToTree(service.page("BYR_A", List.of(), 1, 20)
+                    .getList().getFirst()).path("buyerPricingConfig");
+            assertThat(config.path("hideInherited").asBoolean()).isFalse();
+            assertThat(config.path("hideRule").path("distributionThresholdPercent").isNull()).isTrue();
+            assertThat(config.path("hideRule").path("salesThresholdPercent").isNull()).isTrue();
+        }
+    }
+
+    @Test
+    void currentIdentityRecalculatingStatusDoesNotUsePreviousReadyVersionStatus() {
+        stubOriginalPricing(INHERITED_CONFIG, 7, "READY");
+        when(buyerPricingMapper.selectByBuyerProductId(31L)).thenReturn(BuyerSkuPricingDO.builder()
+                .id(71L).buyerProductId(31L).currentVersionId(72L).pricingStatus("RECALCULATING").build());
+        var row = new ObjectMapper().valueToTree(service.page("BYR_A", List.of(), 1, 20).getList().getFirst());
+        assertThat(row.path("pricingStatus").asText()).isEqualTo("RECALCULATING");
+        assertThat(row.path("currentPricingVersionId").asLong()).isEqualTo(72L);
+        assertThat(row.path("buyerPricingConfig")).isEqualTo(readTree(INHERITED_CONFIG));
+        verify(buyerPricingMapper).selectByBuyerProductId(31L);
+    }
+
+    @Test
+    void noCurrentPointerReturnsExplicitUnpricedWithoutLegacyConfig() {
+        stubOriginalPricing(INHERITED_CONFIG, 7, "READY");
+        for (BuyerSkuPricingDO identity : java.util.Arrays.asList(null,
+                BuyerSkuPricingDO.builder().id(71L).buyerProductId(31L).pricingStatus("READY").build())) {
+            when(buyerPricingMapper.selectByBuyerProductId(31L)).thenReturn(identity);
+            var tree = new ObjectMapper().valueToTree(service.page("BYR_A", List.of(), 1, 20).getList().getFirst());
+            assertThat(tree.path("currentPricingVersionId").isNull()).isTrue();
+            assertThat(tree.path("pricingStatus").asText()).isEqualTo("UNPRICED");
+            assertThat(tree.path("buyerPricingConfig").isNull()).isTrue();
+        }
+    }
+
+    @Test
+    void rejectsCurrentVersionWithWrongPricingIdentity() {
+        stubOriginalPricing(INHERITED_CONFIG, null, "READY");
+        when(buyerPricingVersionMapper.selectById(72L)).thenReturn(BuyerSkuPricingVersionDO.builder()
+                .id(72L).pricingId(999L).overrideJson(INHERITED_CONFIG).build());
+        assertThatThrownBy(() -> service.page("BYR_A", List.of(), 1, 20)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void rejectsMissingCurrentVersion() {
+        stubOriginalPricing(INHERITED_CONFIG, null, "READY");
+        when(buyerPricingVersionMapper.selectById(72L)).thenReturn(null);
+        assertThatThrownBy(() -> service.page("BYR_A", List.of(), 1, 20)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void originalDecimalOperandDoesNotRoundThroughDoubleTreeParsing() {
+        String original = INHERITED_CONFIG.replace("\"distributionInherited\":true",
+                "\"distributionInherited\":false,\"distributionRule\":{\"mode\":\"CUSTOM\","
+                        + "\"base\":\"MARKET_PRICE\",\"percentage\":100,\"operator\":\"ADD\","
+                        + "\"operand\":99999999999999.13}");
+        stubOriginalPricing(original, null, "DEPENDENCY_MISSING");
+        var row = new ObjectMapper().valueToTree(service.page("BYR_A", List.of(), 1, 20).getList().getFirst());
+        assertThat(row.path("buyerPricingConfig").path("distributionRule").path("operand").decimalValue())
+                .isEqualByComparingTo("99999999999999.13");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"{}", "{\"hideCopy\":null}"})
+    void inheritedServiceFeeObjectRequiresExplicitHideCopyBoolean(String rawRule) {
+        String original = INHERITED_CONFIG.replace("\"serviceFeeInherited\":true",
+                "\"serviceFeeInherited\":true,\"serviceFeeRule\":" + rawRule);
+        stubOriginalPricing(original, null, "DEPENDENCY_MISSING");
+        assertThatThrownBy(() -> service.page("BYR_A", List.of(), 1, 20))
+                .as("inherited service fee must not fabricate hideCopy=false: %s", rawRule)
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void rejectsCoercedNumericAndBooleanRuleFields() {
+        for (String malformed : List.of(
+                "\"hideInherited\":false,\"hideRule\":{\"distributionThresholdPercent\":\"2\"}",
+                "\"serviceFeeInherited\":false,\"serviceFeeRule\":{\"percentage\":\"3\",\"operator\":\"ADD\",\"operand\":0,\"hideCopy\":true}",
+                "\"taxInherited\":false,\"taxMetadata\":{\"taxIncluded\":false,\"taxRateCode\":2}",
+                "\"distributionInherited\":false,\"distributionRule\":{\"mode\":\"CUSTOM\",\"base\":\"MARKET_PRICE\",\"percentage\":\"100\",\"operator\":\"ADD\",\"operand\":0}")) {
+            String flag = malformed.substring(0, malformed.indexOf(':'));
+            stubOriginalPricing(INHERITED_CONFIG.replace(flag + ":true", malformed), null, "READY");
+            assertThatThrownBy(() -> service.page("BYR_A", List.of(), 1, 20))
+                    .as("must not coerce original rule fields: %s", malformed).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    void rejectsBlankInvalidMissingFlagAndIncompleteOverrideGroups() {
+        for (String broken : java.util.Arrays.asList(null, " ", "{", "null", "[]", "{}",
+                INHERITED_CONFIG.replace("\"salesInherited\":true,", ""),
+                INHERITED_CONFIG.replace("\"hideInherited\":true", "\"hideInherited\":null"),
+                INHERITED_CONFIG.replace("\"hideInherited\":true", "\"hideInherited\":\"true\""),
+                INHERITED_CONFIG.replace("\"distributionInherited\":true", "\"distributionInherited\":false"),
+                INHERITED_CONFIG.replace("\"distributionInherited\":true", "\"distributionInherited\":false,\"distributionRule\":{\"mode\":\"CUSTOM\"}"),
+                INHERITED_CONFIG.replace("\"salesInherited\":true", "\"salesInherited\":false"),
+                INHERITED_CONFIG.replace("\"serviceFeeInherited\":true", "\"serviceFeeInherited\":false,\"serviceFeeRule\":{}"),
+                INHERITED_CONFIG.replace("\"hideInherited\":true", "\"hideInherited\":false"),
+                INHERITED_CONFIG.replace("\"taxInherited\":true", "\"taxInherited\":false,\"taxMetadata\":{\"taxIncluded\":false}"))) {
+            stubOriginalPricing(broken, 7, "READY");
+            assertThatThrownBy(() -> service.page("BYR_A", List.of(), 1, 20))
+                    .as("corrupt override_json: %s", broken).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    private void stubOriginalPricing(String json, Integer legacyThreshold, String status) {
+        BuyerProductDO product = BuyerProductDO.builder().id(31L).buyerId(9L).platformSkuId(11L)
+                .buyerProductCode("BPD_1").displayThresholdPercent(legacyThreshold).build();
+        stubPage(List.of(product), 1L);
+        when(listingMapper.selectList(any())).thenReturn(List.of());
+        when(buyerPricingMapper.selectByBuyerProductId(31L)).thenReturn(BuyerSkuPricingDO.builder()
+                .id(71L).buyerProductId(31L).currentVersionId(72L).pricingStatus(status).build());
+        when(buyerPricingVersionMapper.selectById(72L)).thenReturn(BuyerSkuPricingVersionDO.builder()
+                .id(72L).pricingId(71L).pricingStatus(status).overrideJson(json).build());
+        org.mockito.Mockito.doReturn(new BuyerAcceptanceCatalogReadService.CatalogView(
+                "BPD_1", "LST_1", "AUTO_SELECTION", "PUBLISHED", "AVAILABLE", null, 99L, null, null))
+                .when(acceptanceCatalog).read(any());
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode readTree(String json) {
+        try { var mapper = new ObjectMapper(); return mapper.valueToTree(mapper.readValue(json,
+                com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService.ProjectOverrides.class)); }
+        catch (Exception ex) { throw new AssertionError(ex); }
+    }
+
+    private void stubPage(List<BuyerProductDO> products, long total) {
+        when(productMapper.selectPageForProjectSelection(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new Page<BuyerProductDO>(1, 20).setRecords(products).setTotal(total));
     }
 }

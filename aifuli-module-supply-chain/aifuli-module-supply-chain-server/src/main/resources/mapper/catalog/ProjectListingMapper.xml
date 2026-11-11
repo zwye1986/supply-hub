@@ -2,22 +2,27 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper">
     <!--
-      项目商品类型来自平台 SPU。多表关联无法用 LambdaQueryWrapper 表达，须在分页前筛选。
+      项目商品按 SPU、SKU 业务编码排序，类型来自平台 SPU，均在数据库分页前完成。
+      无类型筛选时保留缺失主数据的历史行，不增加关联商品状态限制。
       设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。
     -->
     <sql id="typeFilteredListings">
-        SELECT listing.*
+        SELECT listing.id, listing.listing_code, listing.project_id, listing.buyer_product_id,
+               listing.current_version_id, listing.status, listing.version,
+               listing.created_by, listing.created_at, listing.updated_by, listing.updated_at
         FROM sc_project_listing listing
-        JOIN sc_buyer_product buyer_product ON buyer_product.id = listing.buyer_product_id
-        JOIN sc_platform_sku sku ON sku.id = buyer_product.platform_sku_id
-        JOIN sc_platform_spu spu ON spu.id = sku.spu_id
+        LEFT JOIN sc_buyer_product buyer_product ON buyer_product.id = listing.buyer_product_id
+        LEFT JOIN sc_platform_sku sku ON sku.id = buyer_product.platform_sku_id
+        LEFT JOIN sc_platform_spu spu ON spu.id = sku.spu_id
         WHERE listing.project_id = #{projectId}
           AND listing.status = #{availableStatus}
-          AND spu.product_type IN
-          <foreach collection="productTypes" item="productType" open="(" separator="," close=")">
-              #{productType}
-          </foreach>
-        ORDER BY listing.updated_at DESC
+        <if test="productTypes != null and !productTypes.isEmpty()">
+            AND spu.product_type IN
+            <foreach collection="productTypes" item="productType" open="(" separator="," close=")">
+                #{productType}
+            </foreach>
+        </if>
+        ORDER BY spu.spu_code ASC, sku.sku_code ASC, listing.id ASC
     </sql>
     <select id="selectPageByProductTypes" resultType="com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.ProjectListingDO">
         <include refid="typeFilteredListings" />

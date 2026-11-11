@@ -36,7 +36,7 @@ spring:
   # MongoDB 配置：47.117.130.100 (root / cxb123123)
   data:
     mongodb:
-      uri: mongodb://root:cxb123123@47.117.130.100:27017/aifuli_movie?authSource=admin
+      uri: mongodb://root:cxb123123@47.117.130.100:27017/supply-movie?authSource=admin
       auto-index-creation: false
     # Redis 配置：与其他服务测试环境一致
     redis:
@@ -73,10 +73,18 @@ xxl:
 # 独立电影供给同步，先完成显式 MySQL 迁移和 MongoDB 索引部署再开启。
 # 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md
 movie:
+  browse:
+    # 中台与电影两端相同的查询专用令牌，32..512字符；HTTPS默认必需。
+    # 仅受控本地HTTP联调显式设为false；设计见2026-11-06-movie-toc-query-design.md §5。
+    rpc-token: ${MOVIE_BROWSE_RPC_TOKEN:}
+    rpc-require-https: true
   supply:
     # 三渠道统一停售提前量；Nacos 刷新后下次查询生效，不影响采集入库。
     stop-sell-before-start: 45m
     max-pages: ${MOVIE_SUPPLY_MAX_PAGES:1000}
+    # 排期按影院并发；设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md §7.6。
+    schedule-concurrency: ${MOVIE_SCHEDULE_CONCURRENCY:8}
+    schedule-queue-capacity: ${MOVIE_SCHEDULE_QUEUE_CAPACITY:16}
     # 逗号分隔渠道，清空字符串关闭全部采集；Nacos刷新后下一轮生效。
     enabled-channels: "JC,JY,LX"
     # 两端配置相同的独立服务令牌，至少32字符，不使用供应商密钥。

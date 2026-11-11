@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.buyer.application;
 
+import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
 import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
 import com.aifuli.module.supplychain.tradecore.account.dal.mysql.BuyerAccountMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerCategoryScopeDO;
@@ -21,15 +22,20 @@ import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProductTypeDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProductTypeMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.Base64;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,6 +76,25 @@ class BuyerAdminQueryServiceTest {
                 buyerMapper, contactMapper, integrationModeMapper, cooperationModeMapper,
                 categoryScopeMapper, fileRefMapper, accountMapper, projectMapper, productMapper,
                 productTypeMapper, envelopeCrypto);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2, 1", "3, 2"})
+    @SuppressWarnings("unchecked")
+    void parentOptionsReturnCandidateLevelWithoutChangingSimpleProjection(int forLevel, short parentLevel) {
+        BuyerDO buyer = BuyerDO.builder().id(20L).buyerCode("BYR_PARENT")
+                .buyerName("候选上级").distributionLevel(parentLevel).build();
+        when(buyerMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(buyer));
+
+        JsonNode item = new ObjectMapper().valueToTree(service.listParentOptions(null, forLevel)).get(0);
+
+        assertThat(item.path("buyerCode").asText()).isEqualTo("BYR_PARENT");
+        assertThat(item.path("buyerName").asText()).isEqualTo("候选上级");
+        assertThat(item.path("distributionLevel").isIntegralNumber()).isTrue();
+        assertThat(item.path("distributionLevel").asInt()).isEqualTo(parentLevel);
+        JsonNode simple = new ObjectMapper().valueToTree(service.listSimple(null, null)).get(0);
+        assertThat(simple.size()).isEqualTo(2);
+        assertThat(simple.has("distributionLevel")).isFalse();
     }
 
     @Test
@@ -152,7 +177,7 @@ class BuyerAdminQueryServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void pageNestsDescendantsAndRollsUpVisibleSubtree() {
+    void pageCountsOnlyOwnProjectsWhileRollingUpVisibleSkusAndScopes() {
         stubHierarchy();
 
         var result = service.page(pageQuery(null, null, List.of(), List.of(), null, null, 1, 20));
@@ -168,12 +193,14 @@ class BuyerAdminQueryServiceTest {
         assertThat(levelTwo.children()).extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A", "BYR_L3_B");
         assertThat(levelTwo.children().getFirst().children()).isEmpty();
-        assertThat(levelTwo.projectCount()).isEqualTo(5L);
+        assertThat(levelTwo.children()).extracting(BuyerAdminQueryService.BuyerListItem::projectCount)
+                .containsExactly(2L, 3L);
+        assertThat(levelTwo.projectCount()).isZero();
         assertThat(levelTwo.skuCount()).isEqualTo(6L);
         assertThat(levelTwo.cooperationModes()).containsExactly("AGENT", "DIRECT", "CHANNEL");
         assertThat(levelTwo.sellableCategories()).containsExactly("EQUITY", "PHYSICAL", "MOVIE", "CATERING");
         assertThat(levelTwo.productTypes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "FOOD", "DINING");
-        assertThat(root.projectCount()).isEqualTo(6L);
+        assertThat(root.projectCount()).isEqualTo(1L);
         assertThat(root.skuCount()).isEqualTo(10L);
         assertThat(root.cooperationModes()).containsExactly("AGENT", "DIRECT", "CHANNEL");
         assertThat(root.sellableCategories()).containsExactly("EQUITY", "JD", "MOVIE", "PHYSICAL", "CATERING");
@@ -197,7 +224,9 @@ class BuyerAdminQueryServiceTest {
         assertThat(root.children().getFirst().children())
                 .extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A");
-        assertThat(root.projectCount()).isEqualTo(3L);
+        assertThat(root.projectCount()).isEqualTo(1L);
+        assertThat(root.children().getFirst().projectCount()).isZero();
+        assertThat(root.children().getFirst().children().getFirst().projectCount()).isEqualTo(2L);
         assertThat(root.skuCount()).isEqualTo(5L);
         assertThat(root.children().getFirst().productTypes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "FOOD");
         assertThat(root.productTypes()).containsExactly("DINING", "EQUITY_PRODUCT", "MOVIE", "FOOD");
@@ -264,6 +293,38 @@ class BuyerAdminQueryServiceTest {
                 .containsExactly("BYR_L3_A", "BYR_L3_B");
     }
 
+    /**
+     * 直属名称与编码独立回显；三级不得误取一级，缺失上级不能伪造名称。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @ParameterizedTest
+    @CsvSource(value = {
+            "1,false,NULL,NULL",
+            "2,true,BYR_ROOT,直属一级",
+            "3,true,BYR_MIDDLE,直属二级",
+            "2,false,NULL,NULL"
+    }, nullValues = "NULL")
+    void detailReturnsDirectParentNameWithoutReplacingCode(
+            short level, boolean parentExists, String expectedCode, String expectedName) {
+        BuyerDO buyer = BuyerDO.builder().id(21L).buyerCode("BYR_CHILD").buyerName("当前分销商")
+                .distributionLevel(level).parentBuyerId(level == 1 ? null : 11L)
+                .status(BuyerStatus.ACTIVE.getCode()).build();
+        when(buyerMapper.selectByBuyerCode("BYR_CHILD")).thenReturn(buyer);
+        if (parentExists) {
+            when(buyerMapper.selectById(11L)).thenReturn(BuyerDO.builder()
+                    .id(11L).buyerCode(expectedCode).buyerName(expectedName)
+                    .parentBuyerId(level == 3 ? 1L : null).build());
+            when(buyerMapper.selectById(1L)).thenReturn(BuyerDO.builder()
+                    .id(1L).buyerCode("BYR_ANCESTOR").buyerName("非直属祖先").build());
+        }
+
+        JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_CHILD"));
+        assertThat(detail.has("parentBuyerName")).isTrue();
+        assertThat(detail.path("parentBuyerName").asText(null)).isEqualTo(expectedName);
+        assertThat(detail.path("parentBuyerCode").asText(null)).isEqualTo(expectedCode);
+        assertThat(detail.path("buyerName").asText()).isEqualTo("当前分销商");
+    }
+
     @Test
     void getFallsBackToCreatedAtWhenCooperationStartedAtIsMissing() {
         LocalDateTime createdAt = LocalDateTime.of(2026, 9, 3, 18, 45);
@@ -283,6 +344,72 @@ class BuyerAdminQueryServiceTest {
         when(categoryScopeMapper.selectByBuyerId(23L)).thenReturn(List.of());
 
         assertThat(service.get("BYR_NO_START").cooperationStartedAt()).isEqualTo(createdAt);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void getReturnsCurrentBuyerProjectAndSkuCounts() {
+        BuyerDO buyer = BuyerDO.builder().id(21L).buyerCode("BYR_COUNTS")
+                .distributionLevel((short) 1).status(BuyerStatus.ACTIVE.getCode()).build();
+        when(buyerMapper.selectByBuyerCode("BYR_COUNTS")).thenReturn(buyer);
+        when(projectMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(2L);
+        when(productMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(3L);
+
+        JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_COUNTS"));
+        assertThat(detail.path("projectCount").asLong(-1L)).isEqualTo(2L);
+        assertThat(detail.path("skuCount").asLong(-1L)).isEqualTo(3L);
+        verify(projectMapper).selectCount(any(LambdaQueryWrapper.class));
+        verify(productMapper).selectCount(any(LambdaQueryWrapper.class));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void getReturnsZeroCountsWhenCurrentBuyerHasNoAssociations() {
+        BuyerDO buyer = BuyerDO.builder().id(22L).buyerCode("BYR_EMPTY")
+                .distributionLevel((short) 1).status(BuyerStatus.ACTIVE.getCode()).build();
+        when(buyerMapper.selectByBuyerCode("BYR_EMPTY")).thenReturn(buyer);
+        when(projectMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+        when(productMapper.selectCount(any(LambdaQueryWrapper.class))).thenReturn(0L);
+
+        JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_EMPTY"));
+        assertThat(detail.path("projectCount").asLong(-1L)).isZero();
+        assertThat(detail.path("skuCount").asLong(-1L)).isZero();
+    }
+
+    /**
+     * 真实 AES-GCM 验证正反面独立回显、证件版本及 AAD；空的一面必须保留空值字段。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
+     */
+    @ParameterizedTest
+    @CsvSource(value = {
+            "identity/front-a.png,identity/back-b.jpg",
+            "identity/front-only.png,NULL",
+            "NULL,identity/back-only.jpg",
+            "NULL,NULL"
+    }, nullValues = "NULL")
+    void detailReturnsIdentityFileKeysUsingDocumentKeyVersion(String front, String back) {
+        String key = Base64.getEncoder().encodeToString(new byte[32]);
+        var crypto = new AesGcmEnvelopeCrypto("document-v2", key, key);
+        BuyerDO buyer = BuyerDO.builder().id(27L).buyerCode("BYR_IDENTITY")
+                .status(BuyerStatus.ACTIVE.getCode())
+                .bankAccountKeyVersion("bank-v1").documentKeyVersion("document-v2").build();
+        if (front != null) {
+            buyer.setIdFrontCipher(crypto.encrypt(front.getBytes(StandardCharsets.UTF_8),
+                    "buyer:27:idFront".getBytes(StandardCharsets.UTF_8)).ciphertext());
+        }
+        if (back != null) {
+            buyer.setIdBackCipher(crypto.encrypt(back.getBytes(StandardCharsets.UTF_8),
+                    "buyer:27:idBack".getBytes(StandardCharsets.UTF_8)).ciphertext());
+        }
+        when(buyerMapper.selectByBuyerCode("BYR_IDENTITY")).thenReturn(buyer);
+        when(envelopeCrypto.decrypt(any(), any(), any())).thenAnswer(invocation -> crypto.decrypt(
+                invocation.getArgument(0), invocation.getArgument(1), invocation.getArgument(2)));
+
+        JsonNode detail = new ObjectMapper().findAndRegisterModules().valueToTree(service.get("BYR_IDENTITY"));
+        assertThat(detail.has("idFrontFileKey")).isTrue();
+        assertThat(detail.has("idBackFileKey")).isTrue();
+        assertThat(detail.path("idFrontFileKey").asText(null)).isEqualTo(front);
+        assertThat(detail.path("idBackFileKey").asText(null)).isEqualTo(back);
     }
 
     @Test

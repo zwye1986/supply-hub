@@ -103,7 +103,7 @@ class ProjectAdminRestContractTest {
         ProjectDetail detail = new ProjectDetail(
                 1L, "PRJ_1", "福利项目", "ACTIVE", "BYR_A", "一级",
                 "EMPLOYEE_BENEFIT", LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 30),
-                "DISTRIBUTOR", "说明", "MANAGED", 0, 0, List.of());
+                "DISTRIBUTOR", "说明", "MANAGED", 0, 0, List.of(), "BYR_A", "一级");
         String json = mapper.writeValueAsString(detail);
         assertThat(json).doesNotContain("appKey", "appId");
         assertThat(json).contains("projectCode").contains("skuCount").contains("projectPriceSkuCount");
@@ -143,7 +143,7 @@ class ProjectAdminRestContractTest {
         assertThat(propertyNames).contains("spuCode", "spuName", "productType", "productTypeName",
                 "productClassification", "categoryName", "marketPriceCents",
                 "suggestPriceCents", "suggestedSalePriceCents",
-                "platformBasePriceCents", "distPriceCents", "finalPriceCents", "projectPricingConfig");
+                "platformBasePriceCents", "distPriceCents", "finalPriceCents", "priceSourceName", "projectPricingConfig", "pricingRule");
     }
 
     /** 验证 Knife4j 能从接口响应一路展开到五组配置及子字段，且文档字段与实际 JSON 一致。 */
@@ -167,8 +167,15 @@ class ProjectAdminRestContractTest {
                 "spuCode", "spuName", "productType", "productTypeName",
                 "productClassification", "categoryName", "marketPriceCents",
                 "suggestPriceCents", "suggestedSalePriceCents", "platformBasePriceCents",
-                "distPriceCents", "projectPriceCents", "finalPriceCents", "priceSource",
+                "distPriceCents", "projectPriceCents", "finalPriceCents", "priceSource", "priceSourceName",
                 "projectPriceCovered", "projectPricingConfig");
+        assertThat(row.getProperties().get("priceSourceName").getType()).isEqualTo("string");
+        assertThat(row.getProperties().get("priceSourceName").getDescription()).contains("项目", "分销商");
+        assertThat(row.getProperties()).containsKey("pricingRule");
+        assertThat(row.getProperties().get("pricingRule").getType()).isEqualTo("string");
+        assertThat(row.getProperties().get("pricingRule").getReadOnly()).isTrue();
+        assertThat(row.getProperties().get("pricingRule").getNullable()).isTrue();
+        assertThat(row.getProperties().get("pricingRule").getDescription()).contains("固定为空", "distributionInherited=false");
         assertThat(row.getProperties().keySet())
                 .containsExactlyInAnyOrderElementsOf(jsonProperties(ProjectListingListItem.class));
         row.getProperties().forEach((name, property) -> assertDescriptions(schemas, row, name));
@@ -250,6 +257,7 @@ class ProjectAdminRestContractTest {
         assertThat(page.get("total").asLong()).isEqualTo(1);
         assertThat(page.get("list").size()).isEqualTo(1);
         JsonNode row = page.get("list").get(0);
+        assertThat(row.path("priceSourceName").asText()).isEqualTo("福利项目");
         assertJsonFields(row, ProjectListingListItem.class);
         JsonNode config = row.get("projectPricingConfig");
         assertJsonFields(config, ProjectPricingConfigView.class);

@@ -140,6 +140,17 @@ class BuyerSelectionCatalogAdminIntegrationTest {
 
         assertThat(response.getSaveState()).isEqualTo("COMMITTED");
         assertThat(response.getSavedCodes()).containsExactly(product.getBuyerProductCode());
+        assertThat(response.getPricingResults()).singleElement().satisfies(result -> {
+            assertThat(result.scopeItemCode()).isEqualTo(product.getBuyerProductCode());
+            Map<String, Object> saved = jdbc.queryForMap("""
+                    SELECT v.distribution_price_cents,v.supply_price_cents,v.pricing_status
+                    FROM sc_buyer_sku_pricing p JOIN sc_buyer_sku_pricing_version v ON v.id=p.current_version_id
+                    WHERE p.buyer_product_id=?
+                    """, product.getId());
+            assertThat(result.distributionPriceCents()).isEqualTo(((Number) saved.get("distribution_price_cents")).longValue());
+            assertThat(result.supplyPriceCents()).isEqualTo(((Number) saved.get("supply_price_cents")).longValue());
+            assertThat(result.status().name()).isEqualTo(saved.get("pricing_status"));
+        });
         assertThat(response.isAutomaticRecoveryEnabled()).isTrue();
         assertThat(response.getCatalogResults()).hasSize(1);
         BuyerSelectionCatalogSaveRespVO.CatalogRefreshResultVO item = response.getCatalogResults().getFirst();
@@ -265,10 +276,10 @@ class BuyerSelectionCatalogAdminIntegrationTest {
         catalog.changeCategoryStatus(category, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(spuCode, brand, category,
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", spuCode, null, null, "不可自动撤销", 1L));
-        catalog.changeSpuStatus(spuCode, CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, spuCode, "编排SKU" + suffix,
                 "DIRECT_RECHARGE", 1000L, "CNY", 1L));
-        catalog.changeSkuStatus(skuCode, CatalogEntityStatus.ACTIVE, 1L);
+        // 独占库准备存量已上架SKU；不借用已废弃的草稿人工上架/父SPU开关。
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code=?", skuCode);
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
         jdbc.update("UPDATE sc_platform_sku SET market_price=1000, suggested_sale_price=1000 WHERE id=?", sku.getId());
         product = BuyerProductDO.builder().buyerProductCode("EP" + suffix).buyerId(buyer.getId())

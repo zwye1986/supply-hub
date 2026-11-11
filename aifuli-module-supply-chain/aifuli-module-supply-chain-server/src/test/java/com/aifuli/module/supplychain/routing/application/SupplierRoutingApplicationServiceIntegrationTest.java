@@ -128,6 +128,8 @@ class SupplierRoutingApplicationServiceIntegrationTest {
 
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).withNano(0);
             createBuyerAndSku(buyerService, catalogService, now);
+            // 准备既存已上架 SKU，不借人工接口绕过首次合作规则；本类只验证路由。
+            jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_001_100'");
             BuyerDO buyer = buyerMapper.selectByBuyerCode("BYR_001");
             BuyerProjectDO project = BuyerProjectDO.builder()
                     .projectCode(PROJECT_CODE).projectName("路由测试项目").buyerId(buyer.getId())
@@ -174,7 +176,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     Long.class)).isEqualTo(2L);
 
             RoutingInput input = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
-                    "DIRECT_RECHARGE", 1L, now, Map.of());
+                    "DIRECT_RECHARGE", 1L, now, Map.of(), null, 9_800L);
             SupplierRoutingApplicationService.RoutingSnapshot first = routing.route(input);
             assertThat(first.policyVersionId()).isEqualTo(draft.policyVersionId());
             assertThat(first.configDigest()).hasSize(32);
@@ -206,7 +208,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     now.minusSeconds(10), now.plusSeconds(50));
             RoutingInput degraded = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
                     "DIRECT_RECHARGE", 1L, now,
-                    Map.of("QINAMENG", new RoutingInput.CandidateFacts(null, null, qnmHealthError)));
+                    Map.of("QINAMENG", new RoutingInput.CandidateFacts(null, null, qnmHealthError)), null, 9_800L);
             SupplierRoutingApplicationService.RoutingSnapshot fallback = routing.route(degraded);
             assertThat(fallback.decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
             assertThat(fallback.decision().orderedCandidates().getFirst().rejectionReasons())
@@ -246,7 +248,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     .supplierId(zetaSupplier.getId()).adcode("110000")
                     .createdAt(now).build());
             RoutingInput shanghai = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
-                    "DIRECT_RECHARGE", 1L, now, Map.of(), "310101");
+                    "DIRECT_RECHARGE", 1L, now, Map.of(), "310101", 9_800L);
             SupplierRoutingApplicationService.RoutingSnapshot regionFiltered = routing.route(shanghai);
             assertThat(regionFiltered.decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
             assertThat(regionFiltered.decision().orderedCandidates().get(1).rejectionReasons())
@@ -280,7 +282,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     scheduled.policyVersionId(), 0L, "按业务时间连续生效",
                     1L, "trace-scheduled", null, null));
             RoutingInput futureInput = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
-                    "DIRECT_RECHARGE", 1L, now.plusDays(1).plusMinutes(1), Map.of());
+                    "DIRECT_RECHARGE", 1L, now.plusDays(1).plusMinutes(1), Map.of(), null, 9_800L);
             assertThat(routing.route(futureInput).policyVersionId())
                     .isEqualTo(scheduled.policyVersionId());
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event "
@@ -304,11 +306,9 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                 "SPU_001", "BRD_001", "CAT_001",
                 "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
                 "路由话费直充", null, null, "中台受理后不可自动退款或撤销", 1L));
-        catalog.changeSpuStatus("SPU_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "路由话费直充 100 元",
                 "DIRECT_RECHARGE", 10_000L, "CNY", 1L));
-        catalog.changeSkuStatus("SKU_001_100", CatalogEntityStatus.ACTIVE, 1L);
     }
 
     private static void insertQuotaOrder(JdbcTemplate jdbc, BuyerDO buyer, PlatformSkuDO sku,

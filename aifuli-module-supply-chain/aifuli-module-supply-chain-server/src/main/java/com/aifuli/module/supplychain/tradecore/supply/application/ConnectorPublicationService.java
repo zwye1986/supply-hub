@@ -48,6 +48,12 @@ public class ConnectorPublicationService {
     private static final String TRANSACTION_MANAGER = "supplyChainTransactionManager";
     private static final String OUTBOX_TARGET = "supplier-config-cache-invalidation";
 
+    @jakarta.annotation.Resource
+    private com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper pricingMapper;
+    @jakarta.annotation.Resource
+    private com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService shelfService;
+    @jakarta.annotation.Resource
+    private SupplierOfferPublicationService offerPublicationService;
     private final SupplierMapper supplierMapper;
     private final SupplierOfferMapper offerMapper;
     private final ApplicationEventPublisher eventPublisher;
@@ -75,6 +81,7 @@ public class ConnectorPublicationService {
         if (locatedConnector == null || supplierMapper.selectByIdForUpdate(locatedConnector.getSupplierId()) == null) {
             throw new IllegalArgumentException("Connector supplier does not exist");
         }
+        lockSupplierSkus(locatedConnector.getSupplierId());
         Long setId = located.getCredentialSetId();
         if (setId != null && credentialSetMapper.selectByIdForUpdate(setId) == null) {
             throw new IllegalArgumentException("Credential set does not exist");
@@ -96,16 +103,16 @@ public class ConnectorPublicationService {
                 || !version.getValidationExpiresAt().isAfter(now)) {
             throw new IllegalStateException("Connector version is not valid for publication");
         }
+        var metadata = metadataRegistry.require(connector.getAdapterType());
         List<StatusMappingDefinitionDO> statuses = statusMappingMapper.selectByConnectorVersionId(version.getId());
-        if (statuses.isEmpty() || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 0)) {
+        if ((metadata.requiresOrderMappings() && statuses.isEmpty())
+                || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 0)) {
             throw new IllegalStateException("Connector status mappings are not publishable");
         }
-        // 验证后映射仍可编辑，发布必须重复执行封闭安全契约；设计见华昇生产闭环§3.2。
-        if (metadataRegistry.require(connector.getAdapterType()) instanceof
-                com.aifuli.module.supplychain.supplieradapter.metadata.HuashengOrderV1Metadata huasheng) {
-            huasheng.validateMappings(statuses, errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
-            credentialBindingValidator.extraParameters(huasheng, version.getExtraConfig());
-        }
+        // 发布重复检查协议约束：华昇保持十行非终态，LX 必须无订单映射；禁止验证后绕过。
+        // 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+        metadata.validateMappings(statuses, errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
+        credentialBindingValidator.extraParameters(metadata, version.getExtraConfig());
         // D1 供应商级唯一守卫：同供应商已存在其它已发布连接器（current_version_id 非空的其它行）时，
         // 先于 DB 唯一键 uk_sc_connector_supplier_published 抛清晰业务异常，避免裸 DuplicateKeyException。
         // 设计见 docs/superpowers/specs/2026-10-03-supplier-offer-publication-admin-design.md#55-d1-published_flag-唯一键变更集-056。
@@ -139,6 +146,10 @@ public class ConnectorPublicationService {
                 "SUPPLIER_CONFIG_PUBLISHED", OUTBOX_TARGET,
                 new ConnectorPublishedPayload(connector.getConnectorNo(), version.getId(), version.getVersionNo()),
                 command.traceId(), command.correlationId(), command.causationId(), now);
+        // 只原子登记技术准备任务，提交后独立消费；旧绑定或执行配置异常不得撤销连接器发布。
+        // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
+        offerPublicationService.requestMaterialization(connector.getSupplierId(),
+                "connector:" + connector.getConnectorNo() + ":" + nextAggregateVersion, command.operatorId());
         notifyPricingDependencyChanged(connector.getSupplierId());
         return new PublishResult(connector.getConnectorNo(), version.getId(), version.getVersionNo(),
                 nextAggregateVersion);
@@ -151,6 +162,7 @@ public class ConnectorPublicationService {
         if (locatedConnector == null || supplierMapper.selectByIdForUpdate(locatedConnector.getSupplierId()) == null) {
             throw new IllegalArgumentException("Connector supplier does not exist");
         }
+        lockSupplierSkus(locatedConnector.getSupplierId());
         SupplierConnectorDO connector = connectorMapper.selectByNoForUpdate(command.connectorNo());
         SupplierConnectorVersionDO version = versionMapper.selectByIdForUpdate(command.connectorVersionId());
         if (connector == null || version == null || !Objects.equals(connector.getSupplierId(), locatedConnector.getSupplierId())
@@ -195,16 +207,24 @@ public class ConnectorPublicationService {
         notifyPricingDependencyChanged(connector.getSupplierId());
     }
 
+    /** 技术写入口也必须在凭据/连接器锁之前收齐并锁定SKU，不能等到定价事件才反向加锁。 */
+    private void lockSupplierSkus(Long supplierId) {
+        shelfService.lockSkus(offerMapper.selectPublishedBySupplier(supplierId).stream()
+                .map(SupplierOfferDO::getPlatformSkuId).filter(Objects::nonNull).distinct().sorted().toList());
+    }
+
     private void notifyPricingDependencyChanged(Long supplierId) {
         if (supplierId == null) {
             return;
         }
-        offerMapper.selectPublishedBySupplier(supplierId).stream()
+        var skuIds = offerMapper.selectPublishedBySupplier(supplierId).stream()
                 .map(SupplierOfferDO::getPlatformSkuId)
                 .filter(java.util.Objects::nonNull)
                 .distinct()
-                .sorted()
-                .forEach(skuId -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(skuId)));
+                .sorted().toList();
+        com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingBatchLock.lockOrCreateByIds(
+                pricingMapper, skuIds, databaseClock.now());
+        skuIds.forEach(skuId -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(skuId)));
     }
 
     private void publishMappings(Long connectorVersionId, LocalDateTime now) {

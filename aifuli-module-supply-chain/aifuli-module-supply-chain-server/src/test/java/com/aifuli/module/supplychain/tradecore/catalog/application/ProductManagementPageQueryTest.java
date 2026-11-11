@@ -77,11 +77,16 @@ class ProductManagementPageQueryTest {
     private final BuyerMapper buyerMapper = mock(BuyerMapper.class);
     private final BuyerProductMapper buyerProductMapper = mock(BuyerProductMapper.class);
     private final SupplyChainDatabaseClock databaseClock = mock(SupplyChainDatabaseClock.class);
+    private final com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper scopeMapper =
+            mock(com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper.class);
+    private final ProductCategoryCoverageService categoryCoverageService = mock(ProductCategoryCoverageService.class);
 
     private final ProductCatalogQueryService service = new ProductCatalogQueryService(
             spuMapper, skuMapper, brandMapper, categoryMapper, typeMapper,
             offerMapper, offerVersionMapper, supplierMapper,
-            typeValidationService, sellabilityService, buyerMapper, buyerProductMapper, databaseClock, SupplierEligibilityTestFixture.create(supplierMapper, offerMapper, offerVersionMapper, skuMapper, spuMapper));
+            typeValidationService, sellabilityService, buyerMapper, buyerProductMapper, databaseClock,
+            SupplierEligibilityTestFixture.create(supplierMapper, offerMapper, offerVersionMapper, skuMapper, spuMapper),
+            scopeMapper, categoryCoverageService);
 
     private static final LocalDateTime NOW = LocalDateTime.of(2026, 9, 22, 12, 0);
 
@@ -93,6 +98,7 @@ class ProductManagementPageQueryTest {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), ProductCategoryDO.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), BuyerProductDO.class);
         when(databaseClock.now()).thenReturn(NOW);
+        when(categoryCoverageService.loadResolver()).thenReturn(new ProductCategoryCoverageService.CoverageResolver(List.of()));
         // 分销商选品与显式供应商筛选的用例沿用已有正常供应商合作关系；普通列表不依赖此集合。
         when(supplierMapper.selectActiveIds()).thenReturn(List.of(11L));
         when(offerMapper.selectLiveSkuIdsBySupplierIds(any()))
@@ -205,6 +211,7 @@ class ProductManagementPageQueryTest {
                 null, "腾讯", null, null, null, null, null, null,
                 null, null, null, null, null, null, null, 1, 20, null, null);
 
+        SupplierEligibilityTestFixture.seedDependencies(service, List.of(skuMonth, skuSeason), List.of(spu));
         PageResult<ProductManagementSpuItem> result = service.managementPage(query);
 
         assertThat(result.getTotal()).isEqualTo(1L);
@@ -227,10 +234,10 @@ class ProductManagementPageQueryTest {
         assertThat(sku1.skuCode()).isEqualTo("SKU_MONTH");
         assertThat(sku1.skuName()).isEqualTo("月卡");
         assertThat(sku1.marketPrice()).isEqualTo(2000L);
-        assertThat(sku1.supplyPrice()).isNull();
-        assertThat(sku1.supplyPriceExclusive()).isNull();
+        assertThat(sku1.supplyPrice()).isEqualTo(2014L);
+        assertThat(sku1.supplyPriceExclusive()).isEqualTo(1900L);
         assertThat(sku1.taxRateDisplay()).isEqualTo("6%");
-        assertThat(sku1.taxAmount()).isNull();
+        assertThat(sku1.taxAmount()).isEqualTo(114L);
         assertThat(sku1.suppliers()).hasSize(2);
         assertThat(sku1.suppliers().get(0).supplierName()).isEqualTo("腾讯会员供应商");
         assertThat(sku1.fulfillmentTypeDisplay()).isEqualTo("卡号卡密");
@@ -240,10 +247,10 @@ class ProductManagementPageQueryTest {
         // 季卡（不含税）
         var sku2 = spuItem.skus().get(1);
         assertThat(sku2.skuCode()).isEqualTo("SKU_SEASON");
-        assertThat(sku2.supplyPrice()).isNull();
-        assertThat(sku2.supplyPriceExclusive()).isNull();
+        assertThat(sku2.supplyPrice()).isEqualTo(5000L);
+        assertThat(sku2.supplyPriceExclusive()).isEqualTo(5000L);
         assertThat(sku2.taxRateDisplay()).isEqualTo("不含税");
-        assertThat(sku2.taxAmount()).isNull();
+        assertThat(sku2.taxAmount()).isEqualTo(0L);
         assertThat(sku2.totalInventory()).isEqualTo(0L);
         assertThat(sku2.skuInventory()).isEqualTo(0L);
     }
@@ -618,6 +625,22 @@ class ProductManagementPageQueryTest {
                         .containsExactly("IQY-GOLD-M"));
     }
 
+    /** 没有供货配置时不能把整个商品池暴露为可新增范围。 */
+    @Test
+    void supplierSelectionWithoutSupplyScopeReturnsEmptyPage() {
+        when(supplierMapper.selectByCode("SPL_EMPTY")).thenReturn(SupplierDO.builder().id(13L).build());
+        when(spuMapper.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(
+                PlatformSpuDO.builder().id(1001L).spuCode("SPU_UNSCOPED")
+                        .status(CatalogEntityStatus.ACTIVE.getCode()).updatedAt(NOW).build()), 1L));
+        when(skuMapper.selectList(any())).thenReturn(List.of(PlatformSkuDO.builder().id(2001L)
+                .spuId(1001L).skuCode("SKU_UNSCOPED").status(CatalogEntityStatus.ACTIVE.getCode()).build()));
+        var result = service.managementPage(new ProductManagementPageQuery(
+                null, null, null, null, null, null, null, null,
+                null, null, null, null, "SPL_EMPTY", null, null, 1, 20, null, true));
+        assertThat(result.getTotal()).isZero();
+        assertThat(result.getList()).isEmpty();
+    }
+
     @Test
     void managementPageUnknownBuyerCodeIsRejected() {
         when(buyerMapper.selectByBuyerCode("BYR_MISSING")).thenReturn(null);
@@ -631,9 +654,7 @@ class ProductManagementPageQueryTest {
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
     void managementPageExcludeAddedSupplierOffersDropsLiveSkuAndKeepsRetiredSibling() {
-        PlatformSpuDO spu = PlatformSpuDO.builder()
-                .id(1001L).spuCode("SPU_IQY").spuName("爱奇艺黄金会员").status(CatalogEntityStatus.ACTIVE.getCode())
-                .updatedAt(NOW).build();
+        PlatformSpuDO spu = stubSelectionScope();
         PlatformSkuDO kept = PlatformSkuDO.builder()
                 .id(2001L).spuId(1001L).skuCode("IQY-GOLD-M").skuName("月卡")
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
@@ -671,7 +692,8 @@ class ProductManagementPageQueryTest {
 
     @Test
     @SuppressWarnings({"rawtypes", "unchecked"})
-    void supplierSelectionRequiresActiveParentAndSkuEvenWithoutStatusParameter() {
+    void supplierSelectionIncludesDraftAndInactiveWithoutParentShelfGate() {
+        stubSelectionScope();
         when(supplierMapper.selectByCode("SPL_A")).thenReturn(SupplierDO.builder().id(11L).build());
         PlatformSkuDO sku = PlatformSkuDO.builder().id(2001L).spuId(1001L).skuCode("SKU_A")
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
@@ -681,12 +703,25 @@ class ProductManagementPageQueryTest {
                 null, null, null, null, "SPL_A", null, null, 1, 20, null, true));
         ArgumentCaptor<LambdaQueryWrapper<PlatformSpuDO>> parent = ArgumentCaptor.forClass((Class) LambdaQueryWrapper.class);
         verify(spuMapper).selectPage(any(PageParam.class), parent.capture());
-        assertThat(parent.getValue().getSqlSegment()).contains("status =");
-        assertThat(parent.getValue().getParamNameValuePairs().values()).contains(CatalogEntityStatus.ACTIVE.getCode());
+        assertThat(parent.getValue().getSqlSegment()).doesNotContain("status =");
+        assertThat(parent.getValue().getParamNameValuePairs().values()).contains(CatalogEntityStatus.ARCHIVED.getCode());
         ArgumentCaptor<LambdaQueryWrapper<PlatformSkuDO>> child = ArgumentCaptor.forClass((Class) LambdaQueryWrapper.class);
         verify(skuMapper).selectList(child.capture());
-        assertThat(child.getValue().getSqlSegment()).contains("status =");
-        assertThat(child.getValue().getParamNameValuePairs().values()).contains(CatalogEntityStatus.ACTIVE.getCode());
+        assertThat(child.getValue().getSqlSegment()).doesNotContain("status =");
+        assertThat(child.getValue().getParamNameValuePairs().values()).contains(CatalogEntityStatus.ARCHIVED.getCode());
+    }
+
+    /** 旧用例显式补齐有效范围；跨品类仍命中，不能靠默认无范围夹具绕过新准入。 */
+    private PlatformSpuDO stubSelectionScope() {
+        PlatformSpuDO spu = PlatformSpuDO.builder().id(1001L).spuCode("SPU_IQY").spuName("爱奇艺黄金会员")
+                .sellableCategory("EQUITY").productType("PT_CARD").productClassification("VIRTUAL_CARD")
+                .status(CatalogEntityStatus.ACTIVE.getCode()).updatedAt(NOW).build();
+        when(scopeMapper.selectBySupplierId(11L)).thenReturn(List.of(
+                com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeDO.builder()
+                        .id(101L).sellableCategory("PHYSICAL").productType("PT_CARD")
+                        .productClassification("VIRTUAL_CARD").build()));
+        when(spuMapper.selectList(any())).thenReturn(List.of(spu));
+        return spu;
     }
 
     @Test

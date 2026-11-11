@@ -148,6 +148,57 @@ class ProjectAppAuthFilterTest {
         assertThat(ProjectAuthContextHolder.get()).isNull();
     }
 
+    /** 八电影入口均复用真实 Signer/Filter，校验能力调用、空 scope 与可信项目（2026-11-06 设计 §5）。 */
+    @ParameterizedTest
+    @MethodSource("movieOperations")
+    void movieOperationsAuthenticateOriginalBodyAndRequireMovieCapability(ProjectAuthOperations.Operation operation)
+            throws Exception {
+        MockHttpServletRequest request = signedRequest(operation, projectCredentials(), BODY, NOW.toEpochMilli());
+        runWithOldContext(request, new MockHttpServletResponse(), (req, res) -> {
+            assertThat(new ProjectCallContextAccessorImpl().requireMovieContext(operation.operationCode()).projectId())
+                    .isEqualTo(11L);
+            assertThat(req.getInputStream().readAllBytes()).isEqualTo(BODY);
+        });
+        InOrder order = inOrder(credentialService, nonceStore);
+        order.verify(credentialService).authenticate(APP_ID, 1, operation.operationCode());
+        order.verify(credentialService).requireCapability(11L, operation);
+        order.verify(nonceStore).ensureUnique(APP_ID, "nonce-filter-test");
+        assertThat(ProjectAuthContextHolder.get()).isNull();
+    }
+
+    /** 签名正文篡改必须在 nonce 入库前失败。 */
+    @ParameterizedTest
+    @MethodSource("movieOperations")
+    void movieOperationsRejectTamperedBodyBeforeNonce(ProjectAuthOperations.Operation operation) throws Exception {
+        MockHttpServletRequest request = signedRequest(operation, projectCredentials(), BODY, NOW.toEpochMilli());
+        request.setContent("{\"tampered\":true}".getBytes(StandardCharsets.UTF_8));
+        assertRejected(runRejectedWithOldContext(request));
+        verifyNoInteractions(nonceStore);
+    }
+
+    /** MOVIE 未开通必须在 nonce 与业务前拒绝，不能借用其它能力。 */
+    @ParameterizedTest
+    @MethodSource("movieOperations")
+    void movieOperationsRejectUnavailableCapability(ProjectAuthOperations.Operation operation) throws Exception {
+        doThrow(exception(BUYER_AUTH_INVALID)).when(credentialService).requireCapability(11L, operation);
+        assertRejected(runRejectedWithOldContext(
+                signedRequest(operation, projectCredentials(), BODY, NOW.toEpochMilli())));
+        verifyNoInteractions(nonceStore);
+    }
+
+    /** 相同 appId/nonce 的再次调用保持统一认证失败。 */
+    @ParameterizedTest
+    @MethodSource("movieOperations")
+    void movieOperationsRejectNonceReplay(ProjectAuthOperations.Operation operation) throws Exception {
+        org.mockito.Mockito.doNothing().doThrow(exception(BUYER_AUTH_INVALID))
+                .when(nonceStore).ensureUnique(APP_ID, "nonce-filter-test");
+        runWithOldContext(signedRequest(operation, projectCredentials(), BODY, NOW.toEpochMilli()),
+                new MockHttpServletResponse(), (req, res) -> { });
+        assertRejected(runRejectedWithOldContext(
+                signedRequest(operation, projectCredentials(), BODY, NOW.toEpochMilli())));
+        assertThat(ProjectAuthContextHolder.get()).isNull();
+    }
+
     @ParameterizedTest(name = "missing required header {0}")
     @MethodSource("requiredHeaders")
     void rejectsEachMissingCoreHeaderBeforeDatabase(String header) throws Exception {
@@ -565,6 +616,12 @@ class ProjectAppAuthFilterTest {
 
     private static ProjectAuthOperations.Operation operation(String operationCode) {
         return ProjectAuthOperations.findByOperationCode(operationCode).orElseThrow();
+    }
+
+    /** 使用同一注册表提供实际电影操作，行为断言不复制操作实现。 */
+    private static Stream<ProjectAuthOperations.Operation> movieOperations() {
+        return ProjectAuthOperations.OPERATIONS.stream()
+                .filter(operation -> ProjectAuthOperations.CAPABILITY_MOVIE.equals(operation.requiredCapability()));
     }
 
     private static Stream<String> requiredHeaders() {

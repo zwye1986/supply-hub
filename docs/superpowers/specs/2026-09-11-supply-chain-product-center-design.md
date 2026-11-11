@@ -1,5 +1,7 @@
 # 供应链中台商品中心详细设计
 
+> 2026-10-24 后续方案（业务原则已确认，书面技术方案待审阅、未实施）：[SKU 上下架、合作报价即时生效与范围利润控制设计](./2026-10-24-sku-shelf-and-commercial-offer-design.md) 拟取代本文 SPU/SKU 双层销售状态、只允许已上架商品合作、下架方式归属 SPU 及相关批量语义。新方案以 SKU 为唯一平台销售状态，仅草稿在补齐首次合作后自动上架，利润只影响分销商／项目；历史实现和本文原验收记录保留，不据此宣称新方案已生效。
+
 本文根据飞书在线 PRD《供应链中台管理系统一期产品需求文档（PRD）》第八章（8.4 商品列表、8.5 商品分类、8.6 商品品牌、8.7 商品类型）及 09-07《供应链管理端表单字典与标品标签设计》，制定商品中心管理端后端 REST 契约、领域模型、状态机与供销对接机制。
 
 2026-09-27 起，新建 SPU、SKU、品牌、分类的编码与分类父级不可变规则，以[《供应链中台业务编码规范化设计》](./2026-09-27-supply-chain-business-code-design.md)为准；下文涉及这四类对象的 ULID 编码或分类改挂的早期描述不再适用。商品类型 `PT_` 编码规则不变。
@@ -20,7 +22,7 @@
 | **d8** | **跨模块 Mapper 依赖与验证收敛** | 新增/抽取独立商品删除校验器 `ProductDeletionValidator`，明确注入跨模块 Mapper：`SupplierOfferMapper`（属于 `tradecore.supply`）、`BuyerProductMapper` 与 `ProjectListingMapper`（属于 `tradecore.buyer`）、`BuyerListingMapper`（属于 `tradecore.catalog`），保持单向数据所有权并收敛强校验规则。 | 明确跨包依赖边界 |
 | **d9** | **存量主数据写接口统一收口** | `M1MasterDataAdminController` 的品牌、分类、SPU、SKU 创建及状态变更端点全部委托到新的统一领域服务；旧契约可保留兼容，但不得保留独立写实现。新旧入口必须共享动态类型、分类防重、Schema 成对校验、状态机与删除引用规则。 | 堵塞全部旧写接口旁路 |
 | **d10** | **SPU 与 SKU 状态解耦及全链路有效可售校验** | SPU 与 SKU 维持独立物理状态；SKU 的**有效可售状态（Effective Sellable State）**定义为双亲有效：`SPU.status == ACTIVE (10) && SKU.status == ACTIVE (10)`。新增 `ProductSellabilityService` 作为统一判断入口，商品池查询、供应商报价创建/发布、分销商品加入、采购商上架发布及履约受理均必须调用该校验。单 SPU 状态操作不自动恢复独立下架 SKU；2026-10-11 用户明确商品列表“批量上架”应同步选中 SPU 与其 SKU，该显式同步模式已完成本地实现与自动化验证，见 §4.1.10.1，尚未部署。 | 保留独立状态，并补齐用户明确的整商品同步上架行为 |
-| **d11** | **复合表单契约、品牌唯一约束与 Schema 安全防线** | SPU+SKU 复合创建/编辑接口采用事务内原子保存；`sc_brand` 在 `028` DDL 中追加 `uk_sc_brand_name` 唯一索引；商品类型 `PT_` 保持原生成规则。新建 `SPU_`、`SKU_`、`BRD_`、`CAT_` 从 2026-09-27 起使用三位流水与父段规则，仍支持前端传入或缺省自动生成，见业务编码规范化设计。全部管理端 SKU 写请求只暴露业务字段 `fulfillmentType`，不得要求管理前端传递内部 `targetSchemaCode/targetSchemaVersion/resultSchemaCode/resultSchemaVersion`；应用层通过 `PlatformSkuSchemaRegistry` 将封闭履约类型映射为固定的目标与结果 Schema 编码、版本并持久化，避免产生任意组合。详情响应保留四个字段作为只读诊断信息。已废弃的 `M1MasterDataAdminController` 兼容写入口也必须复用同一派生规则，不得保留旁路。 | 防止前端误配内部协议导致商品创建成功但无法履约 |
+| **d11** | **复合表单契约、品牌唯一约束与 Schema 安全防线** | SPU+SKU 复合创建/编辑接口采用事务内原子保存；`sc_brand` 在 `028` DDL 中追加 `uk_sc_brand_name` 唯一索引；商品类型缺省编号自 2026-10-25 起生成 `PT_001`～`PT_999`，历史编码与手填契约保持兼容，见商品类型自动编号缩短设计。新建 `SPU_`、`SKU_`、`BRD_`、`CAT_` 从 2026-09-27 起使用三位流水与父段规则，仍支持前端传入或缺省自动生成，见业务编码规范化设计。全部管理端 SKU 写请求只暴露业务字段 `fulfillmentType`，不得要求管理前端传递内部 `targetSchemaCode/targetSchemaVersion/resultSchemaCode/resultSchemaVersion`；应用层通过 `PlatformSkuSchemaRegistry` 将封闭履约类型映射为固定的目标与结果 Schema 编码、版本并持久化，避免产生任意组合。详情响应保留四个字段作为只读诊断信息。已废弃的 `M1MasterDataAdminController` 兼容写入口也必须复用同一派生规则，不得保留旁路。 | 防止前端误配内部协议导致商品创建成功但无法履约 |
 | **d12** | **详细 Swagger/OpenAPI 文档标准** | 所有管理端 Controller、方法、Query/Path 参数、Request/Response VO 必须提供完整的 OpenAPI/Swagger 3 注解（`@Tag`、`@Operation`、`@Parameter`、`@Schema`）。VO 字段描述必须与 DDL `COMMENT` 严格一致，参数注明枚举取值、单位（CNY分）、示例值与必填约束，并在操作描述中注明前置条件与错误码映射。 | 严格落实规范 |
 | **d13** | **权限兼容与菜单授权闭环** | 新增细粒度权限必须集中定义在 `SupplyChainAdminPermissions`，方法表达式统一使用 `hasAnyPermissions('supply-chain:admin', '<细权限>')`，保持旧管理员权限为超集；同步维护供应链菜单 SQL 与权限契约测试，使细权限可实际分配。 | 防止旧管理员升级后 403 |
 | **d14** | **类目选项接口向后兼容与管理树筛选** | 保留 `GET /supply-chain/categories` 只返回启用类目树的既有契约；新增 `GET /supply-chain/categories/management-tree` 返回包含草稿、停用节点及管理字段的管理树，支持状态 `status` 与关键字 `keyword` 筛选并采用树枝保留模式（保留命中节点及其祖先链路，剪除无关分支）。避免存量下拉组件把不可用类目重新选入业务表单。 | 防止类目选项接口行为回归 |
@@ -55,7 +57,7 @@
 | **d43** | **SKU×供应商履约能力评分人工挂点** | 稳定性/时效评分写在 `sc_supplier_offer` 身份列（Liquibase `042`/`043`），新建默认 80。供应商合作商品与 `GET/PUT /supply-chain/products/skus/{skuCode}/fulfillment-scores` 读写同一事实。`management-page` 的 `suppliers[]` 不加分数。路由引擎本期不读分。权威契约见 `docs/superpowers/specs/2026-09-21-offer-fulfillment-score-design.md`。 | 对齐新 PRD 8.4.1.1 / 8.1.3.4，纠正独立路由能力配置挂点 |
 | **d44** | **最低有效供货价版本优先、身份列回退** | 商品列表、标品 SKU 查询与通用定价共用最低有效供货价：当前报价版本有效则用 `supplier_settlement_unit_price`；否则 `FIXED` 用 `draft_unit_price`，`DISCOUNT` 用建议价×折扣基点并 `HALF_UP` 到分，`REALTIME` 仍为空。不伪造缺连接器的 OfferVersion。权威口径见 `docs/superpowers/specs/2026-09-22-effective-supply-price-identity-fallback-design.md`。 | 管理端合作商品只写身份列时列表供应价不再全空 |
 | **d45** | **SPU+SKU 复合保存自动初始化平台默认定价** | `POST /supply-chain/products/spus` 与 `PUT /supply-chain/products/spus/{spuCode}` 在同一供应链事务内，为新增 SKU 或仍无当前平台定价版本的 `UNPRICED` SKU 发布第一版系统默认定价；已有人工定价版本绝不覆盖。系统默认规则固定为：分销价与销售价均直接等于市场价、服务费为零且隐藏自定义文案、分销区与销售区利润隐藏阈值均为 0、税务为不含税且 `NON_TAXABLE`。没有有效供货价时版本正常发布为 `DEPENDENCY_MISSING`；市场价低于供货价时以 0 阈值进入 `MARGIN_HIDDEN`，不得阻断商品主数据保存。已定价 SKU 的市场价或销售建议价变化继续复用原配置重算，禁止同一保存同时初始化和依赖重算而生成双版本。详细约束见 `docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#5-版本继承与可售状态`。 | 消除前端未额外执行平台定价保存导致新 SKU 长期 `UNPRICED`、分销商品关联被阻断的问题 |
-| **d46** | **商品聚合列表按显式参数排除已添加供应商品** | `GET /supply-chain/products/management-page` 同时服务商品列表和新增供应商品选品。`supplierCode` 在省略 `excludeAddedSupplierOffers` 或其为 `false` 时，仍只保留该供应商已有未退役 Offer 的 SPU；供应商不存在或没有未退役 Offer 时返回空页。排除已添加供应商品必须显式传 `excludeAddedSupplierOffers=true`，并同时传入 `supplierCode`。此时从候选和返回明细中去掉该供应商未退役 Offer 的平台 SKU，已退役 SKU 会再次出现；这次请求不再按「仅该供应商已供商品」收窄，也不按供货配置三码收窄。`buyerCode` 排除未移除分销商品的行为不变。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`（1050001133）；供应商不存在返回 `SUPPLIER_NOT_FOUND`。`POST /supply-chain/suppliers/{supplierCode}/offers` 仍拒绝未退役重复，不把本次新增改成更新。 | 共用列表的供应商筛选保持原义，新增供应商品选品可跳过已添加 SKU |
+| **d46** | **商品聚合列表按显式参数排除已添加供应商品** | `GET /supply-chain/products/management-page` 同时服务商品列表和新增供应商品选品。`supplierCode` 在省略 `excludeAddedSupplierOffers` 或其为 `false` 时，仍只保留该供应商已有未退役 Offer 的 SPU；供应商不存在或没有未退役 Offer 时返回空页。排除已添加供应商品必须显式传 `excludeAddedSupplierOffers=true`，并同时传入 `supplierCode`。此时从候选和返回明细中去掉该供应商未退役 Offer 的平台 SKU，已退役 SKU 会再次出现；这次请求不再按「仅该供应商已供商品」收窄；按2026-10-20修订，在分页前匹配供货配置商品类型及分类祖先覆盖，不比较可售品类，最深歧义不展示（§4.20）。`buyerCode` 排除未移除分销商品的行为不变。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`（1050001133）；供应商不存在返回 `SUPPLIER_NOT_FOUND`。`POST /supply-chain/suppliers/{supplierCode}/offers` 仍拒绝未退役重复，不把本次新增改成更新。 | 共用列表的供应商筛选保持原义，新增供应商品选品可跳过已添加 SKU |
 | **d47** | **商品列表只展示正常供应商及其商品** | 商品列表页供应商下拉 `GET /supply-chain/suppliers?view=simple` 只返回 `ACTIVE`（正常）供应商。`GET /supply-chain/products/management-page` 在普通商品列表及新增分销商品选品场景中，只保留至少关联一个 `ACTIVE` 供应商未退役 Offer 的 SKU；`suppliers[]` 也只展示 `ACTIVE` 供应商，暂停、黑名单、归档供应商的 Offer 不参与商品可见性、供应商筛选或最低有效供货价。为避免首个供应商无法关联任何商品，新增供应商品选品 `excludeAddedSupplierOffers=true` 不施加“必须已有正常供应商 Offer”的准入条件，但返回的 `suppliers[]` 仍只展示正常供应商。显式 `supplierCode` 指向非正常供应商时返回空页。 | 防止商品列表展示暂停/黑名单供应商及其独占商品，同时保留新增供应商品闭环 |
 | **d48** | **普通商品管理列表展示全部未归档 SKU** | 修订 d47 的普通列表准入：`GET /supply-chain/products/management-page` 未传 `supplierCode`、`buyerCode` 且未启用 `excludeAddedSupplierOffers` 时，返回符合 SKU 状态、兑换方式、市场价等行级条件的全部未归档 SKU，不要求其关联正常供应商未退役 Offer。无此类 Offer 时仍返回 SKU 主数据，`suppliers=[]`、`supplyPrice=null`、`supplyPriceExclusive=null`、`taxAmount=null`。供货价区间沿用既有 SPU 候选筛选口径：至少一个 SKU 的有效供货价命中区间时保留该 SPU，返回明细仍含符合行级条件的其他 SKU；无有效供货价的独立 SPU 不命中。供应商下拉与 `suppliers[]` 继续只显示 `ACTIVE` 供应商；传入 `buyerCode` 的新增分销商品选品、显式 `supplierCode` 筛选及 `excludeAddedSupplierOffers=true` 的新增供应商品选品保持 d46/d47 原有口径。SPU 分页候选不得再因无合作 Offer 被提前排除，响应明细也不得再次剔除。 | 商品管理列表与详情的未归档 SKU 数量一致，退役合作商品后仍可管理该 SKU |
 
@@ -109,7 +111,7 @@ ALTER TABLE sc_platform_sku
 | 字段 | 语义 |
 | --- | --- |
 | `mode` | `EQUAL_MARKET_PRICE`、`CUSTOM`、`FIXED` |
-| `base` | `CUSTOM` 必填：`MARKET_PRICE` 或 `SUGGESTED_SALE_PRICE`；后者使用本次修改前建议价快照，创建时禁止使用 |
+| `base` | `CUSTOM` 必填：页面新选使用字典 `supply_chain_suggested_sale_price_base` 的 `MARKET_PRICE`；服务端保留 `SUGGESTED_SALE_PRICE` 历史兼容，使用本次修改前建议价快照且创建时禁止使用 |
 | `percentage` | 大于 0、最多 2 位小数 |
 | `operator` | `ADD`、`SUBTRACT`、`MULTIPLY`、`DIVIDE` |
 | `operand` | 加减时单位元且最多 2 位小数；乘除时为无量纲系数且最多 4 位小数；除数不得为 0 |
@@ -412,6 +414,10 @@ ALTER TABLE sc_platform_sku
   * **商品列表批量同步上架（2026-10-11 用户明确预期，已本地实现）**：选中 SPU 点击“批量上架”即表达同步上架商品及全部未归档 SKU 的意图，无需额外勾选开关；涵盖草稿、已上架及主动下架 SKU，不恢复归档 SKU。确认框明确范围，接口用显式同步模式区分独立 SPU 操作；组内原子、组间独立的事务与回执契约见 §4.1.10.1。
 
 ### 3.2 删除强校验规则（4 表物理主键与关联路径检查）
+2026-10-23 补充：专用 SKU/SPU 删除接口命中下述任一有效引用，必须抛出对应业务异常，禁止写入归档状态。保留现有四个错误码和有效状态口径；供应商、分销商或项目档案自身暂停/归档不豁免仍有效的商品引用。响应沿用 `CommonResult.code/msg`，`msg` 包含被阻止的 SKU 名称/编码、关联供应商或分销商或项目名称/编码、引用记录业务编码，以及先退役/移除关联商品再删除的处理建议。供应商报价、分销商上架单、项目商品、分销商品依次短路，按引用主键升序给出一条阻塞示例，不宣称穷举全部引用；解除后重新删除仍执行完整校验。
+
+查询与展示只访问供应链库，使用 MyBatis Plus Lambda 条件，不新增表或错误码。引用已命中但关联档案缺失时仍拒绝删除，名称显示“档案缺失”，编码缺失时用相应记录主键定位，不能因提示组装失败绕过保护。项目查询仍必须沿全部历史分销商品（包括已移除）检查有效项目商品。前端现有 Axios 业务异常处理展示服务端 `msg`，不需要修改全局异常处理或新增响应结构。本次完善专用 DELETE 的诊断信息；复合更新省略 SKU 的既有停用/保留语义保持不变。前端编辑弹窗已按 [商品编辑弹窗 SKU 删除接入设计](2026-10-24-product-sku-delete-frontend-design.md) 让已有 SKU 的“删除”调用专用 DELETE，不再依赖保存时省略 SKU。
+
 删除平台 SPU 或 SKU 前，通过其主键 `platform_sku_id`（对于 SPU 则是其包含的全部 SKU 的主键集）由 `ProductDeletionValidator` 执行联合扫描：
 1. **供应商货源报价** (`sc_supplier_offer`)：
    - 依赖字段：`platform_sku_id = :skuId`
@@ -442,7 +448,10 @@ ALTER TABLE sc_platform_sku
   - 若存在有效子分类（`status != 90`），拒绝删除（`CATEGORY_HAS_CHILDREN`）。
   - 若存在未归档 SPU 引用该分类（作为 `primary_category_id` 或在 `secondary_category_ids` 中），拒绝删除（`CATEGORY_HAS_PRODUCTS`）。
 * **商品类型与描述**：
-  - 新增、编辑分类时可提交原型多选参数 `typeCodes`（或兼容单选 `productType`，任一提供即可，至少包含一个有效且启用的商品类型编码，由 `sc_product_type` 维护）；仅启用类型可建立新的分类关联。
+  - 新增根分类、编辑分类时可提交原型多选参数 `typeCodes`（或兼容单选 `productType`，新增根分类时任一提供即可，至少包含一个有效且启用的商品类型编码，由 `sc_product_type` 维护）；仅启用类型可建立新的分类关联。
+  - **2026-10-23 新建子分类继承规则**：`parentCategoryCode` 非空时，服务端在既有分类写锁和事务内读取直接父分类，以父级 `typeCodes` 完整列表及其顺序创建子分类，首项同步为 `productType`；父级无列表但有兼容 `productType` 时按单值继承。请求中的 `typeCodes` / `productType` 可省略；如提交则忽略其值，不允许覆盖父级类型（字段格式校验仍生效）。不得只继承首项、取子集或合并请求类型。
+  - 继承仍执行现有启用商品类型校验；父分类不存在或已归档返回 `CATEGORY_NOT_FOUND`，父分类两种类型字段均为空返回 `CATEGORY_PRODUCT_TYPE_REQUIRED`；继承类型不存在、已归档或未启用时沿用 `PRODUCT_TYPE_NOT_FOUND` / `PRODUCT_TYPE_INACTIVE`，不回退到请求类型、不修改父分类。
+  - 本次只调整新建接口和 Swagger 说明，不调整已有分类编辑、父级修改后的级联同步、历史数据或前端；继承是创建时的快照，不建立动态关联。现有详情、管理树接口继续回显实际存储的类型，无需新增接口或数据库字段。
   - 多选类型持久化至 `sc_product_category.type_codes`（JSON 数组），首个类型冗余同步至 `product_type` 保障存量索引与查询；编辑时不传或传空数组保持原商品类型不变。
   - 已绑定类型后即使类型被停用，分类详情仍按原编码回显；后续再次显式变更分类商品类型时必须选择当前启用类型。
   - `description` 与原型别名 `remark` 互为别名兼容，最长 200 字，空字符串与纯空白统一保存为 `NULL`；历史数据的 `productType`、`typeCodes`、`description` 为空时原样返回 `null`，不得推断填充。
@@ -531,6 +540,9 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
   * SPU 完整信息：编码、名称、副标题、品牌内部主键（`brandId`）、品牌业务编码（`brandCode`）、品牌名称（`brandName`）、主分类、辅助分类列表、三码、封面图、轮播图列表、图文详情、配送模式、履约方式（`fulfillmentType` 与 `fulfillmentTypeDisplay`）、起购/限购、状态、以及从首个 SKU 投影的每人/每订单/绑定手机号限购（d35）。
   * `status` 等数据字典码 JSON 必须是字符串（d36），例如草稿 `"0"`、启用 `"10"`、停用 `"20"`。
   * `skus: List<SkuDetailVO>`：挂载的每个 SKU 详情（编码、名称、主图、详情图、描述、履约模式、面值、市场价、销售建议价与规则、税务展示、起购/限购、每人/每订单/绑定手机号限购、SKU库存数量、有效可售状态、只读 schema 配置等）。SKU `status` 同样返回字符串。主图/详情图除 `mainImageUrl`/`detailImageUrls` 外，必须再输出同值别名 `picUrl`/`detailPics`（d35），供管理端编辑表单按提交字段回填。`skuInventory` 回显 `sc_platform_sku.sku_inventory`（d38）。
+  * **供应商补齐（2026-11-04，禅道164）**：每个 SKU 增加只读 `suppliers: List<SupplierSimpleInfo>`，元素仅含 `supplierCode`、`supplierName`，复用 §4.1.9 列表模型和展示口径：仅关联该 SKU 的未退役 Offer，且供应商状态为 `ACTIVE`。暂停但未退役的 Offer 仍可证明合作关系，不要求已有有效供货价或已发布履约版本；退役 Offer、暂停/黑名单/归档供应商不展示。没有符合条件的关联时显式返回 `[]`，不省略字段、不返回 `null`，不同 SKU 的关联不可混合。
+  * 列表与详情共用应用服务内的批量供应商展示投影：整批 SKU 查询一次未退役 Offer，再批量读取其供应商并过滤 `ACTIVE`；不逐 SKU 查询，不增加 Mapper SQL 或跨模块依赖。不修改列表的商品准入、分页、SKU/供应商既有顺序或价格计算，保留 `supplyPrice` 的最低有效供货价口径及 `null`/真实0语义。供应商数组表示合作关系，不表示最低价来源。
+  * 本次只增加响应字段，不改变复合保存请求、权限或数据库结构。前端详情已有 `row.suppliers` 展示及空列表占位，无需增加请求或从列表缓存拼接；发布后仍须实际页面验收。回归覆盖同 SPU 多 SKU 不串关联、正常供应商多条合作、暂停 Offer、退役 Offer、非正常供应商、空关联及无 SKU，契约检查实际 JSON 空数组/编码/名称；列表和供应价原有回归必须保持。
 
 #### 4.1.3 SPU+SKU 复合创建：`POST /supply-chain/products/spus`
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_CREATE_EXPRESSION`。
@@ -619,6 +631,7 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
 #### 4.1.9 管理端商品列表聚合查询：`GET /supply-chain/products/management-page`
 * **设计目的**：支撑商品管理后台原型中「SPU 包含多 SKU 行内平铺展开」、「复杂多维度组合检索」与「供货价、税率、税额、供应商换行展示及总库存聚合展示」，避免前端逐条查询详情造成数百次网络请求。
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_QUERY_EXPRESSION`。
+* **统一目录排序（2026-11-04）**：SPU 主查询在数据库分页前按 `spu_code ASC, id ASC` 排序，替代 `updated_at DESC, id DESC`；每个 SPU 的 SKU 明细按 `sku_code ASC, id ASC` 排序，替代 SKU 主键升序。按数据库现有字符串排序规则比较永久业务编码，不解析编号、不改写历史编码。商品管理、供应商选品、分销商选品及全部筛选分支共用此顺序，创建/更新时间不参与排序。仍按 SPU 分页及计数，SKU 嵌套结构、供应商数组、准入、价格、筛选和 `pageSize=-1` 语义不变；前端顺序展开即可，无需本地重排。合作商品的同口径排序及按 Offer 分页见管理端 API 设计 §5.5。
 * **Query 参数**：
   * `keyword` (String, 可选): 包含匹配 SPU 编码、SPU 名称、副标题、SKU 名称、SKU 编码。省略或空白不筛选。SPU 文本命中时返回该 SPU 下符合其它 SKU 条件的规格；只命中 SKU 时不返回同 SPU 下未命中的规格。
   * `productType` (`List<String>`, 可选): 商品类型编码，可多选。兼容单个 `productType=PT_CARD`；多个使用重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B`。规范化时 trim、丢空白、去重并保持传入顺序；多个类型为 OR（`product_type IN (...)`）。显式传入时覆盖 `tabCode` 解出的类型；未传、空列表或全空白不按类型过滤。筛选参数不校验类型是否存在。
@@ -629,7 +642,7 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
   * `marketPriceMin` / `marketPriceMax` (Long, 可选): 市场价区间（单位：分）
   * `supplyPriceMin` / `supplyPriceMax` (Long, 可选): 供货价区间（单位：分）
   * `supplierCode` (String, 可选): 供应商编码。省略 `excludeAddedSupplierOffers` 或其为 `false` 时，只保留该正常（`ACTIVE`）供应商已有未退役 Offer 的 SPU；供应商不存在、状态非正常或没有未退役 Offer 时返回空页。`excludeAddedSupplierOffers=true` 时改为排除范围，不再做这层收窄。
-  * `excludeAddedSupplierOffers` (Boolean, 可选): 是否排除该供应商已添加且未退役的供应商品。省略或 `false` 不排除。`true` 时必须同时传 `supplierCode`，从候选和返回明细中去掉未退役 Offer 对应的平台 SKU；已退役 SKU 会再次出现。不按供货配置三码收窄，也不改变 `buyerCode` 对未移除分销商品的排除。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`（1050001133）；供应商不存在返回 `SUPPLIER_NOT_FOUND`。供货价区间在该开关打开时仍按全部未退役 Offer 计算，不限定到该供应商。新增供应商品选品传 `true`。关联写入仍拒绝未退役重复，见 d46。
+  * `excludeAddedSupplierOffers` (Boolean, 可选): 是否排除该供应商已添加且未退役的供应商品。省略或 `false` 不排除。`true` 时必须同时传 `supplierCode`，从候选和返回明细中去掉未退役 Offer 对应的平台 SKU；已退役 SKU 会再次出现。按§4.20在分页前匹配供货配置类型/分类（祖先覆盖、最具体优先），不比较可售品类，歧义不展示；不改变`buyerCode`对未移除分销商品的排除。`supplierCode` 空白返回 `SUPPLIER_CODE_REQUIRED`（1050001133）；供应商不存在返回 `SUPPLIER_NOT_FOUND`。供货价区间在该开关打开时仍按全部未退役 Offer 计算，不限定到该供应商。新增供应商品选品传 `true`。关联写入仍拒绝未退役重复，见 d46。
   * `buyerCode` (String, 可选): 分销商永久业务编码。传入后从候选和返回明细中排除该分销商未移除的分销商品，已移除 SKU 会再次出现。不按分销商档案上的商品类型收窄；类型筛选仍由调用方传 `productType` 或 `tabCode`。分销商不存在时返回 `BUYER_PROFILE_NOT_FOUND`。省略时商品中心列表不排除任何分销商品。
   * `unshelveMode` (String, 可选): 下架方式（`MANUAL_UNSHELVE` 手动下架，`SYSTEM_UNSHELVE` 系统下架）
   * `updateTimeStart` / `updateTimeEnd` (LocalDateTime, 可选): SPU 更新时间区间
@@ -822,13 +835,15 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 ---
 
 ### 4.2 商品分类管理：`CategoryAdminController`
+2026-10-22 修订：管理树 SPU 数量包含自身及所有后代，禁用/删除统一检查子树商品引用，并与商品绑定写入串行化；详细口径、父分类删除边界和事务锁协议见 [分类子树 SPU 统计与禁用删除保护](2026-10-22-category-subtree-product-guard-design.md)。下述接口路径保持兼容。
+
 基路径：`/supply-chain/categories`
 后端由新建的 `CategoryCommandService`（写）与已有的 `CategoryQueryService`（读）支撑。
 
 * `GET /supply-chain/categories`：保留存量启用类目选项树契约，仅返回 `status=ACTIVE` 的节点。
 * `GET /supply-chain/categories/management-tree`：商品中心管理树，支持 `keyword`（编码或名称模糊匹配）与 `status`（分类状态）入参；采用「树枝保留模式」（子节点命中筛选条件时向上保留所有祖先节点以维持树形层级结构，剪除非命中且无命中后代的分支），返回符合条件的未归档节点及 `children`、关联商品计数、`visible`、`status`、`effectiveVisible`、只读 `categoryNodeNo`，节点扩展回显 `productType`、`typeCodes`、`description`、`remark`、`createdAt` 与 `updatedAt`。
 * `GET /supply-chain/categories/{categoryCode}`：分类详情，返回专用 `CategoryDetail`，同时返回 `productType`、`typeCodes`（商品类型编码数组）、`description`、`remark` 与只读 `categoryNodeNo`；不得直接暴露数据库 DO、乐观锁版本或操作人 ID。
-* `POST /supply-chain/categories`：创建分类（支持手填符合三位流水格式的编码，缺省由统一编号服务分配；支持上级类目挂载、原型多选 `typeCodes` 与单选 `productType` 兼容、`remark` 与 `description` 描述兼容、启用商品类型绑定校验、同一父级下名称唯一校验、显示控制）。
+* `POST /supply-chain/categories`：创建分类（支持手填符合三位流水格式的编码，缺省由统一编号服务分配；支持上级类目挂载、原型多选 `typeCodes` 与单选 `productType` 兼容、`remark` 与 `description` 描述兼容、启用商品类型绑定校验、同一父级下名称唯一校验、显示控制）。2026-10-23 起，新建子分类的类型完整继承直接父分类，忽略请求中的类型值；新建根分类仍须提供商品类型，具体边界见 §3.3。
 * `PUT /supply-chain/categories/{categoryCode}`：更新分类（名称、商品类型多选/单选、分类描述/备注、排序、显示状态）。`parentCategoryCode` 缺省或相同父级可保存，实际变更父级则拒绝；同一父级下名称唯一校验对所有更新请求生效。
 * `PUT /supply-chain/categories/{categoryCode}/status`：启用/停用分类状态。
 * `DELETE /supply-chain/categories/{categoryCode}`：删除分类（强校验子类目与未归档 SPU 引用）。
@@ -852,12 +867,25 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 
 * `GET /supply-chain/product-types`：商品类型卡片列表查询（返回类型编码、名称、图标地址 `iconUrl`、描述 `description`、内部备注 `remark`、排序、状态、关联的未归档 SPU 数量 `spuCount`、关联的未归档 SKU 数量 `skuCount`、创建/更新时间）。通过整页一次加载 SPU 并批量拉取关联 SKU，在内存分组聚合输出 `spuCount` 与 `skuCount`，无 N+1 查询，完全支撑原型卡片双指标展示及商品列表 Tab 动态渲染。
 * `GET /supply-chain/product-types/{typeCode}`：类型详情。
-* `POST /supply-chain/product-types`：新增商品类型（支持自动生成 `PT_`+ULID 或前端指定，名称唯一性校验，图标 `iconUrl` 必填，描述 `description`，初始状态 `status` 允许指定 10 启用或 20 停用，缺省为 10，排序，内部备注）。
+* `POST /supply-chain/product-types`：新增商品类型（支持自动生成 `PT_001`～`PT_999` 或前端指定；短编号分配及历史兼容见 `2026-10-25-product-type-short-code-design.md`，名称唯一性校验，图标 `iconUrl` 必填，描述 `description`，初始状态 `status` 允许指定 10 启用或 20 停用，缺省为 10，排序，内部备注）。
 * `PUT /supply-chain/product-types/{typeCode}`：更新商品类型（名称、图标 `iconUrl` 必填、描述 `description`、排序、备注、状态 `status`，名称防重校验；`status` 可选传入，传入非空值时联动变更启用/停用状态，仅允许 10 启用或 20 停用，90 归档必须走删除端点以触发引用强校验）。
-* `PUT /supply-chain/product-types/{typeCode}/status`：启用/停用商品类型（停用后新增 SPU 不可选，历史 SPU 不受影响）。
+* `PUT /supply-chain/product-types/{typeCode}/status`：启用/停用商品类型；与编辑接口共用下述禁用校验。
 * `DELETE /supply-chain/product-types/{typeCode}`：删除商品类型（强校验：若有未归档 SPU 引用该类型，禁止删除，抛出 `PRODUCT_TYPE_HAS_PRODUCTS`）。
 
+#### 4.4.1 已关联平台商品的类型禁止禁用（2026-10-23）
+
+- 编辑接口与独立状态接口在状态实际变更为 `INACTIVE`（20，页面字典称“禁用”）前，统一校验 `sc_platform_spu.product_type = typeCode AND status != ARCHIVED`。存在任一未归档 SPU 即拒绝；草稿、上架、下架 SPU 均计入，无须存在 SKU。口径与类型卡片 `spuCount`、删除校验一致；只有已归档商品时允许禁用。
+- 新增错误 `PRODUCT_TYPE_DISABLE_FORBIDDEN_HAS_PRODUCTS`（1050001186；合并远程分类修复后避开其已占用的1050001184/1050001185），固定文案“该商品类型下已存在平台商品，无法禁用。”，重试指令为 `RETRY_SAME_KEY_AFTER_CONDITION_CHANGE`。保留删除错误 1050001084 的原有语义。
+- `ProductTypeAdminService.update` 与 `changeStatus` 共用校验；在现有供应链事务内先锁定类型行，再检查关联商品，通过后才修改字段并持久化。拒绝时整次编辑失败，名称、图标、描述、排序、操作人和版本均不变。不传状态、保持原状态或变更为启用不执行禁用检查；历史已禁用类型可继续编辑基础信息或重新启用，本次不自动清理存量状态。
+- 关联检查使用 MyBatis Plus Lambda 条件与现有 `(product_type, status)` 索引，不加载整批商品，不新增注解 SQL，不反向锁定 SPU。检查前不得引入普通快照查询：类型锁后首次读取关联数据须包含等待期间新提交的商品。新增及改入此类型的商品继续通过 `requireActiveForUpdate` 锁定同一类型行，保证新引用与禁用串行；真实 MySQL 覆盖创建先提交、禁用先提交两个方向。
+- HTTP 使用现有 `ServiceException` → `CommonResult` 业务错误契约，不增加接口字段。当前前端 `/Users/mac/codespace/supplychainhubweb` 的统一 Axios 拦截器展示 `msg`，`TypeForm.vue` 失败时保留弹窗，不显示成功提示；本次无需修改前端，也不在服务中重复记录业务拒绝日志。
+- 验证包括两个入口的逻辑单测、HTTP 错误码与提示契约、真实 MySQL/Liquibase/Mapper 下的商品状态口径及编辑原子性、并发锁竞争、供应链架构门禁。人工联调步骤及实际执行证据维护在 `docs/集成测试.md`。
+
 ---
+
+### 4.20 供应商选品范围统一修订（2026-10-20）
+
+以[供应商供货范围按类型与分类匹配设计](2026-10-20-supplier-supply-scope-matching-design.md)为准，修订d46和§4.19：`excludeAddedSupplierOffers=true`的聚合选品除排除已有合作商品外，须在分页前按供应商配置的商品类型与商品分类收窄；分类支持祖先覆盖，最具体优先，最深层多条命中不展示。可售品类不参与供货匹配。`GET /products/skus`的供应商选品同步使用该规则，取代§5.1的三码匹配。普通商品管理与未打开该开关的已供商品筛选不改变；请求/响应字段及显式检索条件保持兼容。
 
 ### 4.5 存量主数据接口治理：`M1MasterDataAdminController`
 * `POST /supply-chain/master-data/brands`：接口保留为明确的退役响应，不再创建品牌；无论请求体内容如何，固定返回 `BRAND_LEGACY_API_DEPRECATED`（`1_050_001_106`），并提示改用 `POST /supply-chain/brands`。该错误不可重试，调用方必须迁移接口。
@@ -881,7 +909,7 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
    - 严格以 `platform_sku_id` 主键驱动联合查询，避免跨包对象深层侵入。
 2. **供应商加购选品池一致性**：
    - 现有的 `PlatformSkuAdminController.page`（`GET /supply-chain/products/skus`）作为选品核心。
-   - 当传入 `supplierCode` 时，严格匹配 SPU 的 `(sellableCategory, productType, productClassification)` 三码落在该供应商的供货范围之内，且该 SKU 必须满足 `effectiveSellable == true`（即 `SPU.ACTIVE && SKU.ACTIVE`）。
+   - 当传入`supplierCode`时，按§4.20匹配SPU的商品类型与分类祖先覆盖，不比较可售品类，最具体唯一配置才可选；同时SKU必须满足`effectiveSellable == true`（即`SPU.ACTIVE && SKU.ACTIVE`）。
 3. **分销商选品池一致性**：
    - 当传入 `buyerCode` 时，只返回 `effectiveSellable == true` 且该分销商尚未关联平台 SKU（未加入 `sc_buyer_product`）的记录。
    - `keyword` 同时匹配名称与 SPU/SKU 编码；响应另含主类目展示名 `categoryName` 与最低有效供货价 `supplyPriceCents`。筛选与价格口径见 `docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#44-标品-sku-分页`。
@@ -896,7 +924,7 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 
 6. `ProductTypeValidationService` 是 `productType` 准入的唯一入口；`ProductCatalogCommandService`、`SupplierSupplyScopeService`、`BuyerAdminCommandService` 及兼容接口不得再调用 `ClosedEnums.parseRequired(ProductTypeTag.class, ...)`。
    - 新增业务关系时，`ProductTypeValidationService.requireActiveForUpdate(typeCode)` 与类型停用操作必须锁定同一 `sc_product_type` 行，避免“校验通过后并发停用”导致新关系引用已停用类型。
-   - 停用类型后禁止新增 SPU 或新增供销范围；历史 SPU 与历史范围保留可读，但不得用于新增关系。重新启用后恢复可选。
+   - 按 §4.4.1，存在未归档 SPU 时禁止禁用类型；允许禁用的类型在禁用后禁止新增 SPU 或新增供销范围。历史已禁用类型的 SPU 与历史范围保留可读，但不得用于新增关系。重新启用后恢复可选。
 
 ### 5.3 商品中心数据字典与配置变更
 
@@ -951,7 +979,28 @@ system-server 通过追加变更集 `011-suggested-sale-price-operator-dictionar
 * **进程与数据所有权边界**：
   - 字典只负责管理端展示与选项下发，由 system-server 写入 system 库；供应链进程不得读取 `system_dict_type` 或 `system_dict_data`，请求校验继续使用 `SuggestedSalePriceRule.Mode` 封闭枚举。
   - `SuggestedSalePriceRuleReqVO` 与 `SuggestedSalePriceRuleView` 的 `mode`、`operator` OpenAPI 描述必须分别声明模式、运算符字典标识；自动化测试同时锁定 Liquibase、热更 SQL、字典值与 Java 枚举一致。
-  - 本次不修改前端；前端后续接入时可使用既有 system 字典查询能力读取该字典，并通过既有 SPU+SKU 复合创建/编辑接口提交规则。
+  - 模式与运算符前端使用既有 system 字典能力，并通过 SPU+SKU 复合创建/编辑接口提交规则；2026-10-18 基准来源前端接入与历史兼容见 §5.3.1。
+
+### 5.3.1 销售建议价基准来源字典与历史规则兼容（2026-10-18）
+
+> 本节记录 2026-10-18 已实现范围。2026-10-19 用户追加“供应价”新选项、自动重算和无供给待计算需求；后续方案见 §5.3.2。不得把下述“只开放市场价”理解为新需求仍只需增加前端字典项。
+
+用户已批准：页面不再提供“销售建议价”作为新选择，后端继续兼容历史规则。新增、编辑商品及编辑中的新增 SKU 共用此约束，不影响分销价/销售价通用定价中的同名基数。
+
+- system-server 追加 `018-suggested-sale-price-base-dictionary`，新增字典 `supply_chain_suggested_sale_price_base`（SKU销售建议价基准来源），仅初始化启用项 `MARKET_PRICE`（市场价，排序1）。`script/deploy/aifuli-test/sql/system-supply-chain-suggested-sale-price-base-dict.sql` 提供等价幂等热更 SQL。保持已发布变更集不变，不删除管理员额外数据。
+- 前端 `/Users/mac/codespace/supplychainhubweb` 的商品复合表单使用已有 system 字典能力取得标签、值和顺序；当前可选值限定为领域已支持的新选基数 `MARKET_PRICE`，即使管理员误加 `SUGGESTED_SALE_PRICE` 或未知编码也不作为新选项。新增规则默认选择字典中首个可用基数；字典缺失/停用时不回退硬编码选项，展示配置提示并阻止 CUSTOM 提交。公式文案使用同一字典标签。
+- 历史 `CUSTOM + SUGGESTED_SALE_PRICE` 在编辑页只读展示原公式，明确提示“当前使用历史基准：修改前销售建议价”。提供“重新设置建议价”入口，主动点击后建立新 CUSTOM 规则并从字典选择基数；切换到等于市场价/固定值后再切回 CUSTOM，也不能带回历史基数。
+- 未重新设置的历史规则保存时省略 SKU 请求中的 `suggestedSalePriceRule` 和 `suggestedSalePrice`，复用应用服务现有省略规则语义，保留事务中读取的既有物化金额、规则和快照，避免按本次修改前金额重复执行公式。所有历史 SKU 独立判断，混合新旧规则的多 SKU 请求按原事务提交。
+- 后端 `SuggestedSalePriceRule.Base`、计算器及历史 JSON 不删除、不洗数；请求/响应 OpenAPI 的 `base` 描述补充字典标识与历史兼容说明。供应链进程继续只按领域枚举校验，不访问 system 字典表。
+- 顺带修正表单预览中等于市场价模式使用旧值 `MARKET` 的判断，统一为契约值 `EQUAL_MARKET_PRICE`，保证切换模式后公式文案正确。
+
+验证包含：真实 Vue SFC 渲染字典标签与请求提交；字典缺失/未知项/历史基数误配防护；历史只读与无关编辑不重复调价；主动改价和模式往返；后端既有计算/保留语义与 OpenAPI 契约；真实 MySQL 执行 Liquibase 字典迁移及热更脚本两次，验证唯一性、启用态、标签和人工额外项保留。联调步骤与实测证据维护 `docs/集成测试.md`，自动化通过不代表已部署验收。
+
+### 5.3.2 供应价基准自动重算与无供给待计算（2026-10-19，方案待评审）
+
+用户已确认：新规则增加 `SUPPLY_PRICE`（供应价），供应价变化自动重算建议价；无有效供应价可保存公式并进入待计算，供给恢复后自动计算。`SUGGESTED_SALE_PRICE` 继续仅为历史兼容。
+
+完整方案见 [SKU 销售建议价以供应价为基准自动重算设计](2026-10-19-suggested-sale-price-supply-base-design.md)。推荐通过独立建议价计算状态、供给主动变更同步编排、持久化 Timer 的有效期边界检查和读侧实时校验实现；下游以可空快照表达缺失，历史订单与永久报价不重签。现有 `018` 保持不变，system 另追加字典迁移，供应链独立追加状态表和快照空值迁移。方案待评审，尚未修改运行代码或执行迁移。
 
 ## 6. 测试策略
 

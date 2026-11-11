@@ -130,6 +130,10 @@
 
         <!-- 三方云服务相关 -->
         <dependency>
+            <groupId>com.aliyun.oss</groupId>
+            <artifactId>aliyun-sdk-oss</artifactId> <!-- 阿里云文件存储使用原生 OSS 协议 -->
+        </dependency>
+        <dependency>
             <groupId>commons-net</groupId>
             <artifactId>commons-net</artifactId> <!-- 文件客户端：解决 ftp 连接 -->
         </dependency>

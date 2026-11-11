@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-/** SPU 与 SKU 双亲有效可售状态契约。 */
+/** SKU 唯一销售状态，父记录仅保留存在、归属与归档保护。 */
 class ProductSellabilityServiceTest {
 
     private final PlatformSkuMapper skuMapper = mock(PlatformSkuMapper.class);
@@ -22,7 +22,7 @@ class ProductSellabilityServiceTest {
     private final ProductSellabilityService service = new ProductSellabilityService(skuMapper, spuMapper);
 
     @Test
-    void onlyActiveSpuAndActiveSkuAreSellable() {
+    void skuOwnsSaleStateButArchivedMissingOrMismatchedParentStillBlocksSales() {
         PlatformSkuDO sku = PlatformSkuDO.builder().id(2L).spuId(1L)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).status(CatalogEntityStatus.ACTIVE.getCode()).build();
@@ -32,8 +32,19 @@ class ProductSellabilityServiceTest {
         assertThat(service.requireSellableByCode("SKU_A").sku()).isSameAs(sku);
 
         spu.setStatus(CatalogEntityStatus.INACTIVE.getCode());
+        assertThat(service.requireSellableByCode("SKU_A").sku()).isSameAs(sku);
+        spu.setStatus(CatalogEntityStatus.DRAFT.getCode());
+        assertThat(service.isSellable(sku, spu)).isTrue();
+        spu.setStatus(CatalogEntityStatus.ARCHIVED.getCode());
         assertThatThrownBy(() -> service.requireSellableByCode("SKU_A"))
                 .isInstanceOf(ServiceException.class)
                 .extracting(ex -> ((ServiceException) ex).getCode()).isEqualTo(SKU_NOT_SALEABLE.getCode());
+        assertThat(service.isSellable(sku, null)).isFalse();
+        spu.setStatus(CatalogEntityStatus.ACTIVE.getCode());
+        spu.setId(9L);
+        assertThat(service.isSellable(sku, spu)).isFalse();
+        spu.setId(1L);
+        sku.setStatus(CatalogEntityStatus.INACTIVE.getCode());
+        assertThat(service.isSellable(sku, spu)).isFalse();
     }
 }

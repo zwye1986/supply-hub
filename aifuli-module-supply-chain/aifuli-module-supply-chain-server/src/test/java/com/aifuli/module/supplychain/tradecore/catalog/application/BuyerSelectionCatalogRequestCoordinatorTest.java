@@ -114,10 +114,28 @@ class BuyerSelectionCatalogRequestCoordinatorTest {
                 .thenReturn(result(BuyerCatalogRefreshOutcome.DEFERRED, BuyerListingStatus.PUBLISHED,
                         ListingAvailability.UNAVAILABLE,
                         BuyerSelectionCatalogRefreshResult.Reason.PRICING_NOT_READY));
+        when(reader.readProject(any())).thenReturn(new CurrentSupplyEligibilityReader.ProjectEligibility(
+                5L, SupplyQualification.UNAVAILABLE, null,
+                java.util.List.of(com.aifuli.module.supplychain.routing.application.SupplierRoutingApplicationService
+                        .REJECT_DISTRIBUTION_PRICE_NOT_READY), LocalDateTime.of(2026, 10, 10, 12, 0), "missing-price", null));
         BuyerSelectionCatalogRequestCoordinator.Preparation preparation =
                 prepare(identity(7L, BuyerListingManagementMode.AUTO_SELECTION.name()));
         assertThat(preparation.proceed()).as("缺价放行由原首冻PROCESSING契约处理").isTrue();
         assertThat(preparation.listingVersionId()).isEqualTo(3L);
+    }
+
+    @Test
+    void manualPublishedWithKnownLossStillRejectsBeforeFreeze() {
+        when(listings.selectById(7L)).thenReturn(BuyerListingDO.builder().id(7L)
+                .status(BuyerListingStatus.PUBLISHED.getCode()).currentVersionId(3L).build());
+        when(reader.readProject(any())).thenReturn(new CurrentSupplyEligibilityReader.ProjectEligibility(
+                5L, SupplyQualification.UNAVAILABLE, null,
+                java.util.List.of(com.aifuli.module.supplychain.routing.application.SupplierRoutingApplicationService
+                        .REJECT_NEGATIVE_MARGIN), LocalDateTime.of(2026, 10, 10, 12, 0), "negative-margin", null));
+        var preparation = prepare(identity(7L, BuyerListingManagementMode.MANUAL.name()));
+        assertThat(preparation.proceed()).isFalse();
+        assertThat(preparation.rejectionCode()).isEqualTo(
+                com.aifuli.module.supplychain.border.fulfillment.domain.AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER);
     }
 
     @Test

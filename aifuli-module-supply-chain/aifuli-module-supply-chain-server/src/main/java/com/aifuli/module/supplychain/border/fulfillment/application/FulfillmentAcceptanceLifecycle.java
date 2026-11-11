@@ -77,6 +77,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.aifuli.framework.common.exception.ServiceException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aifuli.module.supplychain.infrastructure.identity.PreparedOrderNumbers;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -333,6 +334,21 @@ public class FulfillmentAcceptanceLifecycle {
     }
 
     /**
+     * 事务外协调器的可信回放探测：只返回已接受且完整指纹一致的持久化身份，不授予新建权限。
+     * 设计见 {@code docs/superpowers/specs/2026-10-13-supply-chain-order-number-design.md#52-标准履约-card}。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true)
+    public AcceptanceSnapshot tryReplayAccepted(long receiptId, PreparedAcceptance command) {
+        FulfillmentAcceptanceReceiptDO receipt = receiptMapper.selectById(receiptId);
+        if (receipt == null || receipt.getStatus() != AcceptanceReceiptStatus.ACCEPTED.getCode()) return null;
+        if (!Objects.equals(receipt.getFingerprintVersion(), command.fingerprintVersion())
+                || !Arrays.equals(receipt.getRequestFingerprint(), command.requestFingerprint())) {
+            throw new IdempotencyConflictException();
+        }
+        return snapshot(receiptId, true);
+    }
+
+    /**
      * 受理主路径：校验可售 Listing、路由供应商、建总订单/BOrder 并冻结资金。
      *
      * <p>本方法只写本地事务，不调用供应商适配器。一期冻结不检查可用余额；缺账户映射为
@@ -341,8 +357,8 @@ public class FulfillmentAcceptanceLifecycle {
      * {@code docs/superpowers/specs/2026-08-17-supply-chain-phase1-buyer-account-overdraft.md}。</p>
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
-    public AcceptanceSnapshot accept(long receiptId, PreparedAcceptance command) {
-        return acceptPrepared(receiptId, command, false);
+    public AcceptanceSnapshot accept(long receiptId, PreparedAcceptance command, PreparedOrderNumbers numbers) {
+        return acceptPrepared(receiptId, command, numbers, false);
     }
 
     /**
@@ -351,11 +367,11 @@ public class FulfillmentAcceptanceLifecycle {
      * 设计见 docs/superpowers/specs/2026-10-03-standard-project-direct-order-price-freeze-design.md#3-定价身份与当前准入。
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
-    public AcceptanceSnapshot acceptDirectProjectOrder(long receiptId, PreparedAcceptance command) {
-        return acceptPrepared(receiptId, command, true);
+    public AcceptanceSnapshot acceptDirectProjectOrder(long receiptId, PreparedAcceptance command, PreparedOrderNumbers numbers) {
+        return acceptPrepared(receiptId, command, numbers, true);
     }
 
-    private AcceptanceSnapshot acceptPrepared(long receiptId, PreparedAcceptance command, boolean directProjectOrder) {
+    private AcceptanceSnapshot acceptPrepared(long receiptId, PreparedAcceptance command, PreparedOrderNumbers numbers, boolean directProjectOrder) {
         log.info("[履约][lifecycle] accept 入口 receiptId={}, buyerOrderNo={}, traceId={}",
                 receiptId, command.buyerOrderNo(), command.traceId());
         FulfillmentAcceptanceReceiptDO receipt = receiptMapper.selectByIdForUpdate(receiptId);
@@ -370,6 +386,8 @@ public class FulfillmentAcceptanceLifecycle {
             }
             return snapshot(receiptId, true);
         }
+        Objects.requireNonNull(numbers, "预分配订单号码不可为空");
+        Objects.requireNonNull(numbers.billno(), "标准履约必须预分配双号");
         requireProcessingReceipt(receipt, command);
         if (command.quantity() != 1) {
             throw rejection(receiptId, null, AcceptanceReceiptStatus.REJECTED_FINAL,
@@ -428,9 +446,12 @@ public class FulfillmentAcceptanceLifecycle {
                 ? PURCHASE_LIMIT_SKIP_REMARK : null;
         // 建单/资金前经独立新RR视图Reader复核真实项目资格：仅CONFIRMED通过，用其RoutingSnapshot
         // 持久化路由，不在本事务旧RR快照再次route。设计 §7.2「下单顺序」第6步、§3「最终受理」。
+        // 经济资格必须使用本订单永久冻结分销单价；当前项目涨价不能授权历史亏损订单，反向也不能改签。
+        // 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
         CurrentSupplyEligibilityReader.ProjectEligibility eligibility =
                 eligibilityReader.readProject(new RoutingInput(command.buyerId(), command.projectId(),
-                        listing.sku().getId(), listing.sku().getFulfillmentType(), command.quantity(), now, Map.of()));
+                        listing.sku().getId(), listing.sku().getFulfillmentType(), command.quantity(), now, Map.of(),
+                        null, frozenQuote.distributionUnitPriceCents()));
         if (eligibility.qualification() != SupplyQualification.CONFIRMED) {
             throw rejection(receiptId, listing.version().getId(), AcceptanceReceiptStatus.REJECTED_RETRYABLE,
                     AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER);
@@ -449,7 +470,7 @@ public class FulfillmentAcceptanceLifecycle {
                 .require(SupplyChainOrderTypes.ORDER_TYPE_CARD).decide(summaryFact);
 
         SupplyChainOrderDO order = SupplyChainOrderDO.builder()
-                .orderNo(businessNoGenerator.next(BusinessNoPrefixes.SC))
+                .orderNo(numbers.orderNo())
                 .orderType(SupplyChainOrderTypes.ORDER_TYPE_CARD)
                 .buyerId(command.buyerId()).projectId(command.projectId())
                 .pricingQuoteId(frozenQuote.quoteId()).pricingVersionId(frozenQuote.pricingVersionId())
@@ -495,10 +516,11 @@ public class FulfillmentAcceptanceLifecycle {
         }
         inject(AcceptanceFailureInjector.Stage.REQUEST_ATTACHED);
 
-        RoutingPersistence routingPersistence = persistRouting(command, order, fulfillmentRequest, routing, now);
+        RoutingPersistence routingPersistence = persistRouting(command, order, fulfillmentRequest, routing,
+                frozenQuote.distributionUnitPriceCents(), now);
         inject(AcceptanceFailureInjector.Stage.ROUTING_RECORDED);
 
-        BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now);
+        BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now, numbers.billno());
         bOrderMapper.insert(bOrder);
         if (requestMapper.activateBOrder(fulfillmentRequest.getId(), bOrder.getId(), now) != 1
                 || routingRecordMapper.attachBOrder(routingPersistence.selectedRecordId(), bOrder.getId()) != 1) {
@@ -521,7 +543,7 @@ public class FulfillmentAcceptanceLifecycle {
         try {
             reservation = fundReservationService.freeze(new FundReservationService.FreezeCommand(
                     command.buyerId(), FundReferenceType.CARD_ORDER.code(), fulfillmentRequest.getRequestNo(),
-                    Money.cny(buyerAmount), order.getOrderNo(), command.traceId(), receipt.getReceiptNo()));
+                    Money.cny(buyerAmount), order.getOrderNo(), command.traceId(), receipt.getReceiptNo(), command.projectId()));
         } catch (IllegalStateException exception) {
             if (exception.getMessage() != null
                     && exception.getMessage().contains("account does not exist")) {
@@ -532,6 +554,10 @@ public class FulfillmentAcceptanceLifecycle {
             }
             throw exception;
         }
+        if (requestMapper.bindSettlementBuyer(fulfillmentRequest.getId(), reservation.buyerId()) != 1) {
+            throw new IllegalStateException("Fulfillment funding identity was not bound exactly once");
+        }
+        fulfillmentRequest.setSettlementBuyerId(reservation.buyerId());
         inject(AcceptanceFailureInjector.Stage.FUNDS_FROZEN);
 
         appendAcceptanceEvents(command, order, fulfillmentRequest, bOrder, operation, reservation, now);
@@ -679,6 +705,7 @@ public class FulfillmentAcceptanceLifecycle {
     private RoutingPersistence persistRouting(PreparedAcceptance command, SupplyChainOrderDO order,
                                               FulfillmentRequestDO request,
                                               SupplierRoutingApplicationService.RoutingSnapshot routing,
+                                              long distributionUnitPriceCents,
                                               LocalDateTime now) {
         List<RoutingCandidate> candidates = routing.decision().orderedCandidates();
         SupplierRoutingRoundDO round = SupplierRoutingRoundDO.builder()
@@ -691,8 +718,9 @@ public class FulfillmentAcceptanceLifecycle {
                 .routingType(RoutingType.STANDARD_PRODUCT.code()).orderId(order.getId())
                 .fulfillmentRequestId(request.getId()).roundSequence(1)
                 .policyId(routing.policyId()).policyVersionId(routing.policyVersionId())
-                .matchedRuleId(routing.ruleId()).routingInputDigest(routingInputDigest(command, routing))
-                .snapshotSchemaVersion(1).factSnapshotJson(factSnapshotJson(routing))
+                .matchedRuleId(routing.ruleId())
+                .routingInputDigest(routingInputDigest(command, routing, distributionUnitPriceCents))
+                .snapshotSchemaVersion(1).factSnapshotJson(factSnapshotJson(routing, distributionUnitPriceCents))
                 .candidateCount(candidates.size()).decisionStatus(RoutingDecisionStatus.SELECTED.getCode())
                 .decisionReasonCode(routing.decision().reasonCode())
                 .decisionReasonMessage("按已发布路由规则选中首个合格供应商")
@@ -731,10 +759,9 @@ public class FulfillmentAcceptanceLifecycle {
     }
 
     private BOrderDO createBOrder(SupplyChainOrderDO order, FulfillmentRequestDO request,
-                                  RoutingCandidate selected, LocalDateTime now) {
+                                  RoutingCandidate selected, LocalDateTime now, String billno) {
         String bOrderNo = businessNoGenerator.next(BusinessNoPrefixes.BO);
         // billno 独立于内部 bOrderNo，便于多供应商路由与重放时供应商侧单号稳定唯一。
-        String billno = businessNoGenerator.next(BusinessNoPrefixes.BILL);
         long expectedAmount = Math.multiplyExact(selected.supplierSettlementUnitPrice(), order.getQuantity());
         return BOrderDO.builder().bOrderNo(bOrderNo).fulfillmentRequestId(request.getId())
                 .orderId(order.getId()).attemptNo(1).supplierId(selected.supplierId())
@@ -1024,14 +1051,20 @@ public class FulfillmentAcceptanceLifecycle {
     }
 
     private byte[] routingInputDigest(PreparedAcceptance command,
-                                      SupplierRoutingApplicationService.RoutingSnapshot routing) {
+                                      SupplierRoutingApplicationService.RoutingSnapshot routing,
+                                      long distributionUnitPriceCents) {
         String canonical = command.buyerCode() + '|' + command.buyerSkuCode() + '|'
                 + command.quantity() + '|' + routing.policyVersionNo() + '|'
-                + HexFormat.of().formatHex(routing.configDigest());
+                + HexFormat.of().formatHex(routing.configDigest()) + '|' + distributionUnitPriceCents;
         return sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
-    private String factSnapshotJson(SupplierRoutingApplicationService.RoutingSnapshot routing) {
+    /**
+     * 防亏损的订单冻结输入与候选决策一同留证，不以最新项目价重建历史诊断。
+     * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     */
+    private String factSnapshotJson(SupplierRoutingApplicationService.RoutingSnapshot routing,
+                                    long distributionUnitPriceCents) {
         List<Map<String, Object>> candidates = new ArrayList<>();
         for (RoutingCandidate candidate : routing.decision().orderedCandidates()) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -1041,7 +1074,8 @@ public class FulfillmentAcceptanceLifecycle {
             item.put("rejectionReasons", candidate.rejectionReasons());
             candidates.add(item);
         }
-        return writeJson(Map.of("schemaVersion", 1, "candidates", candidates));
+        return writeJson(Map.of("schemaVersion", 1, "distributionUnitPriceCents", distributionUnitPriceCents,
+                "candidates", candidates));
     }
 
     private String checkResultJson(RoutingCandidate candidate) {

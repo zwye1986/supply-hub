@@ -1,0 +1,7 @@
+{
+  "title": "影乐星 LX 额外配置",
+  "description": "当前无额外参数，账号信息统一保存在连接器配置中。",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}
