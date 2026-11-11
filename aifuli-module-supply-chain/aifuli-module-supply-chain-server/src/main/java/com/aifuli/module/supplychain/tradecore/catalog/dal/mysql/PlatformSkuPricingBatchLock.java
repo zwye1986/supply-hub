@@ -27,6 +27,12 @@ public final class PlatformSkuPricingBatchLock {
             Collection<Long> skuIds, java.time.LocalDateTime now) {
         Map<Long, PlatformSkuPricingDO> roots = new HashMap<>();
         skuIds.stream().filter(java.util.Objects::nonNull).distinct().sorted().forEach(id -> {
+            // 供给生命周期也复用此入口；电影不得因依赖变化旁路创建通用身份。
+            String productType = mapper.selectProductTypeBySkuId(id);
+            if (productType == null || productType.isBlank()) {
+                throw new IllegalStateException("Platform SKU product type is missing for pricing lock");
+            }
+            if (com.aifuli.module.supplychain.tradecore.profile.domain.ProductTypeTag.MOVIE.name().equals(productType)) return;
             var root = mapper.selectBySkuIdForUpdate(id);
             if (root == null) {
                 root = PlatformSkuPricingDO.builder().platformSkuId(id)

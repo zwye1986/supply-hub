@@ -76,10 +76,129 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
         jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code IN ('SKU_001_100','SKU_001_101')");
         context.getBean(GenericBatchPricingService.class).initializePlatformDefaults(
                 new PlatformSkuPricingInitializationEvent(List.of("SKU_001_100", "SKU_001_101"), 1L));
+        // 真电影独立夹具，标准链路夹具保持EQUITY_PRODUCT；见电影定价设计§7。
+        var categories = context.getBean(CategoryCommandService.class);
+        categories.create(new CategoryCommandService.CreateCommand("CAT_099", "电影模板分类", "MOVIE",
+                null, null, 0, (short) 1, CatalogEntityStatus.ACTIVE.getCode(), 1L));
+        catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand("SPU_099", "BRD_001", "CAT_099",
+                "MOVIE", "MOVIE", "MOVIE_TICKET", "电影模板商品", null, null, null, 1L));
+        catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand("SKU_099_100", "SPU_099", "电影模板规格",
+                FulfillmentType.DIRECT_RECHARGE.name(), 10000L, "CNY", 1L));
+        jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_099_100'");
     }
     @AfterAll
     void stop() { if (context != null) context.close(); mysql.stop(); }
     @AfterEach void resetBarrier() { sqlBarrier.reset(); }
+
+    /** 真实选品事务覆盖无父拒绝、继承无专属、专属仍要求父模板和混合批次回滚。 */
+    @Test
+    void movieSelectionUsesTemplatesAndRollsBackWholeMixedBatches() {
+        String buyerCode = newBuyer();
+        var buyer = context.getBean(BuyerMapper.class).selectByBuyerCode(buyerCode);
+        var sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_099_100");
+        var movieService = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class);
+        var movieLine = new BuyerProductCommandService.ProductLine("SKU_099_100", null, null, null, null, null);
+        var savedMovie = context.getBean(BuyerSelectionCatalogAdminCoordinator.class)
+                .saveBuyerProducts(buyerCode, List.of(movieLine), 1L);
+        assertThat(savedMovie.getCatalogResults()).isEmpty();
+        String movieProductCode = savedMovie.getSavedCodes().getFirst();
+        selections.addProducts(buyerCode, List.of(new BuyerProductCommandService.ProductLine(
+                "SKU_001_100", null, null, null, null, null)), 1L);
+        var movieProduct = context.getBean(BuyerProductMapper.class).selectByCode(movieProductCode);
+        assertThat(context.getBean(BuyerSkuPricingMapper.class).selectByBuyerProductId(movieProduct.getId())).isNull();
+        assertThat(context.getBean(BuyerListingMapper.class).selectByBuyerProductId(movieProduct.getId())).isNull();
+        assertThat(movieService.findBuyerPricing(buyer.getId(), sku.getSpuId())).isNull();
+        assertThat(context.getBean(PlatformSkuPricingMapper.class).selectById(sku.getId())).isNull();
+        // 供给生命周期共用根锁用真实JOIN读取类型，混合根锁也不能为电影插入通用身份。
+        var standardSku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_100");
+        var transaction = new TransactionTemplate(context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
+        var roots = transaction.execute(status -> PlatformSkuPricingBatchLock.lockOrCreateByIds(
+                context.getBean(PlatformSkuPricingMapper.class), List.of(sku.getId(), standardSku.getId()), LocalDateTime.now()));
+        assertThat(roots).containsKey(standardSku.getId()).doesNotContainKey(sku.getId());
+        assertThat(context.getBean(PlatformSkuPricingMapper.class).selectById(sku.getId())).isNull();
+        // 人工通用和旧L2接口均明确拒绝电影，不能旁路形成第二套规则。
+        for (org.assertj.core.api.ThrowableAssert.ThrowingCallable action : new org.assertj.core.api.ThrowableAssert.ThrowingCallable[] {
+                () -> selections.previewL2Batch(buyerCode, List.of(movieProductCode), null, null, null),
+                () -> selections.patchL2(buyerCode, movieProductCode, null, null, null, null, 1L),
+                () -> context.getBean(GenericBatchPricingService.class).previewBuyer(buyerCode, List.of(movieProductCode),
+                        GenericBatchPricingService.ProjectOverrides.allInherited()),
+                () -> context.getBean(GenericBatchPricingService.class).saveBuyer(buyerCode, List.of(movieProductCode),
+                        GenericBatchPricingService.ProjectOverrides.allInherited(), 1L) }) {
+            assertThatThrownBy(action).isInstanceOf(ServiceException.class)
+                    .extracting(e -> ((ServiceException) e).getCode()).isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode());
+        }
+
+        var now = LocalDateTime.of(2026, 11, 10, 12, 0);
+        var project = com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO.builder()
+                .projectCode("PRJ_MOVIE_" + buyer.getId()).projectName("电影继承项目").buyerId(buyer.getId())
+                .catalogMode("MANAGED").status((short) 10).version(0L)
+                .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
+        context.getBean(BuyerProjectMapper.class).insert(project);
+        var listings = context.getBean(ProjectListingCommandService.class);
+        assertThatThrownBy(() -> listings.addProducts(project.getProjectCode(), List.of(
+                new ProjectListingCommandService.ListingLine("SKU_001_100", null, null, null),
+                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null)), 1L))
+                .isInstanceOf(ServiceException.class).extracting(e -> ((ServiceException) e).getCode())
+                .isEqualTo(MOVIE_PRICING_PARENT_REQUIRED.getCode());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_listing WHERE project_id=?", Long.class, project.getId())).isZero();
+
+        var config = PlatformDefaultPricingPolicy.create();
+        var pricing = new GenericBatchPricingService.ProjectOverrides(false, config.distributionRule(), false, config.salesRule(),
+                false, config.serviceFeeRule(), false, config.hideRule(), false, config.taxMetadata());
+        selections.retire(buyerCode, movieProductCode, 1L);
+        selections.addProducts(buyerCode, List.of(new BuyerProductCommandService.ProductLine(
+                "SKU_099_100", null, null, null, null, pricing)), 1L);
+        String listingCode = listings.addProducts(project.getProjectCode(), List.of(
+                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null,
+                        GenericBatchPricingService.ProjectOverrides.allInherited())), 1L).getFirst();
+        var listing = context.getBean(ProjectListingMapper.class).selectByCode(listingCode);
+        assertThat(listing.getCurrentVersionId()).isNull();
+        assertThat(context.getBean(ProjectSkuPricingMapper.class).selectByListingId(listing.getId())).isNull();
+        assertThat(context.getBean(ProjectListingVersionMapper.class).selectByListingId(listing.getId())).isEmpty();
+        var inherited = movieService.resolveProjectPricing(project.getId(), sku.getSpuId());
+        assertThat(inherited.projectTemplateId()).isNull();
+        assertThat(inherited.template().scope()).isEqualTo(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.Scope.BUYER);
+        var row = context.getBean(ProjectListingQueryService.class).page(project.getProjectCode(), List.of("MOVIE"), 1, 20).getList().getFirst();
+        assertThat(row.moviePricing()).isEqualTo(inherited);
+        assertThat(row.finalPriceCents()).isNull();
+        assertThat(context.getBean(BuyerProductQueryService.class).page(buyerCode, List.of("MOVIE"), 1, 20)
+                .getList().getFirst().moviePricing().templateVersionId()).isEqualTo(inherited.templateVersionId());
+        // 无标准版本电影须真实进入SQL分页；旧L3和人工通用入口仍明确拒绝。
+        for (org.assertj.core.api.ThrowableAssert.ThrowingCallable action : new org.assertj.core.api.ThrowableAssert.ThrowingCallable[] {
+                () -> listings.previewL3Batch(project.getProjectCode(), List.of(listingCode), null, null, null),
+                () -> listings.patchL3(project.getProjectCode(), listingCode, null, null, null, 1L),
+                () -> context.getBean(GenericBatchPricingService.class).previewProject(project.getProjectCode(), List.of(listingCode),
+                        GenericBatchPricingService.ProjectOverrides.allInherited()),
+                () -> context.getBean(GenericBatchPricingService.class).saveProject(project.getProjectCode(), List.of(listingCode),
+                        GenericBatchPricingService.ProjectOverrides.allInherited(), 1L) }) {
+            assertThatThrownBy(action).isInstanceOf(ServiceException.class)
+                    .extracting(e -> ((ServiceException) e).getCode()).isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode());
+        }
+
+        listings.addProducts(project.getProjectCode(), List.of(new ProjectListingCommandService.ListingLine(
+                "SKU_099_100", null, null, null, pricing)), 1L);
+        var dedicated = movieService.resolveProjectPricing(project.getId(), sku.getSpuId());
+        assertThat(dedicated.projectTemplateId()).isNotNull();
+        jdbc.update("UPDATE sc_movie_pricing_template SET current_version_id=NULL WHERE id=?", inherited.template().id());
+        assertThatThrownBy(() -> listings.addProducts(project.getProjectCode(), List.of(
+                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null)), 1L))
+                .isInstanceOf(ServiceException.class).extracting(e -> ((ServiceException) e).getCode())
+                .isEqualTo(MOVIE_PRICING_PARENT_REQUIRED.getCode());
+        jdbc.update("UPDATE sc_movie_pricing_template SET current_version_id=? WHERE id=?", inherited.templateVersionId(), inherited.template().id());
+
+        selections.retire(buyerCode, movieProductCode, 1L);
+        Long versionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_template_version", Long.class);
+        assertThatThrownBy(() -> selections.addProducts(buyerCode, List.of(
+                new BuyerProductCommandService.ProductLine("SKU_001_101", null, null, null, null, null),
+                new BuyerProductCommandService.ProductLine("SKU_099_100", null, null, null, null, pricing),
+                new BuyerProductCommandService.ProductLine("SKU_MISSING", null, null, null, null, null)), 1L))
+                .isInstanceOf(ServiceException.class);
+        assertThat(context.getBean(BuyerProductMapper.class).selectByBuyerAndSku(buyer.getId(),
+                context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_101").getId())).isNull();
+        assertThat(context.getBean(BuyerProductMapper.class).selectByCode(movieProductCode).getStatus())
+                .isEqualTo(com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus.REMOVED.getCode());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_template_version", Long.class)).isEqualTo(versionsBefore);
+    }
 
     @Test
     void reservedPrefixUsesDatabaseCollationIncludingCombiningCharacterLength() {
@@ -620,6 +739,7 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
             com.aifuli.module.supplychain.infrastructure.configuration.BuyerSelectionCatalogProperties.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingCommandService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingPriceSource.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingQueryService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogRefreshTransactionalWorker.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogAdminCoordinator.class})
@@ -629,7 +749,7 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
                 "BRD_001", "影院品牌", null, null, 0, 1L));
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
         categories.create(new CategoryCommandService.CreateCommand(
-                "CAT_001", "权益商品", "MOVIE", null, null, 0, (short) 1,
+                "CAT_001", "权益商品", "EQUITY_PRODUCT", null, null, 0, (short) 1,
                 CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
@@ -640,7 +760,7 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
         catalog.changeCategoryStatus("CAT_002_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
                 "SPU_001", "BRD_001", "CAT_002_001",
-                "MOVIE", "MOVIE", "MOVIE_TICKET",
+                "MOVIE", "EQUITY_PRODUCT", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),

@@ -89,6 +89,15 @@ public final class SupplyChainAdminPermissions {
     public static final String ROUTING_RULE_DELETE = "supply-chain:routing-rule:delete";
     public static final String ROUTING_RULE_UPDATE_STATUS = "supply-chain:routing-rule:update-status";
 
+    /** 电影模板、继承查询和管理端试算权限，设计见电影定价设计 §7.5。 */
+    public static final String MOVIE_PRICING_QUERY = "supply-chain:movie-pricing:query";
+    /** 电影模板草稿、全国规则修改及发布权限。 */
+    public static final String MOVIE_PRICING_UPDATE = "supply-chain:movie-pricing:update";
+    public static final String MOVIE_PRICING_QUERY_EXPRESSION =
+            "@ss.hasAnyPermissions('" + ADMIN + "', '" + MOVIE_PRICING_QUERY + "')";
+    public static final String MOVIE_PRICING_UPDATE_EXPRESSION =
+            "@ss.hasAnyPermissions('" + ADMIN + "', '" + MOVIE_PRICING_UPDATE + "')";
+
     public static final String ADMIN_EXPRESSION = "@ss.hasPermission('" + ADMIN + "')";
     public static final String SUPPLIER_QUERY_EXPRESSION =
             "@ss.hasAnyPermissions('" + ADMIN + "', '" + SUPPLIER_QUERY + "')";

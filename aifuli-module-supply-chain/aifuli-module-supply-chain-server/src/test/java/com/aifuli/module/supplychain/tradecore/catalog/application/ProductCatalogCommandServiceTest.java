@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
 import com.aifuli.framework.common.exception.ServiceException;
+import com.aifuli.framework.common.exception.ErrorCode;
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentTargetSchemaRegistry;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
@@ -29,13 +30,22 @@ import com.aifuli.module.supplychain.tradecore.profile.domain.ProductClassificat
 import com.aifuli.module.supplychain.tradecore.profile.domain.SellableCategory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.Arguments;
 import org.mockito.ArgumentCaptor;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.stream.Stream;
 
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_TYPE_CHANGE_BLOCKED;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CANNOT_DELETE_HAS_BUYER_LISTING;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CANNOT_DELETE_HAS_BUYER_PRODUCT;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CANNOT_DELETE_HAS_PROJECT_LISTING;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BRAND_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.CATEGORY_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CONCURRENT_UPDATE;
@@ -198,6 +208,8 @@ class ProductCatalogCommandServiceTest {
 
     @BeforeEach
     void setUpCodes() {
+        // 标准定价根锁明确提供SPU类型，电影隔离另有真实MySQL回归。
+        org.mockito.Mockito.lenient().when(platformSkuPricingMapper.selectProductTypeBySkuId(any())).thenReturn("EQUITY_PRODUCT");
         com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(
                 new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""), PlatformSkuDO.class);
         when(skuMapper.update(any(PlatformSkuDO.class), any())).thenReturn(1);
@@ -225,6 +237,111 @@ class ProductCatalogCommandServiceTest {
             row.setId(1L);
             return 1;
         });
+    }
+
+    /** 四种有效引用都阻塞双向类型切换，且业务错误保留原引用异常以便定位。 */
+    @ParameterizedTest
+    @MethodSource("referencedMovieBoundaryChanges")
+    void referencedMovieBoundaryChangeKeepsOriginalType(String sourceType, String targetType, ErrorCode referenceCode) {
+        PlatformSpuDO spu = givenProductTypeChange(sourceType, targetType);
+        ServiceException referenced = exception(referenceCode, "SKU_KEEP", "引用方", "OWNER_1", "REF_1");
+        doThrow(referenced).when(deletionValidator).validateSpu(spu.getId());
+
+        assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommandWithType(targetType)))
+                .isInstanceOfSatisfying(ServiceException.class, blocked -> {
+                    assertThat(blocked.getCode()).isEqualTo(MOVIE_PRICING_TYPE_CHANGE_BLOCKED.getCode());
+                    assertThat(blocked.getCause()).isSameAs(referenced);
+                });
+
+        assertThat(spu.getProductType()).isEqualTo(sourceType);
+        verify(spuMapper, never()).updateById(any(PlatformSpuDO.class));
+        verify(skuMapper, never()).updateById(any(PlatformSkuDO.class));
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
+    }
+
+    /** 枚举电影边界两侧与既有引用错误，不新增第二套引用判定口径。 */
+    private static Stream<Arguments> referencedMovieBoundaryChanges() {
+        return Stream.of(PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER, PRODUCT_CANNOT_DELETE_HAS_BUYER_LISTING,
+                        PRODUCT_CANNOT_DELETE_HAS_BUYER_PRODUCT, PRODUCT_CANNOT_DELETE_HAS_PROJECT_LISTING)
+                .flatMap(code -> Stream.of(Arguments.of("EQUITY_PRODUCT", "MOVIE", code),
+                        Arguments.of("MOVIE", "EQUITY_PRODUCT", code)));
+    }
+
+    /** 没有有效引用时保留原商品更新语义，电影分支不发送通用定价事件。 */
+    @ParameterizedTest
+    @CsvSource({"EQUITY_PRODUCT,MOVIE", "MOVIE,EQUITY_PRODUCT"})
+    void movieBoundaryChangeWithoutReferencesIsAllowed(String sourceType, String targetType) {
+        PlatformSpuDO spu = givenProductTypeChange(sourceType, targetType);
+
+        service.updateProduct(SPU_CODE, saveCommandWithType(targetType));
+
+        verify(deletionValidator).validateSpu(spu.getId());
+        verify(spuMapper).updateById(spu);
+        assertThat(spu.getProductType()).isEqualTo(targetType);
+        if ("MOVIE".equals(targetType)) verify(eventPublisher, never()).publishEvent(any(Object.class));
+    }
+
+    /** 同一侧资料编辑及标准类型之间调整都不新增 SPU 引用检查。 */
+    @ParameterizedTest
+    @CsvSource({"MOVIE,MOVIE", "EQUITY_PRODUCT,EQUITY_PRODUCT", "OTHER_STANDARD,EQUITY_PRODUCT"})
+    void editsWithinPricingBoundaryDoNotCheckSpuReferences(String sourceType, String targetType) {
+        PlatformSpuDO spu = givenProductTypeChange(sourceType, targetType);
+
+        service.updateProduct(SPU_CODE, saveCommandWithType(targetType));
+
+        verify(deletionValidator, never()).validateSpu(anyLong());
+        assertThat(spu.getProductType()).isEqualTo(targetType);
+    }
+
+    /** 非引用业务异常维持原异常实例与错误码，不能被误报为电影准入错误。 */
+    @ParameterizedTest
+    @CsvSource({"EQUITY_PRODUCT,MOVIE", "MOVIE,EQUITY_PRODUCT"})
+    void movieBoundaryChangePreservesNonReferenceServiceFailure(String sourceType, String targetType) {
+        PlatformSpuDO spu = givenProductTypeChange(sourceType, targetType);
+        ServiceException failure = exception(PRODUCT_CONCURRENT_UPDATE);
+        doThrow(failure).when(deletionValidator).validateSpu(spu.getId());
+
+        assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommandWithType(targetType))).isSameAs(failure);
+
+        assertThat(spu.getProductType()).isEqualTo(sourceType);
+        verify(spuMapper, never()).updateById(any(PlatformSpuDO.class));
+    }
+
+    /** 数据库等技术异常也原样传播，更新不能在校验失败后继续写入。 */
+    @ParameterizedTest
+    @CsvSource({"EQUITY_PRODUCT,MOVIE", "MOVIE,EQUITY_PRODUCT"})
+    void movieBoundaryChangePreservesTechnicalFailure(String sourceType, String targetType) {
+        PlatformSpuDO spu = givenProductTypeChange(sourceType, targetType);
+        IllegalStateException failure = new IllegalStateException("引用数据库不可用");
+        doThrow(failure).when(deletionValidator).validateSpu(spu.getId());
+
+        assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommandWithType(targetType))).isSameAs(failure);
+
+        assertThat(spu.getProductType()).isEqualTo(sourceType);
+        verify(spuMapper, never()).updateById(any(PlatformSpuDO.class));
+    }
+
+    /** 复用完整商品夹具，仅替换边界前后的类型并保留请求中的 SKU。 */
+    private PlatformSpuDO givenProductTypeChange(String sourceType, String targetType) {
+        givenUpdateWithOneOmittedSku();
+        PlatformSpuDO spu = spuMapper.selectByCodeForUpdate(SPU_CODE);
+        spu.setProductType(sourceType);
+        when(productTypeValidationService.requireActiveForUpdate(targetType))
+                .thenReturn(ProductTypeDO.builder().typeCode(targetType).build());
+        PlatformSkuDO keep = skuMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PlatformSkuDO>()).getFirst();
+        when(skuMapper.selectList(any())).thenReturn(List.of(keep));
+        return spu;
+    }
+
+    /** 类型切换仍提交原商品完整更新命令，不通过空 SKU 绕过原校验。 */
+    private ProductCatalogCommandService.SaveSpuCommand saveCommandWithType(String productType) {
+        ProductCatalogCommandService.SaveSpuCommand command = saveCommand();
+        return new ProductCatalogCommandService.SaveSpuCommand(command.spuCode(), command.spuName(), command.subtitle(),
+                command.brandId(), command.brandCode(), command.primaryCategoryId(), command.secondaryCategoryIds(),
+                command.sellableCategory(), productType, command.productClassification(), command.coverUrl(),
+                command.sliderImageUrls(), command.useInstruction(), command.description(), command.deliveryType(),
+                command.fulfillmentType(), command.minQuantity(), command.maxQuantity(), command.status(), command.skus(),
+                command.operatorId());
     }
 
     /** 请求中省略、且仍被下游引用的 SKU 保留原状态，不被停用，且整体更新继续成功。 */

@@ -73,6 +73,8 @@ public class BuyerProductCommandService {
     private final BusinessNoGenerator businessNoGenerator;
     private final SettlementPriceResolver settlementPriceResolver;
     private final ProductSellabilityService productSellabilityService;
+    /** 旧调价入口与电影模板隔离，见电影定价设计§7。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
     private final GenericBatchPricingService genericPricingService;
     private final BuyerProductSelectionBatchTransactionalWorker selectionWorker;
     private final BuyerAcceptanceCatalogIdentityProbe identityProbe;
@@ -160,6 +162,7 @@ public class BuyerProductCommandService {
         for (String buyerProductCode : normalizeCodes(buyerProductCodes)) {
             BuyerProductDO product = requireLiveProduct(buyer.getId(), buyerProductCode, false);
             PlatformSkuDO sku = requireActiveSkuById(product.getPlatformSkuId());
+            rejectMovieSku(sku);
             Long l1 = loadL1Cents(sku.getId());
             Long currentOverride = loadL2OverrideCents(product.getId());
             SettlementPriceResolver.ResolvedPrice current = settlementPriceResolver.resolve(null, currentOverride, l1);
@@ -300,6 +303,7 @@ public class BuyerProductCommandService {
      */
     private void applyL2Override(BuyerProductDO product, PlatformSkuDO sku, L2AdjustMode mode,
                                  Integer percent, Long amountCents, Long operatorId, LocalDateTime now) {
+        rejectMovieSku(sku);
         if (mode == L2AdjustMode.FOLLOW_TEMPLATE) {
             clearOverride(product.getId(), now);
             return;
@@ -335,6 +339,13 @@ public class BuyerProductCommandService {
         identity.setCurrentVersionId(version.getId());
         identity.setUpdatedAt(now);
         overrideMapper.updateById(identity);
+    }
+
+    /** 电影只允许使用专用模板接口。 */
+    private void rejectMovieSku(PlatformSkuDO sku) {
+        if (moviePricingService.isMovieSku(sku)) {
+            throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+        }
     }
 
     private void clearOverride(Long buyerProductId, LocalDateTime now) {

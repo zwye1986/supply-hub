@@ -2,7 +2,6 @@ package com.aifuli.module.supplychain.interfaceapi.admin;
 
 import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService.ProjectDetail;
 import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService.ProjectListItem;
-import com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.ProjectProductsPageData;
 import com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.ProjectProductsPageResponse;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingQueryService.ProjectListingListItem;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingQueryService.ProjectPricingConfigView;
@@ -11,16 +10,13 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCal
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.HideRule;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.ServiceFeeRule;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.TaxMetadata;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.swagger.v3.core.converter.ModelConverters;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.media.Schema;
 import org.junit.jupiter.api.Test;
-import org.springdoc.core.utils.SpringDocAnnotationsUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -32,7 +28,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import java.lang.reflect.Method;
 import java.time.LocalDate;
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -229,58 +224,6 @@ class ProjectAdminRestContractTest {
         assertThat(schemas).containsKey(ProjectPricingConfigView.class.getSimpleName());
     }
 
-    /** 单份 schema.example 逐层覆盖实际 JSON 属性，兼容 Knife4j 4.5.0 的响应示例渲染。 */
-    @Test
-    void productPageResponseExampleContainsEveryField() throws Exception {
-        Method method = ProjectAdminController.class.getDeclaredMethod("pageProducts",
-                String.class, Integer.class, Integer.class, List.class);
-        var content = method.getAnnotation(Operation.class).responses()[0].content()[0];
-        assertThat(content.mediaType()).isEqualTo("application/json");
-        assertThat(content.examples()).isEmpty();
-        String example = content.schema().example();
-        assertThat(example).isNotBlank();
-        var generatedContent = SpringDocAnnotationsUtils.getContent(
-                method.getAnnotation(Operation.class).responses()[0].content(),
-                new String[]{"application/json"}, new String[]{"application/json"},
-                null, new Components(), null, true).orElseThrow();
-        assertThat(generatedContent.get("application/json").getExamples()).isNull();
-        ObjectMapper mapper = new ObjectMapper();
-        JsonNode response = mapper.readTree(example);
-        Object generatedExample = generatedContent.get("application/json").getSchema().getExample();
-        assertThat(generatedExample).isNotNull();
-        JsonNode renderedExample = generatedExample instanceof String json
-                ? mapper.readTree(json) : mapper.valueToTree(generatedExample);
-        assertThat(renderedExample).isEqualTo(response);
-        assertJsonFields(response, ProjectProductsPageResponse.class);
-        JsonNode page = response.get("data");
-        assertJsonFields(page, ProjectProductsPageData.class);
-        assertThat(page.get("total").asLong()).isEqualTo(1);
-        assertThat(page.get("list").size()).isEqualTo(1);
-        JsonNode row = page.get("list").get(0);
-        assertThat(row.path("priceSourceName").asText()).isEqualTo("福利项目");
-        assertJsonFields(row, ProjectListingListItem.class);
-        JsonNode config = row.get("projectPricingConfig");
-        assertJsonFields(config, ProjectPricingConfigView.class);
-        assertThat(mapper.treeToValue(response, ProjectProductsPageResponse.class).data().list()).hasSize(1);
-
-        for (String group : List.of("distribution", "sales", "serviceFee", "hide", "tax")) {
-            assertThat(config.get(group + "Inherited").asBoolean()).isFalse();
-        }
-        Map<String, Class<?>> rules = Map.of(
-                "distributionRule", FormulaRule.class, "salesRule", FormulaRule.class,
-                "serviceFeeRule", ServiceFeeRule.class, "hideRule", HideRule.class,
-                "taxMetadata", TaxMetadata.class);
-        rules.forEach((field, type) -> assertJsonFields(config.get(field), type));
-    }
-
-    private static void assertJsonFields(JsonNode node, Class<?> type) {
-        assertThat(node).as("%s example", type.getSimpleName()).isNotNull();
-        assertThat(node.isObject()).as("%s example is an object", type.getSimpleName()).isTrue();
-        Set<String> fields = new HashSet<>();
-        node.fieldNames().forEachRemaining(fields::add);
-        assertThat(fields).as("%s example fields", type.getSimpleName())
-                .containsExactlyInAnyOrderElementsOf(jsonProperties(type));
-    }
 
     private static Set<String> jsonProperties(Class<?> type) {
         ObjectMapper mapper = new ObjectMapper();

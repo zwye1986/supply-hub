@@ -57,6 +57,9 @@ public class BuyerSelectionCatalogAdminCoordinator {
     private final BuyerMapper buyerMapper;
     private final BuyerListingVersionMapper versionMapper;
     private final BuyerListingAvailabilityMapper availabilityMapper;
+    /** 电影保存成功后不触发标准受理目录刷新，见电影定价设计§7。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper skuMapper;
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
 
     public BuyerSelectionCatalogSaveRespVO saveBuyerProducts(String buyerCode,
                                                              List<BuyerProductCommandService.ProductLine> lines,
@@ -168,6 +171,7 @@ public class BuyerSelectionCatalogAdminCoordinator {
         for (String savedCode : savedCodes) {
             BuyerListingDO listing = null;
             try {
+                if (isMovieSavedCode(savedCode)) continue;
                 listing = locate.apply(savedCode);
             } catch (RuntimeException failure) {
                 log.warn("[catalogSave][目录定位失败] savedCode={}, traceId={}", savedCode, traceId(), failure);
@@ -182,6 +186,18 @@ public class BuyerSelectionCatalogAdminCoordinator {
         }
         response.setCatalogResults(results);
         return response;
+    }
+
+    /** 采购商与项目选品均按真实BPD所属SPU识别，不因电影没有LST而误报刷新失败。 */
+    private boolean isMovieSavedCode(String savedCode) {
+        BuyerProductDO product = buyerProductMapper.selectByCode(savedCode);
+        if (product == null) {
+            ProjectListingDO listing = projectListingMapper.selectByCode(savedCode);
+            product = listing == null ? null : buyerProductMapper.selectById(listing.getBuyerProductId());
+        }
+        if (product == null) return false;
+        var sku = skuMapper.selectById(product.getPlatformSkuId());
+        return sku != null && moviePricingService.isMovieSku(sku);
     }
 
     private BuyerSelectionCatalogSaveRespVO.CatalogRefreshResultVO refresh(BuyerListingDO listing,

@@ -2,7 +2,11 @@
 
 ## 1. 已确认范围与访问链路
 
-2026-11-06 用户确认：本次完成城市列表、热映/待映影片列表、影院列表/详情、影片详情、影院排期、影片场次查询；采用项目应用 HMAC 鉴权，展示售价取同一逻辑场次当前有效供给的最低 `netPrice`。不新增加价公式，不使用 `minSettlementPrice` 作为展示价。
+2026-11-06 已完成的查询切片覆盖城市列表、热映/待映影片列表、影院列表/详情、影片详情、影院排期和影片场次查询；采用项目应用 HMAC 鉴权，当前展示基准价取同一逻辑场次有效供给的最低 `netPrice`，不使用 `minSettlementPrice` 作为展示价。
+
+2026-11-09 范围修订：电影快票/慢票模板及配套定价按[一期范围 §4.3](2026-09-12-supply-chain-prd-scope-alignment-design.md#43-电影场景定价纳入一期2026-11-09)纳入一期；商品身份与模板归属以[2026-11-10 业务基线](2026-11-10-movie-pricing-template-design.md)为准。中台维护快票、慢票两个独立服务 SPU 及各自真实 SKU，动态排期和座位不物化为静态 SKU，服务 SKU 存在也不改走 CARD 下单。本文记录的查询实现仍只有浏览基准价，分销商/项目模板取价、销售价/分销价、服务费和利润隐藏尚未接入，不能将现有 `standardSalePriceYuan` 直接当作模板销售价或采购结算额。
+
+后续验座报价先按项目和实际服务 SPU/SKU 确定商品身份，再选择项目同 SPU 专属模板；专属绑定为空时运行时继承所属分销商同 SPU 模板，然后在所选模板内按城市优先、全国兜底匹配。电影专属报价及详情须冻结实际服务 SPU/SKU、生效模板引用与版本及金额快照；物理字段和 RPC 合同尚待工程设计，不在本文改写现有八项浏览 DTO 或声称已实现模板消费。模板归属、首次专属改价与三个页面编辑边界统一遵循新基线。
 
 访问链路为接入应用服务端 → 网关 → supply-chain-server 项目验签 → movie-server 受控查询 RPC。应用密钥只保存在接入应用服务端。复用中台既有凭证状态、生效窗口、时间戳、防重放与能力校验，八个操作均要求项目 ACTIVE、MOVIE 能力启用及 NONE scope；参数全部放 JSON 正文，拒绝 query string，签名覆盖原始正文。电影服务不读取中台表，也不增加凭证副本。
 
@@ -49,7 +53,7 @@
 
 ## 4. 在售读取与逻辑场次聚合
 
-新增只读 `MovieBrowseScheduleRepository`，复用 `MovieSupplierAccountProvider.accounts()` 每请求一次取得当前渠道选择、已启用账号和发布版本；空渠道返回空供给，配置 RPC 故障直接失败。采集渠道选择沿用 `movie.supply.enabled-channels`，本次不引入未实现的项目账号绑定或项目加价能力。已认证且开通 MOVIE 的项目查询同一平台供给池。
+新增只读 `MovieBrowseScheduleRepository`，复用 `MovieSupplierAccountProvider.accounts()` 每请求一次取得当前渠道选择、已启用账号和发布版本；空渠道返回空供给，配置 RPC 故障直接失败。采集渠道选择沿用 `movie.supply.enabled-channels`。当前查询实现尚无项目账号绑定或分销商/项目模板取价，已认证且开通 MOVIE 的项目查询同一平台供给池；电影定价属于已纳入一期的后续建设范围。
 
 仓库提供 `filmCodes(String cityCode)`、`cinemaCodes(String cityCode, String filmCode, LocalDate showDate)`、`schedules(String cityCode, String cinemaCode, String filmCode, LocalDate showDate, int pageNo, int pageSize)`。前两项返回 List<String>；schedules 返回 PageResult<ScheduleView>。同一仓库调用只冻结一次当前时刻、停售提前量和账号版本集合。
 
@@ -67,7 +71,7 @@ MongoDB 查询固定 primary/majority，条件含 schemaVersion=2、supplyEnable
 
 ### 5.1 MOVIE 能力开通与前向迁移
 
-现有项目能力表与能力审计表的 CHECK 只允许 STANDARD_PRODUCT/O2O/INSTORE，现有管理写入口也只允许标准品，无法直接开通电影查询。本次以新的 Liquibase 前向变更扩展两表能力 CHECK，保留既有变更集与审计历史。项目能力管理沿用既有权限、乐观锁版本和审计流程，仅增加 MOVIE 查询能力的开通/停用；不新增电影采购账户、订单、路由或定价模板。原有标准品管理路径与语义保持不变，不开放任意能力字符串写入。
+现有项目能力表与能力审计表的 CHECK 只允许 STANDARD_PRODUCT/O2O/INSTORE，现有管理写入口也只允许标准品，无法直接开通电影查询。本次查询切片以新的 Liquibase 前向变更扩展两表能力 CHECK，保留既有变更集与审计历史。项目能力管理沿用既有权限、乐观锁版本和审计流程，已落地范围仅为 MOVIE 查询能力开通/停用；电影采购账户、订单、路由与定价模板尚未由该切片实现，后续按各自详细设计推进。原有标准品管理路径与语义保持不变，不开放任意能力字符串写入。
 
 发布须先在独立供应链库执行该前向迁移，再通过既有能力管理开通指定项目 MOVIE。未迁移、未开通或停用时签名查询继续失败关闭，不能自动开通全部项目。电影库不变。该能力配置与鉴权变更纳入供应链适用单元、契约、架构及真实 MySQL 集成门禁，未执行门禁按 NOT_RUN 记录。
 

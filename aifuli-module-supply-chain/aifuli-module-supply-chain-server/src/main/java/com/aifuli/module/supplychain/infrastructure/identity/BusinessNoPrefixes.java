@@ -89,11 +89,13 @@ public final class BusinessNoPrefixes {
     public static final String CL = "CL_";
     /** 供应商原始状态观察稳定业务编号。 */
     public static final String OBS = "OBS_";
+    /** 电影定价模板稳定业务编号，设计见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#72-三表字段与唯一性。 */
+    public static final String MPT = "MPT_";
 
     public static final Set<String> ALL = Set.of(
             LST, EVT, SC, FR, BO, FUN, RF, TMR,
             RCP, OP, FA, CASE, CRD, CON, CPR, INV, OFR,
             ACC, LED, REQ, RR, BILL, OUB, O2D, ORC, O2OP,
             IUB, IEC, ISC, IPF, IRC, IOP, ISO, SPL, SSA, SSL,
-            BYR, BPD, PRJ, PLT, SPU, SKU, BRD, CAT, PT, AUD, CL, OBS);
+            BYR, BPD, PRJ, PLT, SPU, SKU, BRD, CAT, PT, AUD, CL, OBS, MPT);
 }

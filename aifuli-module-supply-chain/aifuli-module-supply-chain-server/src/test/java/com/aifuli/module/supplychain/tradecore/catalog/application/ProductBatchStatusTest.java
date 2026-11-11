@@ -105,6 +105,8 @@ class ProductBatchStatusTest {
 
     @BeforeEach
     void setUp() {
+        // 标准批次根锁需要真实SPU类型，避免mock空值改变原锁顺序语义。
+        org.mockito.Mockito.lenient().when(platformSkuPricingMapper.selectProductTypeBySkuId(any())).thenReturn("EQUITY_PRODUCT");
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), PlatformSpuDO.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), PlatformSkuDO.class);
         when(clock.now()).thenReturn(LocalDateTime.now());

@@ -73,6 +73,9 @@ class BuyerProductQueryServiceTest {
     private final PlatformSkuPricingVersionMapper platformPricingVersionMapper = mock(PlatformSkuPricingVersionMapper.class);
     private BuyerProductQueryService service;
     private final BuyerAcceptanceCatalogReadService acceptanceCatalog = mock(BuyerAcceptanceCatalogReadService.class);
+    /** 电影列表直接回显生效模板。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService =
+            mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class);
 
     @BeforeEach
     void setUp() {
@@ -94,7 +97,7 @@ class BuyerProductQueryServiceTest {
                 mock(ProjectListingVersionMapper.class),
                 projectMapper,
                 new SettlementPriceResolver(),
-                new ObjectMapper(), acceptanceCatalog);
+                new ObjectMapper(), acceptanceCatalog, moviePricingService);
         when(acceptanceCatalog.read(any())).thenAnswer(call -> {
             BuyerProductDO product = call.getArgument(0);
             return new BuyerAcceptanceCatalogReadService.CatalogView(product.getBuyerProductCode(), null, null,

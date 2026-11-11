@@ -88,6 +88,40 @@ class GenericBatchPricingServiceTest {
     private final SupplyChainDatabaseClock clock = mock(SupplyChainDatabaseClock.class);
     private GenericBatchPricingService service;
 
+    /** 电影自动初始化和依赖重算均不得建立通用价格根。 */
+    @Test
+    void movieAutomaticPricingSkipsEveryGenericWrite() {
+        var sku = PlatformSkuDO.builder().id(4L).spuId(2L).skuCode("SKU_MOVIE").build();
+        when(skuMapper.selectByCode("SKU_MOVIE")).thenReturn(sku);
+        when(skuMapper.selectByIdForUpdate(4L)).thenReturn(sku);
+        when(skuMapper.selectById(4L)).thenReturn(sku);
+        when(spuMapper.selectById(2L)).thenReturn(PlatformSpuDO.builder().id(2L).productType("MOVIE").build());
+        service.initializePlatformDefaults(new PlatformSkuPricingInitializationEvent(List.of("SKU_MOVIE"), 1L));
+        service.recalculatePlatformSku(new PricingDependencyChangedEvent(4L));
+        when(buyerProductMapper.selectById(6L)).thenReturn(BuyerProductDO.builder().id(6L)
+                .platformSkuId(4L).status(BuyerProductStatus.ACTIVE.getCode()).build());
+        service.initializeBuyerProduct(new BuyerProductPricingInitializationEvent(6L, 1L));
+        when(listingMapper.selectById(7L)).thenReturn(com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.ProjectListingDO.builder()
+                .id(7L).buyerProductId(6L).status(com.aifuli.module.supplychain.tradecore.buyer.domain.ProjectListingStatus.AVAILABLE.getCode()).build());
+        service.initializeProjectListing(new ProjectListingPricingInitializationEvent(7L, 1L, false));
+        verifyNoInteractions(platformPricingMapper, platformVersionMapper, buyerPricingMapper, buyerVersionMapper,
+                projectPricingMapper, projectVersionMapper, taxDictionary);
+    }
+
+    /** 人工通用定价对电影返回稳定错误。 */
+    @Test
+    void movieGenericPreviewRequiresTemplate() {
+        when(skuMapper.selectByCode("SKU_MOVIE")).thenReturn(PlatformSkuDO.builder().id(4L).spuId(2L)
+                .skuCode("SKU_MOVIE").status(CatalogEntityStatus.ACTIVE.getCode()).build());
+        when(spuMapper.selectById(2L)).thenReturn(PlatformSpuDO.builder().id(2L).productType("MOVIE")
+                .status(CatalogEntityStatus.ACTIVE.getCode()).build());
+        when(taxDictionary.requireEnabled(false, PricingTaxRateCodes.NON_TAXABLE)).thenReturn(config().taxMetadata());
+        assertThatThrownBy(() -> service.previewPlatform(List.of("SKU_MOVIE"), config()))
+                .isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class)
+                .extracting(e -> ((com.aifuli.framework.common.exception.ServiceException) e).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE.getCode());
+    }
+
     @Test
     void supplyBasedSuggestedPricePreviewKeepsNullInsteadOfCompatibilityAmount() {
         assertThat(java.util.Arrays.stream(GenericBatchPricingService.class.getDeclaredFields()).map(java.lang.reflect.Field::getName))
@@ -114,6 +148,9 @@ class GenericBatchPricingServiceTest {
     @BeforeEach
     void setUp() {
         when(clock.now()).thenReturn(LocalDateTime.of(2026, 9, 16, 10, 0));
+        // 历史锁顺序测试省略SPU详情，补齐真实标准商品身份以便按类型隔离电影。
+        when(spuMapper.selectById(any())).thenReturn(PlatformSpuDO.builder().id(2L).productType("EQUITY_PRODUCT").build());
+        org.mockito.Mockito.lenient().when(platformPricingMapper.selectProductTypeBySkuId(any())).thenReturn("EQUITY_PRODUCT");
         when(skuMapper.selectById(4L)).thenAnswer(call -> skuMapper.selectByCode("SKU_A"));
         var pricingInputReader = mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingInputReader.class);
         when(pricingInputReader.readAfterRootLock(any())).thenAnswer(call -> skuMapper.selectById((Long) call.getArgument(0)));
@@ -394,6 +431,8 @@ class GenericBatchPricingServiceTest {
                 .thenReturn(config().taxMetadata());
         when(skuMapper.selectByCode("SKU_1")).thenReturn(PlatformSkuDO.builder().id(8L)
                 .skuCode("SKU_1").spuId(2L).status(CatalogEntityStatus.ACTIVE.getCode()).build());
+        // 本场景显式模拟缺失SPU，不能沿用公共标准商品身份夹具。
+        when(spuMapper.selectById(2L)).thenReturn(null);
         assertThatThrownBy(() -> service.previewPlatform(List.of("SKU_1"), config()))
                 .isInstanceOfSatisfying(ServiceException.class, error -> assertThat(error.getCode())
                         .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SPU_NOT_FOUND.getCode()));

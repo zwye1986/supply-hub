@@ -73,6 +73,9 @@ class BuyerProductCommandServiceTest {
     private final SupplyChainDatabaseClock databaseClock = mock(SupplyChainDatabaseClock.class);
     private final ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
     private final GenericBatchPricingService genericPricingService = mock(GenericBatchPricingService.class);
+    /** 模板服务用于隔离电影和标准选品分支。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService =
+            mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class);
     private BuyerProductCommandService service;
 
     @BeforeEach
@@ -82,12 +85,12 @@ class BuyerProductCommandServiceTest {
                 databaseClock, eventPublisher, buyerMapper, productMapper, l1Mapper, l1VersionMapper,
                 overrideMapper, overrideVersionMapper, buyerPricingMapper, businessNoGenerator,
                 new SettlementPriceResolver(), new ProductSellabilityService(skuMapper, spuMapper),
-                genericPricingService,
+                moviePricingService, genericPricingService,
                 new BuyerProductSelectionBatchTransactionalWorker(databaseClock, eventPublisher, buyerMapper,
                         productMapper, l1Mapper, l1VersionMapper, overrideMapper, overrideVersionMapper,
                         buyerPricingMapper, businessNoGenerator, new SettlementPriceResolver(),
                         new ProductSellabilityService(skuMapper, spuMapper), genericPricingService,
-                        mock(BuyerAcceptanceCatalogIdentityWriter.class)), mock(BuyerAcceptanceCatalogIdentityProbe.class));
+                        mock(BuyerAcceptanceCatalogIdentityWriter.class), moviePricingService), mock(BuyerAcceptanceCatalogIdentityProbe.class));
         when(buyerMapper.selectByBuyerCodeForUpdate("BYR_A")).thenReturn(
                 BuyerDO.builder().id(5L).buyerCode("BYR_A").build());
         when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
@@ -98,6 +101,21 @@ class BuyerProductCommandServiceTest {
         when(productMapper.updateById(any(BuyerProductDO.class))).thenReturn(1);
         when(overrideMapper.updateById(any(BuyerProductL2OverrideDO.class))).thenReturn(1);
         when(overrideMapper.clearCurrentVersion(any(), any(), any())).thenReturn(1);
+    }
+
+    /** 真实选品worker将电影交给模板，不生成通用版本或初始化事件。 */
+    @Test
+    void movieSelectionSkipsGenericPricingAndInitialization() {
+        when(moviePricingService.isMovieSku(any())).thenReturn(true);
+        when(businessNoGenerator.next(BusinessNoPrefixes.BPD)).thenReturn("BPD_MOVIE");
+        var pricing = ProjectOverrides.allInherited();
+        assertThat(service.addProducts("BYR_A", List.of(new ProductLine("MOVIE_100", null, null, null, null, pricing)), 1L))
+                .containsExactly("BPD_MOVIE");
+        verify(moviePricingService).onBuyerProductSelected(eq(5L), any(), eq(pricing), eq(1L));
+        verify(buyerPricingMapper, never()).insert(any(BuyerSkuPricingDO.class));
+        verify(overrideVersionMapper, never()).insert(any(BuyerProductL2OverrideVersionDO.class));
+        verify(eventPublisher, never()).publishEvent(any(Object.class));
+        verify(genericPricingService, never()).saveBuyer(any(), any(), any(), any());
     }
 
     @Test
