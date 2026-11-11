@@ -452,6 +452,66 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
         tx.executeWithoutResult(status -> assertThatThrownBy(() -> selections.ensureIdentity(code, 1L))
                 .isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class));
     }
+
+    /** 下架普通商品仍可补建目录身份，但不恢复上架或发布商业价格；见电影定价设计 §7.4。 */
+    @Test
+    void unshelvedStandardProductRepairsDraftIdentityWithoutPublishingOrRestoringSales() {
+        // 独立 SKU 与采购商避免修改其它桥接场景的公共销售状态。
+        String skuCode = "SKU_001_102";
+        catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, "SPU_001", "下架补偿规格",
+                FulfillmentType.DIRECT_RECHARGE.name(), 10_000L, Money.CURRENCY_CNY, 1L));
+        var sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.ACTIVE.getCode(), sku.getId());
+        String buyer = newBuyer();
+        String code = selectThroughController(buyer, skuCode).getFirst();
+        var product = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        var original = context.getBean(BuyerListingMapper.class).selectByBuyerProductId(product.getId());
+        // 模拟缺少受理目录的历史关联，并在修复前下架；保留真实分销定价快照用于核对无改价。
+        jdbc.update("DELETE FROM sc_buyer_listing_availability WHERE listing_id=?", original.getId());
+        jdbc.update("DELETE FROM sc_buyer_listing WHERE id=?", original.getId());
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.INACTIVE.getCode(), sku.getId());
+        var pricingBefore = jdbc.queryForMap("SELECT * FROM sc_buyer_sku_pricing WHERE buyer_product_id=?", product.getId());
+
+        String repairedNo = selections.ensureIdentity(code, 1L);
+        var repaired = context.getBean(BuyerListingMapper.class).selectByListingNo(repairedNo);
+        var availability = context.getBean(BuyerListingAvailabilityMapper.class).selectByListingId(repaired.getId());
+        assertThat(repaired.getBuyerProductId()).isEqualTo(product.getId());
+        assertThat(repaired.getStatus()).isEqualTo(BuyerListingStatus.DRAFT.getCode());
+        assertThat(repaired.getCurrentVersionId()).isNull();
+        assertThat(context.getBean(BuyerListingVersionMapper.class).selectLatest(repaired.getId())).isNull();
+        assertThat(availability.getAvailability()).isEqualTo(ListingAvailability.UNKNOWN.getCode());
+        assertThat(availability.getReasonCode()).isEqualTo(BuyerAcceptanceCatalogIdentityWriter.NOT_EVALUATED);
+        assertThat(context.getBean(PlatformSkuMapper.class).selectById(sku.getId()).getStatus())
+                .isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
+        assertThat(jdbc.queryForMap("SELECT * FROM sc_buyer_sku_pricing WHERE buyer_product_id=?", product.getId()))
+                .isEqualTo(pricingBefore);
+        // 重复补偿复用同一身份，不产生第二条目录。
+        assertThat(selections.ensureIdentity(code, 1L)).isEqualTo(repairedNo);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing WHERE buyer_product_id=?",
+                Long.class, product.getId())).isEqualTo(1L);
+    }
+
+    /** 取消补偿上架限制不能让下架电影进入标准目录；见电影定价设计 §7.4。 */
+    @Test
+    void unshelvedMovieProductStillRejectsStandardIdentityRepair() {
+        // 独立电影 SKU 通过真实选品建立 BPD，电影分支本就不创建标准目录。
+        String skuCode = "SKU_099_101";
+        catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, "SPU_099", "下架电影补偿规格",
+                FulfillmentType.DIRECT_RECHARGE.name(), 10_000L, Money.CURRENCY_CNY, 1L));
+        var sku = context.getBean(PlatformSkuMapper.class).selectByCode(skuCode);
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.ACTIVE.getCode(), sku.getId());
+        String code = selectThroughController(newBuyer(), skuCode).getFirst();
+        var product = context.getBean(BuyerProductMapper.class).selectByCode(code);
+        jdbc.update("UPDATE sc_platform_sku SET status=? WHERE id=?", CatalogEntityStatus.INACTIVE.getCode(), sku.getId());
+
+        assertThatThrownBy(() -> selections.ensureIdentity(code, 1L))
+                .isInstanceOfSatisfying(ServiceException.class,
+                        failure -> assertThat(failure.getCode()).isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode()));
+        assertThat(context.getBean(BuyerListingMapper.class).selectByBuyerProductId(product.getId())).isNull();
+        assertThat(context.getBean(BuyerSkuPricingMapper.class).selectByBuyerProductId(product.getId())).isNull();
+        assertThat(context.getBean(PlatformSkuMapper.class).selectById(sku.getId()).getStatus())
+                .isEqualTo(CatalogEntityStatus.INACTIVE.getCode());
+    }
     @Test
     void secondRowRealUniqueRaceRollsBackWholeBatchBeforeIndependentProbeAndRerunsEverything() throws Exception {
         String buyer = newBuyer();

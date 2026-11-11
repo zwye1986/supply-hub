@@ -126,7 +126,8 @@ public class BuyerProductSelectionBatchTransactionalWorker {
     public String ensureIdentity(String buyerProductCode, Long operatorId) {
         BuyerProductDO product = productMapper.selectByCodeForUpdate(buyerProductCode);
         if (product == null) { throw exception(BUYER_PRODUCT_NOT_FOUND); }
-        if (moviePricingService.isMovieSku(requireActiveSkuById(product.getPlatformSkuId()))) {
+        // 补目录只隔离电影类型，不要求 SKU 上架；可售性由刷新判断，见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#74-商品选品与标准定价隔离。
+        if (moviePricingService.isMovieSkuId(product.getPlatformSkuId())) {
             throw exception(MOVIE_PRICING_USE_TEMPLATE);
         }
         return identityWriter.ensure(product, operatorId, databaseClock.now());
@@ -357,10 +358,6 @@ public class BuyerProductSelectionBatchTransactionalWorker {
 
     private PlatformSkuDO requireActiveSku(String platformSkuCode) {
         return productSellabilityService.requireSellableByCode(platformSkuCode).sku();
-    }
-
-    private PlatformSkuDO requireActiveSkuById(Long skuId) {
-        return productSellabilityService.requireSellableById(skuId).sku();
     }
 
 }

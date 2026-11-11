@@ -778,25 +778,15 @@ public class ProductCatalogCommandService {
         BrandDO brand = resolveBrand(command.brandId(), command.brandCode(), spuStatus == CatalogEntityStatus.ACTIVE);
         ProductCategoryDO primary = requireCategoryById(command.primaryCategoryId(), spuStatus == CatalogEntityStatus.ACTIVE);
         String productType = productTypeValidationService.requireActiveForUpdate(command.productType()).getTypeCode();
-        // 跨越电影定价边界前复用有效引用校验，不迁移或伪造模板；见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md §7.4。
-        if (MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())
-                != MoviePricingService.MOVIE_PRODUCT_TYPE.equals(productType)) {
-            try {
-                deletionValidator.validateSpu(spu.getId());
-            } catch (ServiceException referenced) {
-                if (!REFERENCE_ERROR_CODES.contains(referenced.getCode())) throw referenced;
-                ServiceException blocked = exception(MOVIE_PRICING_TYPE_CHANGE_BLOCKED);
-                blocked.initCause(referenced);
-                throw blocked;
-            }
-        }
+        // 先记录跨界意图，SKU锁后查引用再改类型；见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#74-商品选品与标准定价隔离。
+        boolean movieBoundaryChanged = MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())
+                != MoviePricingService.MOVIE_PRODUCT_TYPE.equals(productType);
         validateQuantity(command.minQuantity(), command.maxQuantity());
         spu.setBrandId(brand.getId());
         spu.setPrimaryCategoryId(primary == null ? null : primary.getId());
         spu.setSecondaryCategoryIds(validateSecondaryCategories(command.secondaryCategoryIds(),
                 spuStatus == CatalogEntityStatus.ACTIVE));
         spu.setSellableCategory(ClosedEnums.parseRequired(SellableCategory.class, command.sellableCategory()).name());
-        spu.setProductType(productType);
         spu.setProductClassification(productClassificationValidationService.requireWritable(
                 command.productClassification(), spuStatus == CatalogEntityStatus.ACTIVE,
                 primary == null ? null : primary.getId()));
@@ -812,6 +802,18 @@ public class ProductCatalogCommandService {
                 .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode()));
         Map<String, PlatformSkuDO> lockedSkus = PlatformSkuBatchLock.lockExistingRows(skuMapper, snapshots);
         if (lockedSkus.size() != snapshots.size()) throw exception(PRODUCT_CONCURRENT_UPDATE);
+        // 供给先锁SKU再写引用；锁后首次查询才能在RC下读到等待期间提交的供给，避免锁前一级缓存。
+        if (movieBoundaryChanged) {
+            try {
+                deletionValidator.validateSpu(spu.getId());
+            } catch (ServiceException referenced) {
+                if (!REFERENCE_ERROR_CODES.contains(referenced.getCode())) throw referenced;
+                ServiceException blocked = exception(MOVIE_PRICING_TYPE_CHANGE_BLOCKED);
+                blocked.initCause(referenced);
+                throw blocked;
+            }
+        }
+        spu.setProductType(productType);
         List<PlatformSkuDO> existing = List.copyOf(lockedSkus.values());
         String targetFulfillmentType = hasText(command.fulfillmentType())
                 ? FulfillmentType.fromCode(command.fulfillmentType().trim()).code()
