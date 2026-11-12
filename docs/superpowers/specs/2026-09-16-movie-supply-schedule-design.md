@@ -268,6 +268,12 @@ LX 只接受 HTTP 2xx、`code=200` 且 `data` 非 null 的响应，不要求不�
 
 验证覆盖 Spring 元数据发现、真实查询服务的版本详情 HTTP 回归、封闭 Schema 正反例、凭据绑定限制及只读映射发布条件；同步维护 `docs/集成测试.md`。不涉及 DDL、RPC 注册、事务管理器或安全配置变更，保留八进程边界。按用户要求本轮不运行构建，自动化代码、静态检查与实机验收分别记录，未执行的门禁不得记为通过。
 
+#### pro106 R2独立单测验证（2026-11-11已批准）
+
+上述“不运行构建”保留为原轮历史约束；本轮用户另批仅测试修复与本地复验，范围见`docs/superpowers/plans/2026-11-10-pro106-x6-services.md`§21.4。MovieLxConnectorLifecycleTest使用纯Mockito Mapper，必须自行初始化发布路径所需StatusMappingDefinitionDO、SupplierErrorCodeMapDO及SupplierConnectorDO的真实MyBatis表元数据，不能依赖其它集成测试先初始化全局缓存。沿用现有SupplierPricingDependencyEventTest模式，不改变生产发布逻辑或任何发布/拒绝断言。
+
+分别在原客户端3.0.3与候选3.1.0独立新JVM中运行全部七项，再执行正常供应链单测/契约/架构及集成门禁；不以同JVM预热后的通过替代独立验证。只修改该测试及必要文档，不改正式依赖、SQL/checksum或生产配置，不连接生产、发布镜像、恢复服务、提交或推送。结果与未执行项同步记录于`docs/集成测试.md`。
+
 ### 电影密钥读取局部调整（2026-10-08）
 
 本次仅修改 MovieSupplierConfigService 的密钥读取：依据当前已发布版本的 credential_set_id 读取既有凭据集与项，校验供应商归属、启用状态、唯一 ENVELOPE appSecret 项及 credential_item_snapshot，再复用 CredentialSetResolver 解密；返回材料用毕擦除。电影不保留 ENV 分支，其余账号 JSON、渠道选择和 RPC 契约保持原样。
