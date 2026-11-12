@@ -1,6 +1,6 @@
 package com.aifuli.module.supplychain.border.fulfillment.application.huasheng;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengFailureDiagnostics;
-/** 公开异常仅持安全诊断，不接收原链。见 docs/superpowers/specs/2026-10-04-huasheng-http-token-parser-design.md §9.1、§14.2。 */
+/** 公开异常仅持安全诊断，不保存原链。见 docs/superpowers/specs/2026-10-04-huasheng-http-token-parser-design.md §9.1、§14.2。 */
 @com.fasterxml.jackson.databind.annotation.JsonSerialize(using = HuashengProtocolException.SafeSerializer.class)
 public final class HuashengProtocolException extends RuntimeException {
     private final HuashengFailureDiagnostics diagnostics;
@@ -28,6 +28,16 @@ public final class HuashengProtocolException extends RuntimeException {
      * @return 只含安全诊断的公开异常
      */
     public static HuashengProtocolException fromDiagnostics(HuashengFailureDiagnostics diagnostics) { return new HuashengProtocolException(java.util.Objects.requireNonNull(diagnostics,"缺少安全诊断")); }
+
+    /**
+     * Token端口边界将原始失败单向投影，基础设施不消费内部失败载体，也不向外暴露原文或cause。
+     * 设计：docs/superpowers/specs/2026-11-12-huasheng-single-token-authority-design.md#1-边界与所有权。
+     */
+    public static HuashengProtocolException fromTokenFailure(Throwable failure) {
+        return fromDiagnostics(com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengDiagnosticProjector.toSafeDiagnostics(
+                com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengProtectedFailure.capture(
+                        HuashengFailureDiagnostics.HuashengFailureKind.PREFLIGHT, failure, java.util.Optional.empty())));
+    }
     /**
      * 固定安全拒绝覆盖原始原因：本公开异常不允许挂载原链。
      *

@@ -9,6 +9,7 @@ import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentReq
 import com.aifuli.module.supplychain.infrastructure.security.FrozenCredentialSetResolver;
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
+import com.aifuli.module.supplychain.infrastructure.token.huasheng.HuashengCardshopTokenClient;
 import com.aifuli.module.supplychain.infrastructure.token.huasheng.HuashengInMemoryTokenCache;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.http.HuashengHttpExecutor;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.http.HuashengHttpTransportPort;
@@ -19,6 +20,7 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferVersionMapper;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -38,6 +40,7 @@ import java.util.concurrent.locks.ReentrantLock;
  * {@code #9-验收启用与停止条件}。
  */
 @Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(HuashengTokenProperties.class)
 @ConditionalOnProperty(name = "aifuli.supply-chain.huasheng-fulfillment.enabled", havingValue = "true", matchIfMissing = false)
 public class HuashengFulfillmentConfiguration {
 
@@ -57,6 +60,7 @@ public class HuashengFulfillmentConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "aifuli.supply-chain.huasheng-fulfillment.token-source", havingValue = "DIRECT", matchIfMissing = true)
     public HuashengTokenCachePort huashengTokenCachePort() {
         return new HuashengInMemoryTokenCache();
     }
@@ -72,6 +76,7 @@ public class HuashengFulfillmentConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "aifuli.supply-chain.huasheng-fulfillment.token-source", havingValue = "DIRECT", matchIfMissing = true)
     public HuashengTokenManager huashengTokenManager(
             HuashengTokenCachePort cachePort,
             HuashengRequestBuilder requestBuilder,
@@ -79,13 +84,20 @@ public class HuashengFulfillmentConfiguration {
         return new HuashengTokenManager(cachePort, requestBuilder, transportPort, Clock.systemUTC(), System::nanoTime);
     }
 
+    /** 共享正式账号只装配远端来源，无直接授权管理器。见单一Token管理设计§1。 */
+    @Bean
+    @ConditionalOnProperty(name = "aifuli.supply-chain.huasheng-fulfillment.token-source", havingValue = "CARDSHOP")
+    public HuashengCardshopTokenClient huashengCardshopTokenClient(HuashengTokenProperties properties) {
+        return new HuashengCardshopTokenClient(properties);
+    }
+
     @Bean
     public HuashengCommunicationFacade huashengCommunicationFacade(
-            HuashengTokenManager tokenManager,
+            HuashengTokenProvider tokenProvider,
             HuashengRequestBuilder requestBuilder,
             HuashengHttpTransportPort transportPort,
             HuashengSafeLog safeLog) {
-        return new HuashengCommunicationFacade(tokenManager, requestBuilder, transportPort, Clock.systemUTC(), System::nanoTime, safeLog);
+        return new HuashengCommunicationFacade(tokenProvider, requestBuilder, transportPort, Clock.systemUTC(), System::nanoTime, safeLog);
     }
 
     @Bean
