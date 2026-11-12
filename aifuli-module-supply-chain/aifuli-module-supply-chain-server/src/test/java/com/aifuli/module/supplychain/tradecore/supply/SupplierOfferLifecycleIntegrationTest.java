@@ -430,6 +430,59 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(offer().getCurrentVersionId()).isNull();
         assertThat(cost()).isEqualTo(9500L);
         assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+
+        var deadTasks = jdbc.queryForList("SELECT * FROM sc_timer_task ORDER BY id");
+        var attempts = jdbc.queryForList("SELECT * FROM sc_timer_execution ORDER BY id");
+        long unavailableVersion = offer().getVersion();
+        assertThatThrownBy(() -> publication.rematerialize(offerNo, unavailableVersion, 77L,
+                "依赖未修复时不能恢复", "recovery-test")).isInstanceOf(IllegalStateException.class);
+        assertThat(offer().getCurrentVersionId()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type=?",
+                Long.class, "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED")).isZero();
+        // 恢复真实技术依赖后仍不重置历史任务；正常HTTP命令只准备执行快照，绝不创建订单。
+        connector(1, false);
+        jdbc.update("UPDATE sc_supplier_connector_capability SET enabled=1 WHERE connector_version_id=1");
+        SupplierOfferDO before = offer();
+        var controller = new com.aifuli.module.supplychain.interfaceapi.admin.SupplierConfigurationAdminController(
+                null, null, null, null, null, publication);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        var user = new com.aifuli.framework.security.core.LoginUser();
+        user.setId(77L); user.setUserType(2);
+        com.aifuli.framework.security.core.util.SecurityFrameworkUtils.setLoginUser(user,
+                new org.springframework.mock.web.MockHttpServletRequest());
+        try {
+            String response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                            "/supply-chain/supplier-config/offers/rematerialize")
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .content(new ObjectMapper().writeValueAsString(Map.of("offerNo", offerNo,
+                            "expectedOfferVersion", before.getVersion(), "reason", "白名单修复后恢复"))))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(new ObjectMapper().readTree(response).path("code").asInt()).isZero();
+            var after = offer();
+            assertThat(after.getCurrentVersionId()).isNotNull();
+            assertThat(after.getCommercialRevision()).isEqualTo(before.getCommercialRevision());
+            assertThat(after.getDraftUnitPrice()).isEqualTo(before.getDraftUnitPrice());
+            assertThat(after.getStatus()).isEqualTo(before.getStatus());
+            assertThat(jdbc.queryForList("SELECT * FROM sc_timer_execution ORDER BY id")).isEqualTo(attempts);
+            assertThat(jdbc.queryForList("SELECT * FROM sc_timer_task ORDER BY id").subList(0, deadTasks.size()))
+                    .isEqualTo(deadTasks);
+            String audit = jdbc.queryForObject("SELECT payload_json FROM sc_outbox_event WHERE event_type=?",
+                    String.class, "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED");
+            assertThat(new ObjectMapper().readTree(audit).path("operatorId").asLong()).isEqualTo(77L);
+            assertThat(new ObjectMapper().readTree(audit).path("reason").asText()).isEqualTo("白名单修复后恢复");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_b_order", Long.class)).isZero();
+            assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now()))
+                    .hasSize(1);
+            var versions = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id");
+            assertThatThrownBy(() -> publication.rematerialize(offerNo, before.getVersion(), 77L,
+                    "迟到命令不得覆盖", "recovery-test")).isInstanceOf(IllegalStateException.class);
+            assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id")).isEqualTo(versions);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type=?",
+                    Long.class, "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED")).isEqualTo(1L);
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
     }
 
     @org.junit.jupiter.params.ParameterizedTest

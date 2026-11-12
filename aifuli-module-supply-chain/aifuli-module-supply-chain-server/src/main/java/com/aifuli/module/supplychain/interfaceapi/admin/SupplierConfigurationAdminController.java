@@ -253,6 +253,16 @@ public class SupplierConfigurationAdminController {
                 getLoginUserId(), traceId(), null, null)));
     }
 
+    /** 管理恢复只准备当前履约配置，真实操作人和原因随恢复事件原子保存，不重试订单。 */
+    @PostMapping("/offers/rematerialize")
+    @PreAuthorize(ADMIN_EXPRESSION)
+    @Operation(summary = "技术条件修复后恢复报价履约快照")
+    public CommonResult<SupplierOfferPublicationService.MaterializationRecoveryResult> rematerializeOffer(
+            @Valid @RequestBody RematerializeOfferReqVO request) {
+        return success(offerService.rematerialize(request.getOfferNo(), request.getExpectedOfferVersion(),
+                getLoginUserId(), request.getReason(), traceId()));
+    }
+
     private static String traceId() {
         String traceId = TracerUtils.getTraceId();
         return traceId == null || traceId.isBlank() ? "admin-" + UUID.randomUUID() : traceId;
@@ -396,6 +406,13 @@ public class SupplierConfigurationAdminController {
         @NotBlank private String supplierCode;
         @NotBlank private String platformSkuCode;
         @NotBlank @Size(max = 64) private String offerCode;
+    }
+
+    @Data
+    public static class RematerializeOfferReqVO {
+        @NotBlank private String offerNo;
+        @NotNull @Min(0) private Long expectedOfferVersion;
+        @NotBlank @Size(max = 512) private String reason;
     }
 
     @Data

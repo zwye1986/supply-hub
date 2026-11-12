@@ -415,6 +415,42 @@ public class SupplierOfferPublicationService {
         notifyPricing(List.of(offer.getPlatformSkuId()));
     }
 
+    /**
+     * 技术条件修复后由真实管理操作人同步恢复当前执行快照；保留死信与商业事实，不创建订单。
+     * 供应商互斥后核对版本，再复用原物化锁序；执行版本、定价和恢复审计在同一事务提交。
+     * 见 docs/superpowers/specs/2026-11-12-supply-materialization-recovery-design.md#2-恢复入口。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public MaterializationRecoveryResult rematerialize(String offerNo, long expectedOfferVersion,
+                                                       Long operatorId, String reason, String traceId) {
+        SupplierLifecycleTransactions.requireReadCommitted();
+        if (operatorId == null || operatorId <= 0) {
+            throw new IllegalArgumentException("恢复物化需要真实管理操作人");
+        }
+        SupplierOfferDO located = offerMapper.selectByNo(offerNo);
+        if (located == null) throw new IllegalArgumentException("供应商报价不存在");
+        SupplierDO supplier = supplierMapper.selectByIdForUpdate(located.getSupplierId());
+        SupplierOfferDO current = offerMapper.selectByNo(offerNo);
+        if (supplier == null || !Objects.equals(supplier.getStatus(), SupplierStatus.ACTIVE.getCode())
+                || current.getVersion() != expectedOfferVersion
+                || !Objects.equals(current.getStatus(), OfferStatus.PUBLISHED.getCode())
+                || current.getCommercialRevision() == null || !OfferPriceMode.FIXED.name().equals(current.getPriceMode())) {
+            throw new IllegalStateException("当前报价不满足恢复条件或版本已变化，请重新查询");
+        }
+        // 当前事务已由本入口建立RC；内部复用不会绕过事务，也不提前锁Offer造成技术依赖反序。
+        materializeOffer(supplier.getId(), offerNo, operatorId);
+        SupplierOfferDO recovered = offerMapper.selectByNo(offerNo);
+        if (recovered.getCurrentVersionId() == null) {
+            throw new IllegalStateException("物化未生成当前履约版本");
+        }
+        outboxRepository.appendLocal("SUPPLIER_OFFER", offerNo, recovered.getVersion(),
+                "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED", OUTBOX_TARGET,
+                new MaterializationRecoveryPayload(offerNo, recovered.getCurrentVersionId(),
+                        expectedOfferVersion, recovered.getVersion(), operatorId, reason),
+                traceId, null, null, now());
+        return new MaterializationRecoveryResult(offerNo, recovered.getCurrentVersionId(), recovered.getVersion());
+    }
+
     private void notifyPricing(java.util.Collection<Long> skuIds) {
         PlatformSkuPricingBatchLock.lockOrCreateByIds(pricingMapper, skuIds, now());
         skuIds.stream().sorted().forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));
@@ -629,6 +665,12 @@ public class SupplierOfferPublicationService {
     public record PublishResult(String offerNo, Long offerVersionId,
                                 int offerVersionNo, long aggregateVersion) {
     }
+
+    public record MaterializationRecoveryResult(String offerNo, Long offerVersionId, long aggregateVersion) { }
+
+    public record MaterializationRecoveryPayload(String offerNo, Long offerVersionId,
+                                                  long previousOfferVersion, long offerVersion,
+                                                  Long operatorId, String reason) { }
 
     /**
      * 旧接口兼容入参；保留反序列化形状但执行时明确拒绝，不再承载商业发布。
