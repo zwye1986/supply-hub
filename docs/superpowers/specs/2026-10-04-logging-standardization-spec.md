@@ -139,6 +139,18 @@ CompletableFuture.runAsync(MdcTaskDecorator.wrap(() -> {
 - ACCESS 的 outcome 表达本处理边界的 HTTP/执行结果，例如正常完成 HTTP 200 可为 SUCCESS，即使业务事件另记 BUSINESS_REJECTED；这是访问成功，不是业务成功。仪表盘必须标注处理边界，不跨 logType 混算成功率。
 - 访问摘要不打印异常堆栈，不为收集日志改变请求/响应语义。网关目前的多行 pretty JSON、取消状态 fallback 尚需治理，不能当作已满足目标格式。
 
+#### 3.1.1 Servlet安全拒绝与访问审计业务码（2026-11-11）
+
+现有`infra_api_access_log.result_code/result_msg`保存CommonResult业务结果，不是HTTP状态或上述ACCESS outcome。安全处理器直接输出JSON，不经过MVC的`GlobalResponseBodyHandler`，因此由实际写出响应的处理器先调用已有`WebFrameworkUtils.setCommonResult`保存同一结果，再输出它；`ApiAccessLogFilter`继续读取该属性生成一次审计，不解析响应正文或推断错误码。
+
+- `AuthenticationEntryPointImpl`维持既有选择规则：仅平台SSO过期保留原40101结果，其余未认证返回通用401；不能把其它认证上下文的错误直接透传。
+- `AccessDeniedHandlerImpl`维持既有403；响应的code/msg与访问审计一致。HTTP200封装、JSON结构、认证与权限判断均不改变。
+- MVC成功/业务拒绝、未处理异常和无CommonResult的既有路径保持原行为；不把全部缺失属性默认认作未认证，不新增审计写入或改变异步存储责任。
+- 已有敏感路径的参数/响应/异常保护不变；增加请求属性不能绕过强制不记录正文的规则，也不新增敏感字段采集授权。
+- 本地回归使用真实安全处理器和访问过滤链，断言响应与审计DTO的业务码/消息及数量，并覆盖401、40101、403、MVC及异常对照；不以属性存在或HTTP200证明正确。
+
+此契约限共享Servlet安全starter及其实际消费者，不改变WebFlux网关审计，不代表八进程部署完成。生产已观察到四项401误记0，冻结类离线复现见`docs/superpowers/plans/2026-11-11-pro106-r4b-controlled-restore.md`§15；修复/补验按§16分级审批，既有五条审计不得修补，生产恢复另批。
+
 ### 3.2 业务事件（BUSINESS）
 
 由拥有业务语义的编排层记录受理、幂等命中、路由结果、状态转换、履约发起、权威结果确认、补偿和人工处理。Mapper、通用工具和无额外事实的中间层不重复记录。
