@@ -101,8 +101,11 @@ class HuashengCardshopTokenClientContractTest {
     }
 
     @Test
-    void productionConstructorRejectsInsecureOrAmbiguousEndpointWithoutRequiringServiceKey() {
-        for (String url : List.of("http://broker.example/internal/huasheng/token",
+    void productionConstructorRejectsUnsupportedOrAmbiguousEndpointWithoutRequiringServiceKey() {
+        for (String url : List.of("ftp://broker.example/internal/huasheng/token",
+                "http://broker.example/wrong", "http://user:pass@broker.example/internal/huasheng/token",
+                "http://broker.example/internal/huasheng/token?secret=x",
+                "http://broker.example/internal/huasheng/token#fragment",
                 "https://broker.example/wrong", "https://user:pass@broker.example/internal/huasheng/token",
                 "https://broker.example/internal/huasheng/token?secret=x",
                 "https://broker.example/internal/huasheng/token#fragment")) {
@@ -113,6 +116,23 @@ class HuashengCardshopTokenClientContractTest {
         HuashengTokenProperties properties = new HuashengTokenProperties();
         properties.setTokenBrokerUrl("https://broker.example/internal/huasheng/token");
         assertDoesNotThrow(() -> new HuashengCardshopTokenClient(properties));
+    }
+
+    @Test
+    void productionConstructorCanFetchTokenOverHttp() throws Exception {
+        HuashengTokenProperties properties = new HuashengTokenProperties();
+        properties.setTokenBrokerUrl(server.url("/internal/huasheng/token").toString());
+        client = new HuashengCardshopTokenClient(properties);
+        server.enqueue(snapshot("abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+
+        assertEquals("abc", client.getToken(context()).accessToken());
+        var request = server.takeRequest(1, TimeUnit.SECONDS);
+        assertNotNull(request);
+        assertEquals("POST", request.getMethod());
+        assertEquals("/internal/huasheng/token", request.getPath());
+        assertEquals("1234567890abcdef", request.getHeader("X-Huasheng-App-Id"));
+        assertEquals("https://vendor.example", request.getHeader("X-Huasheng-Base-Url"));
+        assertEquals(1, server.getRequestCount());
     }
 
     private MockResponse snapshot(String token, String version) {

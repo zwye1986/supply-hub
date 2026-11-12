@@ -43,7 +43,7 @@ public final class HuashengCardshopTokenClient implements HuashengTokenProvider 
     private final LongSupplier nanoTicker;
     private final AtomicLong generations = new AtomicLong();
 
-    /** 生产入口强制HTTPS和固定路径，保留默认系统TLS验证；无重定向或隐式网络重试。 */
+    /** 内部入口允许HTTP/HTTPS且固定路径，HTTPS保留默认TLS验证；无重定向或隐式网络重试。 */
     public HuashengCardshopTokenClient(HuashengTokenProperties properties) {
         this(validatedUrl(properties),
                 new OkHttpClient.Builder()
@@ -62,10 +62,10 @@ public final class HuashengCardshopTokenClient implements HuashengTokenProvider 
 
     private static HttpUrl validatedUrl(HuashengTokenProperties properties) {
         HttpUrl url = properties.getTokenBrokerUrl() == null ? null : HttpUrl.parse(properties.getTokenBrokerUrl());
-        if (url == null || !url.isHttps() || !TOKEN_PATH.equals(url.encodedPath())
+        if (url == null || !TOKEN_PATH.equals(url.encodedPath())
                 || !url.username().isEmpty() || !url.password().isEmpty()
                 || url.query() != null || url.fragment() != null) {
-            throw new IllegalArgumentException("华昇Token接口必须是无用户信息、查询及片段的固定HTTPS路径");
+            throw new IllegalArgumentException("华昇Token接口必须是无用户信息、查询及片段的固定HTTP/HTTPS路径");
         }
         if (properties.getTokenBrokerConnectTimeoutMs() <= 0 || properties.getTokenBrokerReadTimeoutMs() <= 0) {
             throw new IllegalArgumentException("华昇Token接口连接及读取超时必须为正整数毫秒");

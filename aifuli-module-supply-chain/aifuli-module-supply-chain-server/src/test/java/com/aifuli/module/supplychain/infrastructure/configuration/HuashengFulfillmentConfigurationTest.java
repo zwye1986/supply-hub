@@ -96,15 +96,18 @@ class HuashengFulfillmentConfigurationTest {
 
     @Test
     void cardshopModeHasNoDirectAuthorizerAndMissingOrUnknownSourceFails() {
-        contextRunner.withPropertyValues("aifuli.supply-chain.huasheng-fulfillment.enabled=true",
-                        "aifuli.supply-chain.huasheng-fulfillment.token-source=CARDSHOP",
-                        "aifuli.supply-chain.huasheng-fulfillment.token-broker-url=https://broker.example/internal/huasheng/token")
-                .run(context -> {
-                    assertThat(context).hasSingleBean(HuashengTokenProvider.class);
-                    assertThat(context).hasSingleBean(HuashengCardshopTokenClient.class);
-                    assertThat(context).doesNotHaveBean(HuashengTokenManager.class);
-                    assertThat(context).hasSingleBean(HuashengCommunicationFacade.class);
-                });
+        for (String scheme : new String[]{"http", "https"}) {
+            contextRunner.withPropertyValues("aifuli.supply-chain.huasheng-fulfillment.enabled=true",
+                            "aifuli.supply-chain.huasheng-fulfillment.token-source=CARDSHOP",
+                            "aifuli.supply-chain.huasheng-fulfillment.token-broker-url=" + scheme
+                                    + "://broker.example/internal/huasheng/token")
+                    .run(context -> {
+                        assertThat(context).hasSingleBean(HuashengTokenProvider.class);
+                        assertThat(context).hasSingleBean(HuashengCardshopTokenClient.class);
+                        assertThat(context).doesNotHaveBean(HuashengTokenManager.class);
+                        assertThat(context).hasSingleBean(HuashengCommunicationFacade.class);
+                    });
+        }
         contextRunner.withPropertyValues("aifuli.supply-chain.huasheng-fulfillment.enabled=true",
                         "aifuli.supply-chain.huasheng-fulfillment.token-source=CARDSHOP")
                 .run(context -> assertThat(context).hasFailed());

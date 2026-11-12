@@ -234,3 +234,19 @@ API 基址：`https://supplychain.qihaofu.cn/admin-api/supply-chain/supplier-con
 | HMAC nonce过期清理 | `NonceStore.@Scheduled`，认证配置自行 `@EnableScheduling` | 否 |
 
 后续应从华昇必要前置中移除XXL部署；若坚持将该无消费方的配置项置true，也不能称作已接入调度器或开启了业务任务。不为本次华昇启用新增job依赖或建设调度平台。当前没有改变生产XXL值、消费者、入口或连接器。其余真实前置仍需按对应契约核实，READY也不属于普通卡券的必要门禁。
+
+### 9.5 五项开关职责纠正及正式履约目标（2026-11-12）
+
+用户已明确配置目标是华昇通正式履约，而非只补字段或继续停在关闭状态。本节纠正§9.1、§9.3中把 `aifuli.supply-chain.openapi.enabled` 当作业务入口开关的判断：该属性只被 `SupplyChainOpenApiConfiguration` / `SupplyChainOpenApiProperties` 使用，控制 springdoc 分组及路径展示；项目下单 Controller 不以此条件装配。生产源码冻结归档内该配置类与当前源码完全相同。保持 false 不会关闭下单业务，开启 true 也不会开放 Nginx/网关业务路由。
+
+| 配置 | 正式履约目标 | 已核职责与前置 |
+| --- | --- | --- |
+| timer.enabled | true | 持久任务扫描，供给物化、华昇后续执行、查单恢复及 watchdog；会处理已有任务 |
+| outbox.enabled | true | 事务后本地事件投递，包括配置缓存失效；不是仅登记事件的开关 |
+| catalog.sweep-enabled | 建议 true | 自动可售目录周期刷新及重试，不是华昇出站调用硬门禁；自动发布需有效的 catalog.system-operator-id，不能猜身份 |
+| openapi.enabled | false | 仅文档；不为履约开放 Swagger |
+| huasheng-fulfillment.enabled | true | 装配华昇履约；共用正式账号须同时 CARDSHOP 及实际可用的私网 Token 入口，不回退 DIRECT；按用户后续指示允许 HTTP，须先部署两端兼容新包，保留真实 pro106 来源白名单 |
+
+本轮重新只读读取确认：五项在生产 Nacos 及 `SPRING_APPLICATION_JSON` 中均为 false，`AIFULI_SUPPLY_CHAIN_OPENAPI_ENABLED=false`；Nacos 未配置 catalog.system-operator-id。只改 Nacos 不会覆盖这五个启动层固定值，运行前必须一致化并重建容器。当前尚无本轮生产配置写入、构建、分发或升级。
+
+用户另明确不考虑电影迁移；本轮改为生产冻结源码基线仅叠加已推送华昇统一授权补丁，保留生产 Nacos 3.1.0，迁移资源保持生产版本，不删除最新分支迁移或关闭 Liquibase 绕过。续行执行单见 `2026-11-12-huasheng-production-upgrade.md`。
