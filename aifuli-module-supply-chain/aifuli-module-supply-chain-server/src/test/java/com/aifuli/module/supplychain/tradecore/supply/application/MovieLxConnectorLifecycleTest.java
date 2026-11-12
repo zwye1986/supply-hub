@@ -79,6 +79,7 @@ class MovieLxConnectorLifecycleTest {
 
     @BeforeEach
     void prepareServices() {
+        org.mockito.Mockito.lenient().when(pricingMapper.selectProductTypeBySkuId(org.mockito.ArgumentMatchers.any())).thenReturn("EQUITY_PRODUCT");
         validation = new ConnectorValidationService(databaseClock, connectorMapper, versionMapper,
                 credentialSlotMapper, statusMappingMapper, errorCodeMapMapper, metadataRegistry,
                 new ClosedJsonSchemaValidator(json), List.of(), endpointPolicy, recordService,

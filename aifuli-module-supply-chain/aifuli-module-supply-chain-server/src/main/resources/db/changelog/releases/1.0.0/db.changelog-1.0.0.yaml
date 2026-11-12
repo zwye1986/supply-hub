@@ -902,3 +902,27 @@ databaseChangeLog:
             relativeToChangelogFile: true
             splitStatements: true
             stripComments: false
+
+  # 电影查询能力只扩展授权元数据，不自动为项目开通（2026-11-06 电影查询设计 §5）。
+  - changeSet:
+      id: 072-project-movie-capability
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 072-project-movie-capability.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
+  # 电影定价模板、版本及区域规则（电影定价模板设计 §7）。
+  - changeSet:
+      id: 073-movie-pricing-template
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 073-movie-pricing-template.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false

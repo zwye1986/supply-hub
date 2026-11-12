@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver.Resolution;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -97,6 +99,8 @@ public class ProjectListingQueryService {
     private final ProductCategoryMapper categoryMapper;
     private final ProjectListingPriceSource priceSource;
     private final ObjectMapper objectMapper;
+    /** 电影只回显模板引用，不冻结通用金额；见电影定价设计§7。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
 
     /**
      * 分页未移除项目商品，按 SPU 编码、SKU 编码升序。配置只取当前综合定价版本；本页身份和版本分别批量读取，
@@ -282,13 +286,15 @@ public class ProjectListingQueryService {
                                               String projectName, String buyerName, Resolution suggestedPrice) {
         BuyerProductDO product = context == null ? null : context.product();
         PlatformSkuDO sku = context == null ? null : context.sku();
-        PriceBasis basis = product == null ? null : priceSource.resolve(product);
-        Long suggestPriceCents = sku == null ? null : priceSource.legacyPlatformPrice(sku.getId());
+        boolean movie = spu != null && MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType());
+        var moviePricing = movie ? moviePricingService.resolveProjectPricing(listing.getProjectId(), sku.getSpuId()) : null;
+        PriceBasis basis = movie || product == null ? null : priceSource.resolve(product);
+        Long suggestPriceCents = movie || sku == null ? null : priceSource.legacyPlatformPrice(sku.getId());
         Long platformBasePriceCents = basis == null ? null : basis.platformBaseCents();
         Long distPriceCents = basis == null ? null : basis.distributionCents();
-        ProjectListingVersionDO frozen = listing.getCurrentVersionId() == null
+        ProjectListingVersionDO frozen = movie || listing.getCurrentVersionId() == null
                 ? null : listingVersionMapper.selectById(listing.getCurrentVersionId());
-        ProjectOverrides savedOverrides = savedPricingOverrides(listing.getId(), pricingVersion);
+        ProjectOverrides savedOverrides = movie ? null : savedPricingOverrides(listing.getId(), pricingVersion);
         boolean genericCovered = savedOverrides != null && !savedOverrides.distributionInherited();
         // 当前继承配置优先于旧 L3 标记；仅历史无通用配置行保留旧专属价。
         // 只调整管理端投影，不改变订单首次报价及历史冻结版本，见管理端 API 设计 §7.2。
@@ -318,11 +324,11 @@ public class ProjectListingQueryService {
                 finalPriceCents,
                 covered ? PriceSource.L3.name()
                         : basis == null || basis.distributionSource() == null ? null : basis.distributionSource().name(),
-                covered ? projectName : buyerName,
-                covered,
+                movie ? (moviePricing.projectTemplateId() == null ? buyerName : projectName) : covered ? projectName : buyerName,
+                movie ? moviePricing.projectTemplateId() != null : covered,
                 savedOverrides == null ? null : ProjectPricingConfigView.from(savedOverrides),
                 sku == null ? null : sku.getTargetSchemaCode(),
-                sku == null ? null : sku.getTargetSchemaVersion(), suggestedPrice);
+                sku == null ? null : sku.getTargetSchemaVersion(), suggestedPrice, moviePricing);
     }
 
     /** 当前版本未发布时返回 null；已发布却无法解析时保留异常因果，禁止伪造全继承配置。 */
@@ -373,7 +379,9 @@ public class ProjectListingQueryService {
             ProjectPricingConfigView projectPricingConfig,
             @Schema(description = "履约目标封闭Schema编码") String targetSchemaCode,
             @Schema(description = "履约目标Schema版本") Integer targetSchemaVersion,
-            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
+            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution,
+            @Schema(description = "电影实际生效模板；projectTemplateId为空表示继承采购商模板，见电影定价设计§7")
+            com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.ResolvedPricing moviePricing) {
 
         /** 保留兼容字段但不注入默认公式；前端仅展示当前项目显式覆盖规则，见管理端 API 设计 §7.2。 */
         @JsonProperty(value = "pricingRule", access = JsonProperty.Access.READ_ONLY)

@@ -6,6 +6,8 @@
 
 本文根据 `supplychainhubweb` 已落地的供应链中台页面（`src/views/supplier`、`src/api/supplier`）定义管理端 REST，供前端关掉 mock 后对接。
 
+2026-11-10 电影快票、慢票的商品身份、模板归属、继承和编辑范围以[《电影快慢票 SPU 与分销商、项目定价模板设计》](./2026-11-10-movie-pricing-template-design.md)为准，目标规则补充于 §2.1。下段“三块前端范围、加价模板不在本文”及 a1 保留的是原接口任务范围；不再据此排除电影三处入口共享模板。本文已有 REST、DTO、L2/L3 与标准商品通用定价仍是原模型的契约或历史记录，新增电影模板接口与物理合同尚未实现。
+
 前端范围仅三块：**供应商、分销商、项目**（含供货配置、合作商品、分销商品、项目商品、分销层级）。新增供应商供货配置、新增分销商的品类/类型/分类下拉改为 system 数据字典，不再用分类树。加价模板不在本文。`supplychainhubweb` 已有订单/售后/路由规则页面与 mock（`src/views/supplier/order`、`src/api/order`、`src/api/routing`），关掉 mock 后的平台订单只读、路由记录、供应商订单、路由规则 GET 投影分别见 `docs/superpowers/specs/2026-09-12-supply-chain-order-admin-readonly-design.md`、`docs/superpowers/specs/2026-09-21-order-routing-records-admin-design.md`、`docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md` 与 `docs/superpowers/specs/2026-09-21-routing-rule-admin-readonly-design.md`；路由规则页保存（补丁发布）见 `docs/superpowers/specs/2026-09-21-routing-rule-admin-write-design.md`。金额仍按 a2 用分，不按 mock 的元适配。平台列表不得用 `source=SUPPLIER` 冒充供应商订单聚合。路由规则页不得把 mock 的综合权重、项目/商品类型四级当成已生效配置；可写请求必须带 SKU、履约类型与有序候选。
 
 与 `docs/superpowers/specs/2026-08-28-supply-chain-prd-alignment-design.md` 冲突时：
@@ -15,7 +17,7 @@
 | 供应商 / 分销商 / 项目的管理端 REST 路径、字段、枚举、状态机 | **本文** |
 | 供应商 / 分销商开票查询与保存 | `docs/superpowers/specs/2026-09-07-供应链管理端开票信息设计.md` |
 | 表单字典、供货/分销商品类编码、SPU 三码命中 | `docs/superpowers/specs/2026-09-07-供应链管理端表单字典与标品标签设计.md` |
-| 金额口径、身份用 code、不按树拆账、L1/L2/L3 仍是结算价来源 | 08-28 与 `CONTEXT.md`；**无加价模板、销售价来源、`FOLLOW_TEMPLATE` 真实语义**以 `docs/superpowers/specs/2026-09-12-supply-chain-prd-scope-alignment-design.md` 为准（否定本文 a5「L2 默认来自加价模板」） |
+| 金额口径、身份用 code、不按树拆账、标准商品历史 L1/L2/L3 | 08-28 与 `CONTEXT.md`；标准商品历史 `FOLLOW_TEMPLATE` 语义及场景范围以 `docs/superpowers/specs/2026-09-12-supply-chain-prd-scope-alignment-design.md` 为准（否定本文 a5「L2 默认来自加价模板」）。电影模板及配套定价按该文 §4.3 纳入一期，目标归属与编辑边界以 2026-11-10 电影新基线及本文 §2.1 为准，不套用标准商品结算链 |
 | BuyerOrder / 资金预留 / 幂等 / 项目 appId | 既有内核，本文不改 |
 
 代码、表名、日志继续使用 `Buyer` / `BuyerProject`。管理端中文文案用「分销商」「项目」。
@@ -30,7 +32,7 @@
 | a2 | 领域内核不动：金额 CNY 分、路径身份用业务 code。开票见 `docs/superpowers/specs/2026-09-07-供应链管理端开票信息设计.md`。前端关 mock 后改 URL/字段对齐后端（由前端仓库完成，见 a13）。 |
 | a3 | 扩展现有 `/admin-api/supply-chain/{resource}`，不新建 `/scm` 适配层，不废弃已落地的 `/suppliers`。 |
 | a4 | 分销商组织树真实落库（一级/二级/三级、上级、下级）。树不参与拆账；只有项目所属 Buyer 与中台一本账结算。组织等级 ≠ 结算价 L1/L2/L3。 |
-| a5 | L2 无手工覆盖时继承 L1（`FOLLOW_TEMPLATE` 只清覆盖，**本期无运行时模板层**，021 历史预留表停用，见 09-12 s4）。分销商品新增/改价可按 SKU 覆盖，覆盖后该 SKU 的 L2 以手填为准。页面文案「按分销价=销售建议价」对接为 `EQUAL_L1`（粘性覆盖，值=当前 L1 **B 端结算分**，不是 C 端 `marketPrice`）；「自定义」对接 `CUSTOM`。未传 `l2AdjustMode` 时后端仍默认 `FOLLOW_TEMPLATE`。 |
+| a5 | 原标准商品历史 L2 无手工覆盖时继承 L1（`FOLLOW_TEMPLATE` 只清覆盖，**此标准商品模型无运行时模板层**，021 历史预留表停用，见 09-12 s4；不限制 §2.1 电影模板运行时继承）。分销商品新增/改价可按 SKU 覆盖，覆盖后该 SKU 的 L2 以手填为准。页面文案「按分销价=销售建议价」对接为 `EQUAL_L1`（粘性覆盖，值=当前 L1 **B 端结算分**，不是 C 端 `marketPrice`）；「自定义」对接 `CUSTOM`。未传 `l2AdjustMode` 时后端仍默认 `FOLLOW_TEMPLATE`。 |
 | a6 | 供货模式扩展为 5 种；发货时效 / 结算方式 / 对接方式可落库。可售品类 / 商品类型 / 商品分类为三级独立封闭枚举（system 字典），不是类目树 id；SPU 打同一套三码并按三码整体命中供货配置。清单与命中规则见 `docs/superpowers/specs/2026-09-07-供应链管理端表单字典与标品标签设计.md`。 |
 | a7 | 合作商品新增即 `PUBLISHED`（上架）。下架=`SUSPENDED`，移除=`RETIRED`。 |
 | a8 | 项目「已结束」=`CLOSED`，可恢复为进行中或已暂停。`ARCHIVED` 仍不可逆，本批页面不暴露。 |
@@ -43,6 +45,20 @@
 | a15 | 供应商/分销商开票：`GET/PUT …/{code}/invoice`；无行则档案预填且不落库；保存不回写档案；开票表明文（含开户账号）。契约见 `docs/superpowers/specs/2026-09-07-供应链管理端开票信息设计.md`。 |
 | a16 | 供应商/分销商管理端列表与详情在通过对应 `query` 权限后，手机号、法人手机号、开户账号、证件 fileKey 等档案字段按原值回显；响应字段使用 `legalPersonMobile`、`bankAccount` 等业务名，不再使用 `*Masked`。库内既有信封加密不变，入口/异常/第三方调用日志仍须脱敏且禁止打印完整响应对象。 |
 | a17 | 供应商供货配置的 `minQuantity`（允许最低起订量）为预留字段：继续接收、存储和回显，只做非空及正整数校验，不参与供货范围命中、商品筛选、供货上限校验、合作商品默认值或下单校验。合作商品自己的 `minQuantity` 仍为有效字段，未填写时固定取 1，不继承供货配置预留值。 |
+
+### 2.1 电影模板的目标规则与接口边界（2026-11-10）
+
+本节同步[电影新基线 §2～§6](./2026-11-10-movie-pricing-template-design.md#2-商品身份与目录边界)，尚不定义已落地的新增 REST 路径、DTO、数据库列或权限标识。电影快票和慢票分别是独立 SPU，各自拥有真实服务 SKU；规格可同名“在线选座（实时）”，但 SKU 不能共用，`sku_code` 保持非空、唯一。分销商、项目的电影目录记录关联各自真实 SKU，不用空 SKU 身份接入。电影场景快慢 Tab 分别定位两个 SPU，不能仅按名称、供应商编码或历史类型字面量判断归属。
+
+| 入口 | 模板归属与操作边界 |
+| --- | --- |
+| 分销商详情 → 电影配置/对应分销商品 | 维护当前“分销商 + SPU”模板的全国规则，影响仍继承它的项目；取消“适用全部分销商”。城市配置跳转电影场景。 |
+| 项目详情 → 电影配置/对应项目商品 | 无专属价时专属模板引用为空，运行时解析所属分销商同 SPU 模板，页面分别显示专属绑定和实际生效来源，不回写分销商模板引用。首次专属改价创建并绑定“分销商 + 项目 + SPU”模板，后续只修改该项目模板全国规则，不改写分销商模板。 |
+| 电影场景 → 快票/慢票 → 定价模板 | 汇总相应 SPU 的分销商模板和项目专属模板，提供全国/城市完整模板管理、归属和影响范围；与前两处共用同一模板及版本，跳转不另建副本。 |
+
+全国快捷编辑仅更新允许字段并保留城市例外，城市命中优先于全国且不叠加全国加价；后端校验分销商、项目、SPU、模板归属和权限。项目专属模板不能跨项目、跨分销商绑定，快慢模板彼此独立。分销商模板发布新版本影响继承项目的新报价，已冻结有效报价及在途订单仍用原快照。
+
+上述电影规则不使用 §6.3、§7.2 的标准 SKU 五组定价或旧 L2/L3 作为另一份公式，也不复用旧 PATCH 改价入参表达全国规则。目录展示金额和资料库存不代表场次成交价、座位库存或可按 0 元成交；服务 SKU 存在不等于 CARD 下单，仍须动态验座、短时有效报价、锁座和出票。既有 `projectPricingConfig`、`priceSource`、`projectPriceCovered` 及计数响应不能被宣称已经支持电影专属模板；新增投影和合同待工程设计。专属模板的城市复制/继承、删除或取消专属价、金额基数等仍按新基线 §7 待明确。
 
 ## 3. 总体契约
 
@@ -221,9 +237,9 @@
 
 **结算方** `settlementPartyType`：只接受 `DISTRIBUTOR`。`PLATFORM` → `PROJECT_PLATFORM_SETTLEMENT_NOT_ENABLED`。
 
-**L2 调价方式** `l2AdjustMode`：`FOLLOW_TEMPLATE`（清除手工覆盖，结算价回退 L1；枚举名历史遗留，本期无模板）、`EQUAL_L1`（分销价=L1 平台默认定价）、`CUSTOM`（L1×percent/100 + amountCents）。现有页面「按分销价=销售建议价」对接 `EQUAL_L1`，见 a5。
+**L2 调价方式** `l2AdjustMode`：`FOLLOW_TEMPLATE`（清除手工覆盖，结算价回退 L1；标准商品历史枚举，不关联电影场景模板）、`EQUAL_L1`（分销价=L1 平台默认定价）、`CUSTOM`（L1×percent/100 + amountCents）。现有页面「按分销价=销售建议价」对接 `EQUAL_L1`，见 a5。
 
-**L3 调价方式** `l3AdjustMode`：`FOLLOW_L2`（不写 L3）、`EQUAL_L1`、`CUSTOM`。现有页面「按项目价=销售建议价」对接 `EQUAL_L1`（同样是 L1 结算分，不是 C 端销售价）。
+**标准商品历史 L3 调价方式** `l3AdjustMode`：`FOLLOW_L2`（不写 L3）、`EQUAL_L1`、`CUSTOM`。现有页面「按项目价=销售建议价」对接 `EQUAL_L1`（同样是 L1 结算分，不是 C 端销售价）；不用于电影项目模板的绑定或全国规则编辑。
 
 **抬头类型** `titleType`（仅开票子资源）：`ENTERPRISE` / `PERSONAL`。详见开票设计。
 
@@ -259,6 +275,8 @@ SPU / 供货范围写入的 `productClassification` 不走 `ClosedEnums`：类�
 - `projectCode`：只返回该项目所属分销商**已有** `BuyerProduct`、且项目目录尚未未退役关联的 SKU（新增项目商品）。缺少 `BuyerProduct` 的标品不得出现。
 
 金额与展示字段：`suggestPriceCents`（L1 结算口径）、`marketPriceCents`（兼容既有 JSON 字段名；C 端建议价，实际取 `sc_platform_sku.suggested_sale_price`，若无则空）、`supplyPriceCents`（当前最低有效供货价，口径与通用定价最低供货价相同：供应商启用、Offer 已发布；当前版本有效则用版本单价，否则回退身份列，多条取最低；没有有效报价则为空，0 是有效价格，见 `docs/superpowers/specs/2026-09-22-effective-supply-price-identity-fallback-design.md`）、`categoryName`（SPU 主类目名称，归档或缺失则为空）。`categoryName` 只用于弹窗「分类」列展示，不参与筛选，不按类目祖先链过滤。`marketPriceCents` 不得取履约面值 `face_value` 或市场划线价 `market_price`；销售价来源以 09-12 范围对齐 §5 为准。点餐/电影 L1 可为 0。
+
+上段“点餐/电影 L1 可为 0”仅保留旧字段显示事实，不是电影目标成交价或定价基数；电影两个真实服务 SPU/SKU 按 §2.1 关联目录，具体场次和座位动态报价，不能由该字段、资料金额或标准商品默认定价判断电影可成交。
 
 商品管理聚合列表及新增分销商品选品只返回至少关联一个正常（`ACTIVE`）供应商未退役 Offer 的 SKU；暂停、黑名单、归档供应商及其独占商品不进入结果。新增供应商品选品 `excludeAddedSupplierOffers=true` 是例外，允许尚无任何供应商的 SKU 进入，以保留首个供应商关联闭环。所有场景的供应商展示与最低有效供货价均忽略非正常供应商。
 
@@ -410,7 +428,7 @@ SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购�
 8. 下级列表排除 `ARCHIVED` 分销商，按 `createdAt DESC, id DESC` 全局稳定排序。查询后代时仍须沿全部结构节点向下遍历，避免归档的中间节点导致其未归档后代不可见。
 9. 历史兼容：下级查询读取到当前分销商 `distributionLevel` 为空时按一级处理，仍最多向下查询两层。该兼容只用于读取历史数据，不放宽数据库 `NOT NULL`、`1–3` 检查约束和新增/编辑校验。
 
-结算：不按树拆账、不继承上级账户。L2 按**该 Buyer 自己**的模板或 SKU 覆盖解析，不自动继承上级 L2。
+结算：不按树拆账、不继承上级账户。原标准商品 L2 按**该 Buyer 自己**的 SKU 覆盖或 L1 解析，不自动继承上级 L2；电影按 §2.1 解析该分销商同 SPU 模板，不按分销商组织树向上查找模板。
 
 ### 6.2 列表与档案
 
@@ -514,7 +532,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 ### 6.3 分销商品
 
-即 `BuyerProduct` + 该 SKU 的 L2。
+本节原模型为 `BuyerProduct` + 该标准 SKU 的 L2，后续通用定价按 §6.3.1。电影分销商品同样关联真实服务 SKU，但其全国改价和模板归属按 §2.1；下列标准商品 `pricing`、L2 与金额投影不构成电影模板合同，电影供给/目录接线仍待实现。
 
 **禅道 188 排序修正（2026-11-04）**：本节 GET 分销商品接口统一在数据库分页前按平台 `spu_code ASC, sku_code ASC, product.id ASC` 排序，替代历史 `updatedAt DESC` 约定；普通列表、商品类型筛选、名称/分类筛选和项目选品共用该顺序，更新时间不再影响位置。复用已有 BuyerProductMapper XML 多表查询，不在当前页内存排序；普通无筛选查询用 LEFT JOIN 保留历史缺失平台主数据的有效关联，存在筛选条件时按原关联字段求交集。不新增主数据状态过滤，不改变金额、项目排除、SKU 行粒度、total 或 pageSize=-1 语义。同一 SPU 的 SKU 全局连续，但仍可能按 SKU 页大小跨页，不改为按 SPU 分页；前端继续合并当前页相邻相同 SPU，无需修改。
 
@@ -571,7 +589,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 `GET /supply-chain/projects?view=simple`：名称/编号下拉。
 
-普通分页列表每行返回只读 `skuCount` 和 `projectPriceSkuCount`，与项目详情采用同一统计口径：只统计该项目 `status=AVAILABLE` 的项目商品；当前通用定价版本显式覆盖分销价才计为专属价，当前继承盖过旧 L3，仅无通用当前版本时兼容旧冻结 L3，同一 SKU 只计一次（取价规则见 §7.2）。列表仅对本页项目批量读取商品、定价身份及当前版本，不逐卡调用详情，也不把缺失字段显示成真实的零。
+原标准商品模型的普通分页列表每行返回只读 `skuCount` 和 `projectPriceSkuCount`，与项目详情采用同一统计口径：只统计该项目 `status=AVAILABLE` 的项目商品；当前通用定价版本显式覆盖分销价才计为专属价，当前继承盖过旧 L3，仅无通用当前版本时兼容旧冻结 L3，同一 SKU 只计一次（取价规则见 §7.2）。列表仅对本页项目批量读取商品、定价身份及当前版本，不逐卡调用详情，也不把缺失字段显示成真实的零。电影服务 SKU 的统计接线及专属模板投影尚待工程合同，不以本条覆盖标记推断其绑定状态。
 
 `GET /supply-chain/projects/{projectCode}`、`POST /supply-chain/projects`、`PUT /supply-chain/projects/{projectCode}`：`projectName`、`buyerCode`、`projectType`、`startDate`、`endDate`、`settlementPartyType`（仅 `DISTRIBUTOR`）、`settlementBuyerCode`（独立结算方；创建省略默认关联方、更新省略保持原值）、`description`（≤500）。创建允许 `DRAFT` 或 `ACTIVE`（`POST` body 可带 `status`）；整档更新 body 可选带 `status`，未传时保持原状态，传入时按第 4.2 节状态机执行迁移，目标状态与当前状态相同时按幂等保存处理。`skuCount`、`projectPriceSkuCount` 只读统计。
 
@@ -583,7 +601,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 ### 7.2 项目商品
 
-即 `ProjectListing` + L3 覆盖。
+本节原模型为 `ProjectListing` + 标准商品 L3 覆盖或通用定价。以下 `pricing` 初始化、五组继承、L3 改价、专属价判断和列表金额投影仅用于该标准商品模型。电影项目关联真实服务 SKU；无专属价时专属模板空绑定并运行时继承同 SPU 分销商模板，首次专属改价创建并绑定自己的模板，目标规则见 §2.1，不能按本节“省略 pricing 初始化五组”替代。
 
 - `GET /supply-chain/projects/{projectCode}` 详情增加关联分销商档案配置的 `productTypes[]`（`{id,name}`），名称与分销商详情同源；由项目查询权限返回，避免项目页面额外依赖分销商查询权限。项目详情「分销商品」展示「全部商品」及这些商品类型 Tab。「全部商品」传全部非空类型编码，档案未配置类型时省略筛选参数。切换 Tab 时重置到第一页，说明区、商品列表及新增按钮仍在原位置；本次不改新增商品弹窗。
 - 项目商品分页新增可选 `productType`（动态类型编码，单值、重复键或逗号拼接均可，命中任一类型）；省略、空白或拆分后无有效编码时不筛选。服务端先限定当前项目未移除 listing，再沿 `buyer_product_id → platform_sku_id → platform_spu.product_type` 在数据库分页前筛选，`total` 与分页均按筛选后的集合计算；沿用 `pageSize=-1` 不分页时返回全部命中行及其真实 `total`。类型来自平台 SPU，不使用分销商档案类型替代商品真实类型；无命中返回空页。不传类型时筛选、分页和原有金额字段口径保持不变。
@@ -617,7 +635,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 ## 8. 定价解析（本批管理端）
 
-有效 B 端结算单价：
+原标准商品历史 L1/L2/L3 管理端的有效 B 端结算单价如下；标准商品现行通用定价另见 09-15 设计，电影模板按 §2.1，不进入以下解析链：
 
 ```text
 若项目 listing 存在 L3 覆盖 → L3
@@ -626,7 +644,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 均无 L1 → 标准商品不可发布 / 受理失败 PLATFORM_SETTLEMENT_PRICE_MISSING
 ```
 
-本期无加价模板，「模板 L2」一层不存在。`FOLLOW_TEMPLATE` 清除手工覆盖后下一跳即 L1。
+上述原标准商品模型无加价模板，「模板 L2」一层不存在。`FOLLOW_TEMPLATE` 清除手工覆盖后下一跳即 L1。该历史枚举不代表电影项目空模板绑定；电影未绑定专属模板时运行时继承同 SPU 分销商模板。
 
 `EQUAL_L1`：覆盖值 = 当前 L1 **B 端结算分**，不是 C 端 `marketPrice`。`CUSTOM`：`round(L1结算分 * percent / 100) + amountCents`，结果必须 >0。percent 为整数百分比，100 表示等于 L1。折扣基点 `discountBp` 仅用于供应商 Offer 的 `DISCOUNT` 模式（10000=100%），不要与这里的 percent 混用。
 
@@ -662,7 +680,7 @@ O2O / INSTORE 仍 `buyerSettlementAmount = channelPayAmount`，不读三级价�
 
 - `BuyerStatus` 含黑名单可逆；`BuyerProjectStatus` 含 `CLOSED` 可恢复、不能从草稿直接结束。
 - 组织树：一级无上级、二/三级上级校验、成环拒绝。
-- L3 > 手工 L2 > L1；`FOLLOW_TEMPLATE` 清除手工覆盖后回到 L1（无模板层）。
+- 原标准商品历史 L3 > 手工 L2 > L1；`FOLLOW_TEMPLATE` 清除手工覆盖后回到 L1（此模型无模板层，不排除电影模板）。
 - 供货模式 5 值 + 一行多模式；三码元组仍唯一。
 - 金额分；开票 `GET` 无行预填不落库；`PUT` 企业/个人校验；保存不回写档案。
 
@@ -682,7 +700,7 @@ O2O / INSTORE 仍 `buyerSettlementAmount = channelPayAmount`，不读三级价�
 偏离框架默认 `**.controller.admin.**` 而丢失 `/admin-api` 前缀；网关配置评审须同时检查供应链业务路由
 与 Swagger 聚合路由。
 
-`*ArchitectureTest`：Admin Controller 不访问供应商 Adapter；本期不得新增 `tradecore.pricing`；O2O / INSTORE 应用服务不得依赖 `SupplierRoutingEngine` 选供。完整边界见 09-12 范围对齐 §12。
+`*ArchitectureTest`：Admin Controller 不访问供应商 Adapter；原接口任务不得新增 `tradecore.pricing` 的历史门禁不作为电影新模型的模块设计结论；O2O / INSTORE 应用服务不得依赖 `SupplierRoutingEngine` 选供。电影工程边界按新基线补充，完整范围见 09-12 范围对齐 §12。
 
 ## 11. 前端对齐清单
 

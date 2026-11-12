@@ -251,6 +251,32 @@ class ProjectAppCredentialServiceTest {
         service.requireCapability(20L, ProjectAuthOperations.findByOperationCode("INSTORE_HOME_ENTRY").orElseThrow());
     }
 
+    /** MOVIE 只承认启用能力，不允许暂停能力按标准查单规则穿透（2026-11-06 设计 §5）。 */
+    @ParameterizedTest
+    @MethodSource("movieCapabilityStates")
+    void movieAuthorizationRequiresEnabledMovieCapability(String operationCode, Short status) {
+        ProjectCapabilityDO row = status == null ? null : capability(status);
+        if (row != null) { row.setCapabilityCode(ProjectAuthOperations.CAPABILITY_MOVIE); }
+        when(capabilityMapper.selectByProjectIdAndCode(20L, ProjectAuthOperations.CAPABILITY_MOVIE)).thenReturn(row);
+        ProjectAuthOperations.Operation operation = ProjectAuthOperations.findByOperationCode(operationCode).orElseThrow();
+        if (Short.valueOf((short) 10).equals(status)) {
+            org.assertj.core.api.Assertions.assertThatCode(() -> service.requireCapability(20L, operation))
+                    .doesNotThrowAnyException();
+        } else {
+            ServiceException failure = catchThrowableOfType(() -> service.requireCapability(20L, operation),
+                    ServiceException.class);
+            assertThat(failure.getCode()).isEqualTo(BUYER_AUTH_INVALID.getCode());
+        }
+    }
+
+    /** 每个实际电影操作覆盖缺失、启用、暂停、停用和未知状态。 */
+    static Stream<Arguments> movieCapabilityStates() {
+        return ProjectAuthOperations.OPERATIONS.stream()
+                .filter(operation -> ProjectAuthOperations.CAPABILITY_MOVIE.equals(operation.requiredCapability()))
+                .flatMap(operation -> java.util.Arrays.asList((Short) null, (short) 10, (short) 20, (short) 30,
+                        (short) 99).stream().map(status -> Arguments.of(operation.operationCode(), status)));
+    }
+
     @Test
     void authenticateMapsDecryptFailureAndPreservesCause() {
         stubUpToCredential(ProjectAppCredentialStatus.CURRENT);

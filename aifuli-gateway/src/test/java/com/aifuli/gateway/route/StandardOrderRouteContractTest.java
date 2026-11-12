@@ -41,4 +41,37 @@ class StandardOrderRouteContractTest {
         assertThat(properties.getProperty(prefix + ".predicates[1]")).isEqualTo("Method=POST");
         assertThat(properties.stringPropertyNames()).noneMatch(key -> key.startsWith(prefix + ".filters"));
     }
+
+    /** 实际执行电影路径断言，防止尾斜杠、扩展子路径或内部 RPC 被路由到公开入口。 */
+    @Test
+    void movieRouteAcceptsExactlyEightPublicPostsAndLeavesBodyUntouched() {
+        var loader = new YamlPropertiesFactoryBean();
+        loader.setResources(new ClassPathResource("application.yaml"));
+        var properties = loader.getObject();
+        String prefix = properties.stringPropertyNames().stream()
+                .filter(key -> key.endsWith(".id") && "supply-chain-movie-browse".equals(properties.getProperty(key)))
+                .findFirst().orElseThrow().replaceFirst("\\.id$", "");
+        var config = new PathRoutePredicateFactory.Config();
+        config.setPatterns(Arrays.stream(properties.getProperty(prefix + ".predicates[0].args.patterns").split(","))
+                .map(String::trim).toList());
+        config.setMatchTrailingSlash(Boolean.parseBoolean(
+                properties.getProperty(prefix + ".predicates[0].args.matchTrailingSlash")));
+        var predicate = new PathRoutePredicateFactory().apply(config);
+        for (String suffix : new String[]{"cities/list", "films/hot", "films/soon", "films/detail",
+                "cinemas/list", "cinemas/detail", "cinemas/schedules", "films/shows"}) {
+            String path = "/open-api/movie/v1/" + suffix;
+            assertThat(predicate.test(MockServerWebExchange.from(MockServerHttpRequest.post(path)))).as(path).isTrue();
+            assertThat(predicate.test(MockServerWebExchange.from(MockServerHttpRequest.post(path + "/")))).isFalse();
+            assertThat(predicate.test(MockServerWebExchange.from(MockServerHttpRequest.post(path + "/child")))).isFalse();
+            assertThat(predicate.test(MockServerWebExchange.from(
+                    MockServerHttpRequest.post("/rpc-api/movie/browse/" + suffix)))).isFalse();
+        }
+        assertThat(config.getPatterns()).hasSize(8);
+        assertThat(predicate.test(MockServerWebExchange.from(
+                MockServerHttpRequest.post("/open-api/movie/v1/unknown")))).isFalse();
+        assertThat(properties.getProperty(prefix + ".predicates[1]")).isEqualTo("Method=POST");
+        assertThat(properties.getProperty(prefix + ".uri"))
+                .isEqualTo("${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}");
+        assertThat(properties.stringPropertyNames()).noneMatch(key -> key.startsWith(prefix + ".filters"));
+    }
 }

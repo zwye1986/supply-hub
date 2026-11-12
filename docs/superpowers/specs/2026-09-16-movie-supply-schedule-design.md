@@ -22,6 +22,8 @@
 
 ### 数据库账号与渠道选择落地（2026-09-29）
 
+供应链侧真实 MySQL 配置读取测试只装配独立数据源、凭证解析器和配置读取服务，显式关闭 Nacos Config、Discovery 及导入检查，防止测试因独立配置名未声明 `spring.config.import` 而在访问临时库前失败；运行态 Nacos 导入与鉴权保持既定配置。该隔离仅用于测试，不替代发布后的服务启动与 RPC 鉴权验收。
+
 本节覆盖下方历史过渡方案。本次按已入库数据接入，不新增表或字段：`adapter_config_json` 的封闭字段为 `appId/channel/accountRef/minRequestIntervalMs`，JC 另含 `deliverMinutes`；明确将 appId 映射到 JC partnerCode、JY X-Ca-Key、LX app_id，merchant_account 保持原语义。适配类型为 MOVIE_JC_V1/MOVIE_JY_V1/MOVIE_LX_V1。
 
 电影每轮从动态 Environment 读取逗号分隔的 `movie.supply.enabled-channels`（如 `JC,JY,LX`）；缺省或空串代表全部不采集，未知渠道/重复渠道报错。渠道在该轮固定，更新在下轮生效。旧 accounts 配置不再消费。

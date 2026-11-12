@@ -192,11 +192,11 @@ class ProjectAuthOperationsContractTest {
                 new ProjectAuthOperations.Operation("STANDARD_ORDER_ASSET_QUERY_V2", "POST",
                         "/open-api/supply-chain/project/v2/orders/assets/query", ProjectAuthOperations.ScopeType.NONE,
                         "2.0.0", "STANDARD_PRODUCT", ProjectAuthOperations.ProjectStatePolicy.ACTIVE_ONLY));
-        assertThat(ProjectAuthOperations.OPERATIONS).hasSize(16);
+        assertThat(ProjectAuthOperations.OPERATIONS).hasSize(24);
         assertThat(ProjectAuthOperations.OPERATIONS.stream().map(ProjectAuthOperations.Operation::operationCode)
-                .distinct()).hasSize(16);
+                .distinct()).hasSize(24);
         assertThat(ProjectAuthOperations.OPERATIONS.stream().map(op -> op.httpMethod() + " " + op.path())
-                .distinct()).hasSize(16);
+                .distinct()).hasSize(24);
         assertThatThrownBy(() -> ProjectAuthOperations.OPERATIONS.clear())
                 .isInstanceOf(UnsupportedOperationException.class);
         assertThatThrownBy(() -> ProjectAuthOperations.PROTECTED_PREFIXES.clear())

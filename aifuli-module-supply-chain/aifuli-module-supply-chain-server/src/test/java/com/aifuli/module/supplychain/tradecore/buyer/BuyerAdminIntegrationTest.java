@@ -696,15 +696,15 @@ class BuyerAdminIntegrationTest {
                 .updatedAt(now)
                 .build());
         var listed = productQuery.page(buyerCode, null, 1, 20).getList();
-        assertThat(productQuery.page(buyerCode, List.of("MOVIE"), 1, 20).getList())
+        assertThat(productQuery.page(buyerCode, List.of("EQUITY_PRODUCT"), 1, 20).getList())
                 .extracting(BuyerProductListItem::buyerProductCode).containsExactly(buyerProductCode);
-        assertThat(productQuery.page(buyerCode, List.of("MOVIE", "FOOD"), 1, 20).getList())
+        assertThat(productQuery.page(buyerCode, List.of("EQUITY_PRODUCT", "FOOD"), 1, 20).getList())
                 .extracting(BuyerProductListItem::buyerProductCode).containsExactly(buyerProductCode);
         assertThat(productQuery.page(buyerCode, List.of("FOOD,OTHER"), 1, 20).getList()).isEmpty();
         assertThat(productQuery.page(buyerCode, List.of("OTHER_TYPE"), 1, 20).getTotal()).isEqualTo(0L);
         assertThat(listed).extracting(BuyerProductListItem::buyerProductCode).containsExactly(buyerProductCode);
         assertThat(listed.getFirst().sellableCategory()).isEqualTo("MOVIE");
-        assertThat(listed.getFirst().productType()).isEqualTo("MOVIE");
+        assertThat(listed.getFirst().productType()).isEqualTo("EQUITY_PRODUCT");
         assertThat(listed.getFirst().productClassification()).isEqualTo("MOVIE_TICKET");
         assertThat(listed.getFirst().suggestPriceCents()).isEqualTo(L1_CENTS);
         assertThat(listed.getFirst().distPriceCents()).isEqualTo(L1_CENTS);
@@ -757,11 +757,11 @@ class BuyerAdminIntegrationTest {
                         "BRD_188", "排序品牌", null, null, 0, 1L));
                 catalog.changeBrandStatus("BRD_188", CatalogEntityStatus.ACTIVE, 1L);
                 context.getBean(CategoryCommandService.class).create(new CategoryCommandService.CreateCommand(
-                        "CAT_188", "排序分类", "MOVIE", null, null, 0,
+                        "CAT_188", "排序分类", "EQUITY_PRODUCT", null, null, 0,
                         CategoryVisibility.VISIBLE.getCode(), CatalogEntityStatus.DRAFT.getCode(), 1L));
                 catalog.changeCategoryStatus("CAT_188", CatalogEntityStatus.ACTIVE, 1L);
                 catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
-                        "SPU_188", "BRD_188", "CAT_188", "MOVIE", "MOVIE", "MOVIE_TICKET",
+                        "SPU_188", "BRD_188", "CAT_188", "MOVIE", "EQUITY_PRODUCT", "MOVIE_TICKET",
                         "排序商品一", null, null, null, 1L));
                 catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                         "SKU_188_001", "SPU_188", "排序规格一", FulfillmentType.DIRECT_RECHARGE.name(),
@@ -770,7 +770,7 @@ class BuyerAdminIntegrationTest {
                         "SKU_188_002", "SPU_188", "排序规格二", FulfillmentType.DIRECT_RECHARGE.name(),
                         20_000L, Money.CURRENCY_CNY, 1L));
                 catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
-                        "SPU_189", "BRD_188", "CAT_188", "MOVIE", "MOVIE", "MOVIE_TICKET",
+                        "SPU_189", "BRD_188", "CAT_188", "MOVIE", "EQUITY_PRODUCT", "MOVIE_TICKET",
                         "排序商品二", null, null, null, 1L));
                 catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                         "SKU_189_001", "SPU_189", "排序规格三", FulfillmentType.DIRECT_RECHARGE.name(),
@@ -806,7 +806,7 @@ class BuyerAdminIntegrationTest {
                 assertThat(query.page(buyer, List.of(), 3, 1).getList())
                         .extracting(BuyerProductListItem::platformSkuCode).containsExactly("A_001");
                 assertThat(query.page(buyer, List.of(), 4, 1).getList()).isEmpty();
-                assertThat(query.page(buyer, List.of("MOVIE"), 1, 20).getList())
+                assertThat(query.page(buyer, List.of("EQUITY_PRODUCT"), 1, 20).getList())
                         .extracting(BuyerProductListItem::platformSkuCode).containsExactly("Z_001", "Z_002", "A_001");
                 assertThat(query.page(buyer, List.of(), null, "排序", "CAT_188", 1, 20).getList())
                         .extracting(BuyerProductListItem::platformSkuCode).containsExactly("Z_001", "Z_002", "A_001");
@@ -828,7 +828,7 @@ class BuyerAdminIntegrationTest {
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
         // 根分类显式配置类型，子分类沿用现有继承规则，保证测试数据满足当前分类契约。
         categories.create(new CategoryCommandService.CreateCommand(
-                "CAT_001", "权益商品", "MOVIE", null, null, 0,
+                "CAT_001", "权益商品", "EQUITY_PRODUCT", null, null, 0,
                 CategoryVisibility.VISIBLE.getCode(), CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
@@ -839,7 +839,7 @@ class BuyerAdminIntegrationTest {
         catalog.changeCategoryStatus("CAT_002_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
                 "SPU_001", "BRD_001", "CAT_002_001",
-                "MOVIE", "MOVIE", "MOVIE_TICKET",
+                "MOVIE", "EQUITY_PRODUCT", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),

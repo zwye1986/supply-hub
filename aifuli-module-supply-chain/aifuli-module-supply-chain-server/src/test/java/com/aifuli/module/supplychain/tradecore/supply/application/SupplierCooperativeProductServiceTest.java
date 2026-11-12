@@ -78,8 +78,9 @@ class SupplierCooperativeProductServiceTest {
                 publicationService, eligibilityService);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "shelfService",
                 mock(com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService.class));
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMapper",
-                mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper.class));
+        var pricingMapper = mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper.class);
+        org.mockito.Mockito.lenient().when(pricingMapper.selectProductTypeBySkuId(any())).thenReturn("EQUITY_PRODUCT");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMapper", pricingMapper);
     }
 
     /** 用给定类目快照构建真实归属判定器（与生产同一实现），避免在命中规则上再打 mock。 */

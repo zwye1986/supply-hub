@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper">
+    <!-- 根锁跨供给生命周期复用；仅按真实SKU所属SPU类型排除电影，不依赖业务Service。
+         无SKU、无SPU或类型为空时由根锁入口明确失败，见电影定价设计§7。 -->
+    <select id="selectProductTypeBySkuId" resultType="java.lang.String">
+        SELECT spu.product_type
+        FROM sc_platform_sku sku
+        JOIN sc_platform_spu spu ON spu.id = sku.spu_id
+        WHERE sku.id = #{skuId}
+    </select>
+</mapper>

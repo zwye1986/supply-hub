@@ -307,6 +307,7 @@ class SupplierOfferPublicationListOnShelfTest {
         org.mockito.Mockito.doAnswer(call -> { ((SupplierOfferVersionDO)call.getArgument(0)).setId(52L); return 1; })
                 .when(offerVersionMapper).insert(org.mockito.ArgumentMatchers.any(SupplierOfferVersionDO.class));
         var prices = mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper.class);
+        when(prices.selectProductTypeBySkuId(SKU_ID)).thenReturn("EQUITY_PRODUCT");
         when(prices.selectBySkuIdForUpdate(SKU_ID)).thenReturn(
                 com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuPricingDO.builder().platformSkuId(SKU_ID).build());
         org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMapper", prices);
