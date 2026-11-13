@@ -2,6 +2,9 @@ package com.aifuli.module.supplychain.infrastructure.configuration;
 
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentOperationTicketFactory;
 import com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengCommunicationFacade;
+import com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengTokenManager;
+import com.aifuli.module.supplychain.border.fulfillment.application.huasheng.HuashengTokenProvider;
+import com.aifuli.module.supplychain.infrastructure.token.huasheng.HuashengCardshopTokenClient;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.*;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.BOrderMapper;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentOperationMapper;
@@ -89,6 +92,28 @@ class HuashengFulfillmentConfigurationTest {
                     HuashengOperationExecutor executor = context.getBean(HuashengOperationExecutor.class);
                     assertThat(executor.getClass()).isEqualTo(HuashengOperationExecutor.class);
                 });
+    }
+
+    @Test
+    void cardshopModeHasNoDirectAuthorizerAndMissingOrUnknownSourceFails() {
+        for (String scheme : new String[]{"http", "https"}) {
+            contextRunner.withPropertyValues("aifuli.supply-chain.huasheng-fulfillment.enabled=true",
+                            "aifuli.supply-chain.huasheng-fulfillment.token-source=CARDSHOP",
+                            "aifuli.supply-chain.huasheng-fulfillment.token-broker-url=" + scheme
+                                    + "://broker.example/internal/huasheng/token")
+                    .run(context -> {
+                        assertThat(context).hasSingleBean(HuashengTokenProvider.class);
+                        assertThat(context).hasSingleBean(HuashengCardshopTokenClient.class);
+                        assertThat(context).doesNotHaveBean(HuashengTokenManager.class);
+                        assertThat(context).hasSingleBean(HuashengCommunicationFacade.class);
+                    });
+        }
+        contextRunner.withPropertyValues("aifuli.supply-chain.huasheng-fulfillment.enabled=true",
+                        "aifuli.supply-chain.huasheng-fulfillment.token-source=CARDSHOP")
+                .run(context -> assertThat(context).hasFailed());
+        contextRunner.withPropertyValues("aifuli.supply-chain.huasheng-fulfillment.enabled=true",
+                        "aifuli.supply-chain.huasheng-fulfillment.token-source=TYPO")
+                .run(context -> assertThat(context).hasFailed());
     }
 
     @Configuration(proxyBeanMethods = false)

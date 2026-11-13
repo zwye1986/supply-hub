@@ -55,6 +55,10 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSettlem
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSettlementPriceVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.Scope;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CategoryVisibility;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
@@ -112,6 +116,15 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.apache.ibatis.executor.Executor;
+import org.apache.ibatis.mapping.MappedStatement;
+import org.apache.ibatis.plugin.Interceptor;
+import org.apache.ibatis.plugin.Intercepts;
+import org.apache.ibatis.plugin.Invocation;
+import org.apache.ibatis.plugin.Signature;
+import org.apache.ibatis.session.ResultHandler;
+import org.apache.ibatis.session.RowBounds;
+import org.apache.ibatis.session.SqlSessionFactory;
 
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PRODUCT_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_BUYER_IMMUTABLE;
@@ -213,7 +226,7 @@ class ProjectAdminIntegrationTest {
             assertThat(buyerPage.getTotal()).isEqualTo(1L);
             var buyerRow = buyerPage.getList().getFirst();
             assertThat(buyerRow.sellableCategories()).containsExactly("MOVIE");
-            assertThat(buyerRow.productTypes()).containsExactly("MOVIE");
+            assertThat(buyerRow.productTypes()).containsExactly("EQUITY_PRODUCT");
             assertThat(buyerRow.projectCount()).isEqualTo(1L);
             assertThat(buyerRow.skuCount()).isEqualTo(1L);
             assertThat(buyerRow.cooperationTime()).isEqualTo(LocalDateTime.of(2026, 9, 1, 9, 30));
@@ -248,21 +261,21 @@ class ProjectAdminIntegrationTest {
             assertThat(displayRow.priceSourceName()).isEqualTo("一级");
             assertThat(displayRow.spuCode()).isEqualTo("SPU_001");
             assertThat(displayRow.spuName()).isEqualTo("电影票");
-            assertThat(displayRow.productType()).isEqualTo("MOVIE");
+            assertThat(displayRow.productType()).isEqualTo("EQUITY_PRODUCT");
             assertThat(displayRow.productTypeName()).isNotBlank();
             assertThat(displayRow.productClassification()).isEqualTo("MOVIE_TICKET");
             assertThat(displayRow.categoryName()).isEqualTo("电影快充");
             assertThat(displayRow.marketPriceCents()).isEqualTo(0L);
-            var moviePage = listingQuery.page(projectCode, List.of("MOVIE"), 1, 1);
+            var moviePage = listingQuery.page(projectCode, List.of("EQUITY_PRODUCT"), 1, 1);
             assertThat(moviePage.getTotal()).isEqualTo(1L);
             assertThat(moviePage.getList()).extracting(ProjectListingQueryService.ProjectListingListItem::listingCode)
                     .containsExactly(listingCode);
-            assertThat(listingQuery.page(projectCode, List.of("EQUITY_PRODUCT"), 1, 1).getTotal())
+            assertThat(listingQuery.page(projectCode, List.of("DINING"), 1, 1).getTotal())
                     .isZero();
-            assertThat(listingQuery.page(projectCode, List.of("  ", "MOVIE,EQUITY_PRODUCT"), 1, 1)
+            assertThat(listingQuery.page(projectCode, List.of("  ", "DINING,EQUITY_PRODUCT"), 1, 1)
                     .getTotal()).isEqualTo(1L);
-            assertThat(listingQuery.page(projectCode, List.of("MOVIE"), 2, 1).getList()).isEmpty();
-            assertThat(listingQuery.page(projectCode, List.of("MOVIE"), 1, PageParam.PAGE_SIZE_NONE)
+            assertThat(listingQuery.page(projectCode, List.of("EQUITY_PRODUCT"), 2, 1).getList()).isEmpty();
+            assertThat(listingQuery.page(projectCode, List.of("EQUITY_PRODUCT"), 1, PageParam.PAGE_SIZE_NONE)
                     .getTotal()).isEqualTo(1L);
             assertThat(initialListingPage.getFirst().distPriceCents()).isEqualTo(L1_CENTS);
             assertThat(initialListingPage.getFirst().finalPriceCents()).isEqualTo(L1_CENTS);
@@ -367,6 +380,136 @@ class ProjectAdminIntegrationTest {
             assertThat(buyerQueries.listSimple(null, null)).extracting(row -> row.buyerCode()).contains(buyerB);
             assertThat(L2_CENTS).isEqualTo(Math.round(L1_CENTS * (L2_PERCENT / 100.0d)) + L2_AMOUNT_CENTS);
             verifyProjectCatalogOrder(context, buyerA);
+            verifyMixedMovieSelectionWithConcurrentStandardBatch(context, buyerA);
+        }
+    }
+
+    /**
+     * 真实项目锁强制纯标准批次先占项目，再让混合批次进入；旧根锁→项目锁会在此确定成环。
+     * 设计见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md §7.3。
+     */
+    private static void verifyMixedMovieSelectionWithConcurrentStandardBatch(
+            ConfigurableApplicationContext context, String buyerCode) throws Exception {
+        var now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
+        var buyer = context.getBean(BuyerMapper.class).selectByBuyerCode(buyerCode);
+        var projects = context.getBean(BuyerProjectMapper.class);
+        var listingMapper = context.getBean(ProjectListingMapper.class);
+        var listingVersions = context.getBean(ProjectListingVersionMapper.class);
+        var listings = context.getBean(ProjectListingCommandService.class);
+        var moviePricing = context.getBean(MoviePricingService.class);
+        // 使用独立电影身份；标准SKU复用本用例已建立的真实供给与采购商定价。
+        var movieSpu = PlatformSpuDO.builder().spuCode("SPU_MIXED_LOCK").spuName("混合并发电影")
+                .brandId(1L).productType("MOVIE").sellableCategory("MOVIE").status((short) 10)
+                .version(0L).createdAt(now).updatedAt(now).build();
+        context.getBean(PlatformSpuMapper.class).insert(movieSpu);
+        var movieSku = PlatformSkuDO.builder().skuCode("SKU_MIXED_LOCK").spuId(movieSpu.getId())
+                .skuName("在线选座").fulfillmentType("DIRECT_RECHARGE").faceValue(0L).currency("CNY")
+                // 电影目录身份同样必须满足平台SKU建议价人工公式的数据库必填约束。
+                .suggestedSalePriceRuleJson(com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.fixed(0L))
+                .resultSchemaCode("MOVIE").resultSchemaVersion(1).status((short) 10).version(0L)
+                .createdAt(now).updatedAt(now).build();
+        context.getBean(PlatformSkuMapper.class).insert(movieSku);
+        var movieProduct = BuyerProductDO.builder().buyerProductCode("BPD_MIXED_LOCK").buyerId(buyer.getId())
+                .platformSkuId(movieSku.getId()).status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
+        context.getBean(BuyerProductMapper.class).insert(movieProduct);
+        var movieConfig = new PricingConfig(directMarket(), directMarket(),
+                new ServiceFeeRule(BigDecimal.ONE, FixedOperator.ADD, BigDecimal.ZERO, true, null),
+                new HideRule(null, null), new TaxMetadata(false, "NON_TAXABLE", "不征税"));
+        var movieOverrides = new GenericBatchPricingService.ProjectOverrides(false, movieConfig.distributionRule(),
+                false, movieConfig.salesRule(), false, movieConfig.serviceFeeRule(), false, movieConfig.hideRule(),
+                false, movieConfig.taxMetadata());
+        moviePricing.onBuyerProductSelected(buyer.getId(), movieSku, movieOverrides, 1L);
+        var parentPricing = moviePricing.findBuyerPricing(buyer.getId(), movieSpu.getId());
+        String projectCode = context.getBean(ProjectAdminCommandService.class).create(new CreateProjectCommand(
+                "混合并发项目", buyerCode, "WELFARE", null, null, null, "电影与标品并发锁序", "ACTIVE", 1L));
+        var standardRule = new FormulaRule(PriceMode.CUSTOM, PriceBase.MARKET_PRICE,
+                new BigDecimal("90"), FixedOperator.ADD, BigDecimal.ZERO);
+        var standardOverrides = new GenericBatchPricingService.ProjectOverrides(false, standardRule,
+                true, null, true, null, true, null, true, null);
+        var standardLine = new ListingLine("SKU_001_100", L3AdjustMode.FOLLOW_L2, null, null);
+        var projectHeld = new CountDownLatch(1);
+        var gate = new MixedSelectionProjectLockGate();
+        // 只观察真实SQL即将申请项目锁的时刻，查询和结果仍完整交由MySQL执行。
+        context.getBean("supplyChainSqlSessionFactory", SqlSessionFactory.class).getConfiguration().addInterceptor(gate);
+        var transaction = new TransactionTemplate(context.getBean(
+                "supplyChainTransactionManager", PlatformTransactionManager.class));
+        transaction.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            Future<List<String>> standard = executor.submit(() -> transaction.execute(status -> {
+                projects.selectByProjectCodeForUpdate(projectCode);
+                projectHeld.countDown();
+                await(gate.mixedProjectRequested);
+                return listings.addProducts(projectCode, List.of(standardLine), 1L);
+            }));
+            Future<List<String>> mixed = executor.submit(() -> {
+                await(projectHeld);
+                gate.mixedThread.set(true);
+                try {
+                    return listings.addProducts(projectCode, List.of(
+                            new ListingLine(movieSku.getSkuCode(), null, null, null, movieOverrides),
+                            new ListingLine(standardLine.platformSkuCode(), null, null, null, standardOverrides)), 1L);
+                } finally {
+                    gate.mixedThread.remove();
+                }
+            });
+            var standardCodes = standard.get(20, TimeUnit.SECONDS);
+            var mixedCodes = mixed.get(20, TimeUnit.SECONDS);
+            assertThat(standardCodes).hasSize(1);
+            assertThat(mixedCodes).hasSize(2);
+            assertThat(mixedCodes.get(1)).isEqualTo(standardCodes.getFirst());
+            var standardListing = listingMapper.selectByCode(standardCodes.getFirst());
+            var staticVersions = listingVersions.selectByListingId(standardListing.getId());
+            assertThat(staticVersions).hasSize(2);
+            assertThat(staticVersions).extracting(com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectListingVersionDO::getVersionNo)
+                    .containsExactly(1, 2);
+            assertThat(staticVersions).allSatisfy(version -> assertThat(version.getBuyerSettlementUnitPrice()).isEqualTo(10_000L));
+            assertThat(standardListing.getCurrentVersionId()).isEqualTo(staticVersions.getLast().getId());
+            var projectIdentity = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper.class)
+                    .selectByListingId(standardListing.getId());
+            var standardPricing = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper.class)
+                    .selectById(projectIdentity.getCurrentVersionId());
+            assertThat(standardPricing.getDistributionPriceCents()).isEqualTo(9_000L);
+            assertThat(context.getBean(ObjectMapper.class).readTree(standardPricing.getOverrideJson())
+                    .get("distributionInherited").asBoolean()).isFalse();
+            var movieListing = listingMapper.selectByCode(mixedCodes.getFirst());
+            assertThat(movieListing.getCurrentVersionId()).isNull();
+            assertThat(listingVersions.selectByListingId(movieListing.getId())).isEmpty();
+            assertThat(context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper.class)
+                    .selectByListingId(movieListing.getId())).isNull();
+            var projectPricing = moviePricing.resolveProjectPricing(movieListing.getProjectId(), movieSpu.getId());
+            assertThat(projectPricing.projectTemplateId()).isNotNull();
+            assertThat(projectPricing.template().scope()).isEqualTo(Scope.PROJECT);
+            assertThat(projectPricing.template().buyerId()).isEqualTo(buyer.getId());
+            assertThat(projectPricing.nationalConfig().distributionRule()).isEqualTo(movieConfig.distributionRule());
+            assertThat(moviePricing.findBuyerPricing(buyer.getId(), movieSpu.getId()).templateVersionId())
+                    .isEqualTo(parentPricing.templateVersionId());
+        } finally {
+            gate.mixedProjectRequested.countDown();
+            executor.shutdownNow();
+            assertThat(executor.awaitTermination(20, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    /** 按当前线程观察项目FOR UPDATE，不替换Mapper、不伪造事务或数据库结果。 */
+    @Intercepts(@Signature(type = Executor.class, method = "query",
+            args = {MappedStatement.class, Object.class, RowBounds.class, ResultHandler.class}))
+    private static final class MixedSelectionProjectLockGate implements Interceptor {
+        /** 混合批次首次申请项目锁时，允许持锁的纯标准批次继续申请标准根锁。 */
+        private final CountDownLatch mixedProjectRequested = new CountDownLatch(1);
+        /** 只标记本次混合任务，避免采购商/项目模板的普通查询触发交错。 */
+        private final ThreadLocal<Boolean> mixedThread = new ThreadLocal<>();
+
+        @Override
+        public Object intercept(Invocation invocation) throws Throwable {
+            var statement = (MappedStatement) invocation.getArgs()[0];
+            if (Boolean.TRUE.equals(mixedThread.get())
+                    && statement.getId().startsWith(BuyerProjectMapper.class.getName() + ".")
+                    && statement.getBoundSql(invocation.getArgs()[1]).getSql()
+                    .toUpperCase(java.util.Locale.ROOT).contains("FOR UPDATE")) {
+                mixedProjectRequested.countDown();
+            }
+            return invocation.proceed();
         }
     }
 
@@ -374,7 +517,7 @@ class ProjectAdminIntegrationTest {
     private static void verifyProjectCatalogOrder(ConfigurableApplicationContext context, String buyerCode) {
         var catalog = context.getBean(ProductCatalogCommandService.class);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
-                "SPU_002", "BRD_001", "CAT_002_001", "MOVIE", "MOVIE", "MOVIE_TICKET",
+                "SPU_002", "BRD_001", "CAT_002_001", "MOVIE", "EQUITY_PRODUCT", "MOVIE_TICKET",
                 "排序对照商品", null, null, null, 1L));
         for (String code : List.of("SKU_002_200", "SKU_002_100")) {
             catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
@@ -407,8 +550,8 @@ class ProjectAdminIntegrationTest {
             now = now.minusMinutes(1);
         }
         var query = context.getBean(ProjectListingQueryService.class);
-        for (List<String> types : List.of(List.<String>of(), List.of("MOVIE"),
-                List.of(" ", "MOVIE,EQUITY_PRODUCT", "MOVIE"))) {
+        for (List<String> types : List.of(List.<String>of(), List.of("EQUITY_PRODUCT"),
+                List.of(" ", "DINING,EQUITY_PRODUCT", "EQUITY_PRODUCT"))) {
             var first = query.page(projectCode, types, 1, 3);
             assertThat(first.getTotal()).isEqualTo(4L);
             assertThat(first.getList()).extracting(row -> row.platformSkuCode())
@@ -422,13 +565,13 @@ class ProjectAdminIntegrationTest {
             assertThat(all.getList()).extracting(row -> row.platformSkuCode())
                     .containsExactly("SKU_001_100", "SKU_001_200", "SKU_002_100", "SKU_002_200");
         }
-        assertThat(query.page(projectCode, List.of("EQUITY_PRODUCT"), 1, 3).getTotal()).isZero();
+        assertThat(query.page(projectCode, List.of("MOVIE"), 1, 3).getTotal()).isZero();
         // 存量业务编码与内部主键、SKU 前缀反序，防止误用 SPU 主键或只按 SKU 排序。
         var spus = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper.class);
         var earlierSpu = spus.selectByCode("SPU_002");
         earlierSpu.setSpuCode("SPU_000");
         assertThat(spus.updateById(earlierSpu)).isEqualTo(1);
-        for (List<String> types : List.of(List.<String>of(), List.of("MOVIE"))) {
+        for (List<String> types : List.of(List.<String>of(), List.of("EQUITY_PRODUCT"))) {
             assertThat(query.page(projectCode, types, 1, 3).getList()).extracting(row -> row.platformSkuCode())
                     .containsExactly("SKU_002_100", "SKU_002_200", "SKU_001_100");
         }
@@ -441,7 +584,7 @@ class ProjectAdminIntegrationTest {
         assertThat(historical.getTotal()).isEqualTo(5L);
         assertThat(historical.getList().getFirst().listingCode()).isEqualTo("PLT_ORDER_MISSING");
         assertThat(historical.getList().getFirst().platformSkuCode()).isNull();
-        assertThat(query.page(projectCode, List.of("MOVIE"), 1, 3).getTotal()).isEqualTo(4L);
+        assertThat(query.page(projectCode, List.of("EQUITY_PRODUCT"), 1, 3).getTotal()).isEqualTo(4L);
     }
 
     /**
@@ -801,16 +944,16 @@ class ProjectAdminIntegrationTest {
         String buyerProductB100Code = products.addProducts(buyerB, List.of(
                 new ProductLine("SKU_001_100", L2AdjustMode.FOLLOW_TEMPLATE, null, null, null, null)), 1L).getFirst();
         BuyerProductQueryService buyerProductQuery = context.getBean(BuyerProductQueryService.class);
-        var selection = buyerProductQuery.page(buyerA, List.of("MOVIE"), projectA,
+        var selection = buyerProductQuery.page(buyerA, List.of("EQUITY_PRODUCT"), projectA,
                 "电影票", "CAT_001", 1, 1);
         assertThat(selection.getTotal()).isEqualTo(1L);
         assertThat(selection.getList()).extracting(BuyerProductQueryService.BuyerProductListItem::buyerProductCode)
                 .containsExactly(buyerProductA200Code);
-        assertThat(buyerProductQuery.page(buyerA, List.of("MOVIE"), projectA,
+        assertThat(buyerProductQuery.page(buyerA, List.of("EQUITY_PRODUCT"), projectA,
                 "SKU_001_200", "CAT_002_001", 1, 1).getTotal()).isEqualTo(1L);
-        assertThat(buyerProductQuery.page(buyerA, List.of("MOVIE"), projectA,
+        assertThat(buyerProductQuery.page(buyerA, List.of("EQUITY_PRODUCT"), projectA,
                 "电影票", "CAT_001", 2, 1).getList()).isEmpty();
-        assertThat(buyerProductQuery.page(buyerA, List.of("MOVIE"), projectA,
+        assertThat(buyerProductQuery.page(buyerA, List.of("EQUITY_PRODUCT"), projectA,
                 "电影票", "UNKNOWN", 1, 1).getTotal()).isZero();
         BuyerProductDO buyerProductA100 = productMapper.selectByCode(buyerProductA100Code);
         BuyerProductDO buyerProductA200 = productMapper.selectByCode(buyerProductA200Code);
@@ -1021,7 +1164,7 @@ class ProjectAdminIntegrationTest {
         catalog.changeBrandStatus("BRD_001", CatalogEntityStatus.ACTIVE, 1L);
         // 根分类显式配置当前必填类型，子分类继续按正式规则继承，不放松分类校验。
         categories.create(new CategoryCommandService.CreateCommand(
-                "CAT_001", "权益商品", "MOVIE", null, null, 0,
+                "CAT_001", "权益商品", "EQUITY_PRODUCT", null, null, 0,
                 CategoryVisibility.VISIBLE.getCode(), CatalogEntityStatus.DRAFT.getCode(), 1L));
         catalog.changeCategoryStatus("CAT_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createCategory(new ProductCatalogCommandService.CreateCategoryCommand(
@@ -1032,7 +1175,7 @@ class ProjectAdminIntegrationTest {
         catalog.changeCategoryStatus("CAT_002_001", CatalogEntityStatus.ACTIVE, 1L);
         catalog.createSpu(new ProductCatalogCommandService.CreateSpuCommand(
                 "SPU_001", "BRD_001", "CAT_002_001",
-                "MOVIE", "MOVIE", "MOVIE_TICKET",
+                "MOVIE", "EQUITY_PRODUCT", "MOVIE_TICKET",
                 "电影票", null, null, null, 1L));
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 "SKU_001_100", "SPU_001", "电影票 100", FulfillmentType.DIRECT_RECHARGE.name(),
@@ -1108,7 +1251,7 @@ class ProjectAdminIntegrationTest {
                 null, 1, "ENTERPRISE", null, "MONTHLY", 7, List.of(), List.of(),
                 LocalDateTime.of(2026, 9, 1, 9, 30), null, legalEntity, creditCode, "李四", "13900139000",
                 "上海市浦东新区", "测试银行", "6222021234567890",
-                null, null, null, null, List.of(), List.of(), List.of("MOVIE"), List.of("MOVIE"),
+                null, null, null, null, List.of(), List.of(), List.of("MOVIE"), List.of("EQUITY_PRODUCT"),
                 0L, 1L, "project-admin-it");
     }
 
@@ -1159,7 +1302,7 @@ class ProjectAdminIntegrationTest {
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogIdentityProbe.class,
             ProjectAdminCommandService.class, ProjectAdminQueryService.class,
             ProjectListingCommandService.class, ProjectListingQueryService.class, ProjectListingPriceSource.class,
-            GenericBatchPricingService.class})
+            GenericBatchPricingService.class, MoviePricingService.class})
     static class TestConfiguration {
         @Bean
         ObjectMapper objectMapper() {

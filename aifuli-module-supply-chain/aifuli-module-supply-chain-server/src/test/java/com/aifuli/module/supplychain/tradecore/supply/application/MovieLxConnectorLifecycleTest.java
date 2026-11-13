@@ -79,6 +79,15 @@ class MovieLxConnectorLifecycleTest {
 
     @BeforeEach
     void prepareServices() {
+        org.mockito.Mockito.lenient().when(pricingMapper.selectProductTypeBySkuId(org.mockito.ArgumentMatchers.any())).thenReturn("EQUITY_PRODUCT");
+        // 纯Mockito Mapper不会扫描表元数据，独立运行也必须能构造真实发布Wrapper。
+        // 设计见docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#pro106-r2独立单测验证2026-11-11已批准。
+        var configuration = new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        for (Class<?> entity : List.of(StatusMappingDefinitionDO.class,
+                SupplierErrorCodeMapDO.class, SupplierConnectorDO.class)) {
+            com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                    new org.apache.ibatis.builder.MapperBuilderAssistant(configuration, ""), entity);
+        }
         validation = new ConnectorValidationService(databaseClock, connectorMapper, versionMapper,
                 credentialSlotMapper, statusMappingMapper, errorCodeMapMapper, metadataRegistry,
                 new ClosedJsonSchemaValidator(json), List.of(), endpointPolicy, recordService,

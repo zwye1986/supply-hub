@@ -271,8 +271,9 @@ public class BuyerAdminController {
                     + "页面「按分销价=销售建议价」须显式传 EQUAL_L1，覆盖值取当前 L1 结算分，不是 C 端销售建议价。"
                     + "CUSTOM 为 round(L1结算分 × percent / 100) + amountCents，结果必须大于 0，否则 L2_OVERRIDE_INVALID。"
                     + "displayThresholdPercent 省略则落空；传入须为 0～100 的整数，越界同样 L2_OVERRIDE_INVALID。"
-                    + "行内 pricing 省略时只关联并继承商品默认定价；传入时与关联处在同一事务，"
-                    + "字段与批量保存分销商通用定价相同。任一条缺少平台默认定价则整单回滚，返回 PLATFORM_DEFAULT_PRICING_MISSING。"
+                    + "标准商品行内 pricing 省略时只关联并继承商品默认定价；传入时与关联处在同一事务，"
+                    + "缺少标准商品平台默认定价则整批回滚。电影商品省略 pricing 时只关联、尚未完成定价；"
+                    + "首次传入时须完整配置五组规则，并在同一事务生成采购商同 SPU 的电影模板，不创建标准定价或受理目录。"
                     + "编号 BPD_。已存在未移除行返回 BUYER_PRODUCT_DUPLICATE；已移除同行复活而非插入。金额单位 CNY 分。")
     public CommonResult<com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogSaveRespVO> addProducts(
             @Parameter(description = "采购商永久业务编码", example = "BYR_01ABC") @PathVariable String buyerCode,
@@ -306,7 +307,7 @@ public class BuyerAdminController {
     @PostMapping("/{buyerCode}/products/pricing/preview")
     @PreAuthorize(BUYER_QUERY_EXPRESSION)
     @Operation(summary = "批量试算分销商通用定价",
-            description = "只读试算当前分销商作用域内的分销价、销售价、服务费与利润隐藏；税务仅校验展示属性，不参与金额计算。")
+            description = "只读试算当前分销商作用域内的标准商品价格；电影商品须使用电影模板试算接口。税务仅校验展示属性，不参与金额计算。")
     public CommonResult<List<PricingPreview>> previewProductPricing(
             @Parameter(description = "采购商永久业务编码") @PathVariable String buyerCode,
             @Valid @RequestBody BuyerProductBatchPricingReqVO request) {
@@ -318,7 +319,7 @@ public class BuyerAdminController {
     @PreAuthorize(BUYER_UPDATE_EXPRESSION)
     @Operation(summary = "批量保存分销商通用定价",
             description = "仅更新路径分销商下选中商品的通用定价版本；单事务全量成功或回滚，税务仅用于结算展示。"
-                    + "保存确认提交后刷新受影响自动目录并返回逐目录结果。")
+                    + "保存确认提交后刷新受影响自动目录并返回逐目录结果；电影商品须使用电影模板接口，混入电影行则整批拒绝。")
     public CommonResult<com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogSaveRespVO> updateProductPricing(
             @Parameter(description = "采购商永久业务编码") @PathVariable String buyerCode,
             @Valid @RequestBody BuyerProductBatchPricingReqVO request) {
@@ -570,12 +571,12 @@ public class BuyerAdminController {
                 example = "20")
         private Integer displayThresholdPercent;
         @Valid
-        @Schema(description = "一并写入的分销商通用定价。省略则只关联并继承商品默认定价；传入时与关联同一事务")
+        @Schema(description = "同行保存的五组定价。标准商品省略时继承商品默认；电影商品首次配置须五组完整覆盖并生成采购商电影模板，省略则仅关联。均与选品同事务")
         private BuyerProductCreatePricingReqVO pricing;
     }
 
     @Data
-    @Schema(description = "新增分销商品时的通用定价覆盖。语义与批量保存分销商通用定价相同，不含商品编码")
+    @Schema(description = "选品行内五组配置。标准商品为通用继承/覆盖；电影首次采购商配置须完整，项目专属配置从采购商模板快照合并；不含商品编码")
     public static class BuyerProductCreatePricingReqVO {
         @Schema(description = "true时继承商品默认分销价")
         private boolean distributionInherited;

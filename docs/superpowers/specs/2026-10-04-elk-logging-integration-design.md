@@ -258,6 +258,14 @@ public class TraceRequestInterceptor implements RequestInterceptor {
 
 **验收与证据**：先用现有生产实现取得行为 RED（不是编译/fixture 错误），再最小修复 GREEN。测试调用真实 WebFilter/AccessLogFilter，通过真实 `LoggingEventCompositeJsonEncoder` 和 `%mdc{traceId}` 编码生产日志事件并解析顶层 JSON；覆盖成功、异步异常、取消、`publishOn/subscribeOn`、并发编号隔离、完整 MDC 恢复、onSubscribe/request/cancel、单值响应头最终提交及 Hook 独立生命周期。敏感路径保持现有凭据测试，并增加取消场景。Maven 使用固定 SHA archive 的 scratch 无旧 target 独占副本、`-pl aifuli-gateway -am`，归档命令、原始 RED/GREEN XML 与受测文件 SHA-256。此证据只证明本地网关行为和编码，不声称真实 Gateway→微服务→Logstash/ES 联调。
 
+### 4.4 网关 HTTP 状态异常分级（2026-11-12）
+
+生产 `/actuator/health`、`/actuator/gateway/routes` 在无 Actuator 端点的制品上进入静态资源兜底并抛出 `NoResourceFoundException`（属于 `ResponseStatusException`）；订单未匹配路由同样返回 404。这些请求拒绝不应被记录为未处理系统故障。`GlobalExceptionHandler` 对 4xx 状态只记录一次单行 WARN（动作、路径、方法及状态），不附异常对象；非 4xx 的既有 ERROR 分支保持，普通路径保留系统故障堆栈。标准订单和华昇回调继续使用既有安全路径，不输出 query、正文或异常 reason/cause，响应继续通用“请求失败”与 `Cache-Control: no-store`。不改变现有 HTTP 200 + CommonResult 的响应契约，不改 Reactor MDC Hook，也不为消除 404 擅自添加或公开 Actuator。
+
+验证使用真实处理器，覆盖静态资源 404、普通状态 405、敏感路径 404、503 和非状态系统异常对照；核对业务码、单值 trace-id、WARN/ERROR 与堆栈，以及既有敏感输出保护。生产健康检查沿用现有 TCP 与启动日志，HTTP 200 但 CommonResult.code=404 不是健康通过；生产配置发布或网关制品替换、重启另行审批。
+
+2026-11-12 用户后续明确授权生产发布及重启，pro106 Gateway 已于 20:40:08（北京时间）更新启动并 healthy。候选以原生产 JAR 为基线，仅替换异常处理类和 application.yaml，保留生产 Nacos 3.1.0 等全部依赖；同一候选完成 44 项回归及 27 次本地真实 HTTP 验证。生产探针确认订单负例及两个 Actuator 404 共八条单行 WARN，带对应 traceId，无本次 NoResourceFoundException 堆栈；未公开 Actuator、未改变 TCP 健康检查，未重启其他容器。实际证据见 `docs/集成测试.md` 的“2026-11-12 生产 Gateway 路由修正、制品发布与重启验收”；不扩展为全系统 ELK 验收。
+
 ---
 
 ## 5. Logback 配置模板与 Appender 规格

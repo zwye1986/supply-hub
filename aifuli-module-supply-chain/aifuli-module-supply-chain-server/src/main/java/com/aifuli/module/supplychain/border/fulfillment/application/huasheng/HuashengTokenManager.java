@@ -46,7 +46,7 @@ import java.util.function.LongSupplier;
  * <p>设计路径与章节锚点：
  * docs/superpowers/specs/2026-10-04-huasheng-http-token-parser-design.md#182-复合身份材料指纹与缓存条目ad-a5-02--ad-a5-04、§8.1、§8.2。
  */
-public class HuashengTokenManager {
+public class HuashengTokenManager implements HuashengTokenProvider {
 
     private final HuashengTokenCachePort cachePort;
     private final HuashengRequestBuilder requestBuilder;
@@ -251,5 +251,23 @@ public class HuashengTokenManager {
      */
     public boolean invalidateIfGeneration(HuashengTokenIdentity identity, long generation) {
         return cachePort.invalidateIfGeneration(identity, generation);
+    }
+
+    /** 在应用端口投影内部失败，不把受保护载体暴露给基础设施。见单一Token管理设计§1。 */
+    @Override
+    public HuashengTokenEntry getToken(HuashengAuthorizedCallContext context) {
+        HuashengInternalAttempt<HuashengTokenEntry> attempt = acquireToken(context);
+        if (attempt instanceof HuashengInternalAttempt.Parsed<HuashengTokenEntry> parsed) return parsed.value();
+        throw HuashengProtocolException.fromDiagnostics(
+                com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengDiagnosticProjector.toSafeDiagnostics(
+                        ((HuashengInternalAttempt.Failed<HuashengTokenEntry>) attempt).failure()));
+    }
+
+    /** DIRECT沿用代次条件失效；CARDSHOP由旧卡管执行失败版本判断，见单一Token管理设计§2。 */
+    @Override
+    public HuashengTokenEntry refreshAfterRejection(
+            HuashengAuthorizedCallContext context, HuashengTokenEntry rejectedEntry) {
+        invalidateIfGeneration(context.toTokenIdentity(), rejectedEntry.generation());
+        return getToken(context);
     }
 }

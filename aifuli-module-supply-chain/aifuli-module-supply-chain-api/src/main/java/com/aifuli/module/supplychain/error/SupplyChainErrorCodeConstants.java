@@ -309,6 +309,18 @@ public interface SupplyChainErrorCodeConstants {
     /** 当日永久预留容量不足；次日或容量问题处理后使用原幂等键重试。 */
     ErrorCode ORDER_NO_CAPACITY_EXHAUSTED = error(1_050_001_181, "当日订单编号可预留容量不足");
 
+    /** 电影三表定价与模板继承错误，设计见电影定价设计 §7（2026-11-10）。 */
+    ErrorCode MOVIE_PRICING_TEMPLATE_NOT_FOUND = error(1_050_001_182, "电影定价模板不存在");
+    ErrorCode MOVIE_PRICING_PARENT_REQUIRED = error(1_050_001_183, "所属采购商必须有同电影SPU的可用定价模板");
+    ErrorCode MOVIE_PRICING_SCOPE_INVALID = error(1_050_001_184, "电影定价模板归属或服务商品不匹配");
+    ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_185, "电影定价模板已变化，请刷新后重试");
+    ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_186, "电影定价规则不合法：{}");
+    ErrorCode MOVIE_PRICING_USE_TEMPLATE = error(1_050_001_187, "电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价");
+    ErrorCode MOVIE_PRICING_VERSION_INVALID = error(1_050_001_188, "电影模板版本缺失、未发布或内容不完整");
+    ErrorCode MOVIE_PRICING_PRODUCT_NOT_SELECTED = error(1_050_001_189, "采购商或项目尚未开通该电影服务商品");
+    /** 有选品或供给引用时禁止跨电影定价边界改类型，避免绕过采购商模板准入。 */
+    ErrorCode MOVIE_PRICING_TYPE_CHANGE_BLOCKED = error(1_050_001_190, "商品已有供给或选品引用，不能在电影与非电影类型之间切换");
+
     Map<Integer, RetryDirective> RETRY_DIRECTIVES = Map.ofEntries(
             entry(BUYER_CATALOG_CODE_CONFLICT, RetryDirective.DO_NOT_RETRY),
             entry(BUYER_CATALOG_AUTO_MANAGED, RetryDirective.DO_NOT_RETRY),

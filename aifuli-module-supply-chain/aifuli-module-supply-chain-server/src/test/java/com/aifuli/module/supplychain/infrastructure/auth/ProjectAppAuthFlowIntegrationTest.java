@@ -29,6 +29,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.client.RestTemplate;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.MySQLContainer;
 
 import javax.sql.DataSource;
@@ -65,6 +66,11 @@ class ProjectAppAuthFlowIntegrationTest {
             .withUsername("supply_chain")
             .withPassword("supply_chain");
     private static final String EXTERNAL_JDBC_URL = System.getProperty("supply-chain.test.jdbc-url");
+    /** 一次性容器的合成凭证，不读取任何环境凭证。 */
+    private static final String REDIS_TEST_PASSWORD = "project-auth-redis-it";
+    private static final GenericContainer<?> REDIS =
+            new GenericContainer<>("redis:7.4").withExposedPorts(6379)
+                    .withCommand("redis-server", "--requirepass", REDIS_TEST_PASSWORD);
 
     /** 测试持有的原始主密钥字节；正常结束与异常启动均清零。 */
     private static final byte[] MASTER_KEY = Base64.getDecoder()
@@ -122,7 +128,18 @@ class ProjectAppAuthFlowIntegrationTest {
             if (EXTERNAL_JDBC_URL == null) {
                 MYSQL.start();
             }
+            REDIS.start();
             server = new SpringApplicationBuilder(SupplyChainServerApplication.class, IdentityKeyTestConfiguration.class)
+                    // 与StandardProjectHttpClosureIntegrationTest一致，只自动扫描生产组件；
+                    // 本类显式提供的身份端口仍装配，不扫描其它测试中的mock和重复Controller。
+                    .initializers(context -> context.getBeanFactory().registerSingleton("authFixtureTypeExcludeFilter",
+                            new org.springframework.boot.context.TypeExcludeFilter() {
+                                @Override
+                                public boolean match(org.springframework.core.type.classreading.MetadataReader reader,
+                                                     org.springframework.core.type.classreading.MetadataReaderFactory factory) {
+                                    return reader.getResource().toString().contains("/test-classes/");
+                                }
+                            }))
                     .run(commandLineArguments());
             assertThat(server).isInstanceOf(WebServerApplicationContext.class);
             WebServerApplicationContext webServer = (WebServerApplicationContext) server;
@@ -418,7 +435,7 @@ class ProjectAppAuthFlowIntegrationTest {
     }
 
     @Test
-    void suspendedStandardQueryCannotBypassDisabledCapability() {
+    void disabledCapabilityAllowsOnlyHistoryQueryForSuspendedProject() {
         jdbc.update("""
                 INSERT INTO sc_project_capability(
                     id, project_id, capability_code, status, version, created_at, updated_at)
@@ -427,7 +444,23 @@ class ProjectAppAuthFlowIntegrationTest {
                 ProjectAuthStatus.SUSPENDED.code());
         try {
             jdbc.update("UPDATE sc_buyer_project SET status = ? WHERE id = ?", ProjectAuthStatus.SUSPENDED.code(), PROJECT_ID);
-            assertStandardQueryRejectedWithoutNonce(CURRENT_KEY_VERSION, "disabled-capability");
+            // 10-12能力设计§3保留历史摘要；合法请求须进入真实业务层，不以400证明通过鉴权。
+            String nonce = unique("nonce-disabled-capability-history");
+            CommonResult<?> query = postSigned(ProjectAuthOperations.STANDARD_ORDERS_PATH + "/query",
+                    json(Map.of("buyerOrderNo", "MISSING-HISTORY-ORDER")), projectCredentials(CURRENT_KEY_VERSION),
+                    System.currentTimeMillis(), nonce);
+            assertThat(query.getCode()).isEqualTo(
+                    com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLY_CHAIN_ORDER_NOT_FOUND.getCode());
+            assertNonceRows(nonce, 1L);
+            for (var operation : standardOperations().filter(op ->
+                    !ProjectAuthOperations.STANDARD_ORDER_QUERY.equals(op.operationCode())
+                    && !ProjectAuthOperations.STANDARD_ORDER_QUERY_V2.equals(op.operationCode())).toList()) {
+                String rejectedNonce = unique("nonce-disabled-capability-write");
+                CommonResult<?> rejected = postSigned(operation.path(), "{}".getBytes(StandardCharsets.UTF_8),
+                        projectCredentials(CURRENT_KEY_VERSION), System.currentTimeMillis(), rejectedNonce);
+                assertThat(rejected.getCode()).isEqualTo(BUYER_AUTH_INVALID.getCode());
+                assertNonceRows(rejectedNonce, 0L);
+            }
         } finally {
             jdbc.update("UPDATE sc_buyer_project SET status = ? WHERE id = ?", ProjectAuthStatus.ENABLED.code(), PROJECT_ID);
             jdbc.update("DELETE FROM sc_project_capability WHERE id = ?", STANDARD_CAPABILITY_ID);
@@ -607,7 +640,8 @@ class ProjectAppAuthFlowIntegrationTest {
     /**
      * 高优先级启动参数隔离本机 local profile 与固定端口，同时禁用本门禁无关的注册中心、监控、
      * 文档、定时器、Outbox、渠道 RPC 及本门禁不覆盖的租户子系统。项目认证 nonce 使用 MySQL，
-     * 因此不应为了租户缓存装配伪造 Redis Bean。数据源与主密钥同样不能被 application-local 覆盖。
+     * 发号依赖使用本类独占的真实Redis，不伪造Redis Bean；nonce仍存MySQL。
+     * 数据源、Redis地址及主密钥不能被application-local覆盖。
      * 详见 {@code docs/superpowers/specs/2026-08-23-project-app-auth-design.md#9-测试门禁}。
      */
     private static String[] commandLineArguments() {
@@ -623,12 +657,12 @@ class ProjectAppAuthFlowIntegrationTest {
                 "--spring.boot.admin.client.enabled=false",
                 "--aifuli.tenant.enable=false",
                 "--spring.data.redis.repositories.enabled=false",
-                "--spring.autoconfigure.exclude="
-                        + "org.redisson.spring.starter.RedissonAutoConfigurationV2,"
-                        + "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,"
-                        + "org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration,"
-                        + "com.aifuli.framework.redis.config.AifuliRedisAutoConfiguration,"
-                        + "com.aifuli.framework.redis.config.AifuliCacheAutoConfiguration",
+                "--spring.data.redis.host=" + REDIS.getHost(),
+                "--spring.data.redis.port=" + REDIS.getMappedPort(6379),
+                "--spring.data.redis.database=0",
+                "--spring.data.redis.password=" + REDIS_TEST_PASSWORD,
+                "--aifuli.supply-chain.order-no.env=test",
+                "--aifuli.supply-chain.order-no.scope=project-app-auth-it",
                 "--springdoc.api-docs.enabled=false",
                 "--springdoc.swagger-ui.enabled=false",
                 "--knife4j.enable=false",
@@ -696,6 +730,11 @@ class ProjectAppAuthFlowIntegrationTest {
                 server.close();
                 server = null;
             }
+        } catch (Throwable failure) {
+            firstFailure = appendCleanupFailure(firstFailure, failure);
+        }
+        try {
+            if (REDIS.isRunning()) REDIS.stop();
         } catch (Throwable failure) {
             firstFailure = appendCleanupFailure(firstFailure, failure);
         }

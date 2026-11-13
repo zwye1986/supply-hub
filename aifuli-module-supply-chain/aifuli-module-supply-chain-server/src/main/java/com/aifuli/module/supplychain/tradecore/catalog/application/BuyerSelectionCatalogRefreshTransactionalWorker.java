@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+
 import com.aifuli.module.supplychain.infrastructure.configuration.BuyerSelectionCatalogProperties;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
@@ -122,11 +124,13 @@ public class BuyerSelectionCatalogRefreshTransactionalWorker {
                 && product.getStatus() == BuyerProductStatus.ACTIVE.getCode();
         PlatformSkuDO sku = skuMapper.selectById(listing.getPlatformSkuId());
         PlatformSpuDO spu = sku == null || sku.getSpuId() == null ? null : spuMapper.selectById(sku.getSpuId());
-        boolean sellable = sku != null && sku.getStatus() != null
+        // 电影模板没有标准CARD结算版本，历史AUTO身份也不得通过通用目录发布。
+        boolean movie = spu != null && MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType());
+        boolean sellable = !movie && sku != null && sku.getStatus() != null
                 && sku.getStatus() == CatalogEntityStatus.ACTIVE.getCode()
                 && spu != null && spu.getStatus() != null
                 && spu.getStatus() != CatalogEntityStatus.ARCHIVED.getCode();
-        CurrentSupplyEligibilityReader.BuyerEligibility eligibility = productActive
+        CurrentSupplyEligibilityReader.BuyerEligibility eligibility = productActive && !movie
                 ? eligibilityReader.readBuyer(listing.getBuyerProductId()) : null;
 
         Decision decision = decide(listing.getBuyerProductId(), productActive, sellable, price, eligibility, operatorId);

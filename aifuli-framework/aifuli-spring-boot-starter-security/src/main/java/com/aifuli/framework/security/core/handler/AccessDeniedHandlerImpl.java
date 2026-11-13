@@ -4,6 +4,7 @@ import com.aifuli.framework.common.exception.enums.GlobalErrorCodeConstants;
 import com.aifuli.framework.common.pojo.CommonResult;
 import com.aifuli.framework.security.core.util.SecurityFrameworkUtils;
 import com.aifuli.framework.common.util.servlet.ServletUtils;
+import com.aifuli.framework.web.core.util.WebFrameworkUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.web.access.AccessDeniedHandler;
@@ -22,6 +23,9 @@ import static com.aifuli.framework.common.exception.enums.GlobalErrorCodeConstan
  *
  * 补充：Spring Security 通过 {@link ExceptionTranslationFilter#handleAccessDeniedException(HttpServletRequest, HttpServletResponse, FilterChain, AccessDeniedException)} 方法，调用当前类
  *
+ * 直接安全响应同时向访问审计传递实际拒绝结果，不改变权限或HTTP语义。
+ * 设计见 docs/superpowers/specs/2026-10-04-logging-standardization-spec.md#311-servlet安全拒绝与访问审计业务码2026-11-11。
+ *
  * @author 芋道源码
  */
 @Slf4j
@@ -35,7 +39,9 @@ public class AccessDeniedHandlerImpl implements AccessDeniedHandler {
         log.warn("[commence][访问 URL({}) 时，用户({}) 权限不够]", request.getRequestURI(),
                 SecurityFrameworkUtils.getLoginUserId(), e);
         // 返回 403
-        ServletUtils.writeJSON(response, CommonResult.error(FORBIDDEN));
+        CommonResult<?> result = CommonResult.error(FORBIDDEN);
+        WebFrameworkUtils.setCommonResult(request, result);
+        ServletUtils.writeJSON(response, result);
     }
 
 }

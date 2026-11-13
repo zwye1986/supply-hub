@@ -22,6 +22,8 @@
 
 ### 数据库账号与渠道选择落地（2026-09-29）
 
+供应链侧真实 MySQL 配置读取测试只装配独立数据源、凭证解析器和配置读取服务，显式关闭 Nacos Config、Discovery 及导入检查，防止测试因独立配置名未声明 `spring.config.import` 而在访问临时库前失败；运行态 Nacos 导入与鉴权保持既定配置。该隔离仅用于测试，不替代发布后的服务启动与 RPC 鉴权验收。
+
 本节覆盖下方历史过渡方案。本次按已入库数据接入，不新增表或字段：`adapter_config_json` 的封闭字段为 `appId/channel/accountRef/minRequestIntervalMs`，JC 另含 `deliverMinutes`；明确将 appId 映射到 JC partnerCode、JY X-Ca-Key、LX app_id，merchant_account 保持原语义。适配类型为 MOVIE_JC_V1/MOVIE_JY_V1/MOVIE_LX_V1。
 
 电影每轮从动态 Environment 读取逗号分隔的 `movie.supply.enabled-channels`（如 `JC,JY,LX`）；缺省或空串代表全部不采集，未知渠道/重复渠道报错。渠道在该轮固定，更新在下轮生效。旧 accounts 配置不再消费。
@@ -265,6 +267,12 @@ LX 只接受 HTTP 2xx、`code=200` 且 `data` 非 null 的响应，不要求不�
 - 这次补齐适配器及通用流程对其契约的支持，不新增连接器版本编辑接口，不将现有已发布版本改写为草稿，也不执行凭据迁移、数据库修复、Nacos 发布或供应商调用。当前 LX 旧版本若缺正确凭据项或快照，配置 RPC 仍应明确拒绝；完整的原连接器新版本切换属于后续版本管理流程，不能用重复连接器或直接改状态替代。
 
 验证覆盖 Spring 元数据发现、真实查询服务的版本详情 HTTP 回归、封闭 Schema 正反例、凭据绑定限制及只读映射发布条件；同步维护 `docs/集成测试.md`。不涉及 DDL、RPC 注册、事务管理器或安全配置变更，保留八进程边界。按用户要求本轮不运行构建，自动化代码、静态检查与实机验收分别记录，未执行的门禁不得记为通过。
+
+#### pro106 R2独立单测验证（2026-11-11已批准）
+
+上述“不运行构建”保留为原轮历史约束；本轮用户另批仅测试修复与本地复验，范围见`docs/superpowers/plans/2026-11-10-pro106-x6-services.md`§21.4。MovieLxConnectorLifecycleTest使用纯Mockito Mapper，必须自行初始化发布路径所需StatusMappingDefinitionDO、SupplierErrorCodeMapDO及SupplierConnectorDO的真实MyBatis表元数据，不能依赖其它集成测试先初始化全局缓存。沿用现有SupplierPricingDependencyEventTest模式，不改变生产发布逻辑或任何发布/拒绝断言。
+
+分别在原客户端3.0.3与候选3.1.0独立新JVM中运行全部七项，再执行正常供应链单测/契约/架构及集成门禁；不以同JVM预热后的通过替代独立验证。只修改该测试及必要文档，不改正式依赖、SQL/checksum或生产配置，不连接生产、发布镜像、恢复服务、提交或推送。结果与未执行项同步记录于`docs/集成测试.md`。
 
 ### 电影密钥读取局部调整（2026-10-08）
 

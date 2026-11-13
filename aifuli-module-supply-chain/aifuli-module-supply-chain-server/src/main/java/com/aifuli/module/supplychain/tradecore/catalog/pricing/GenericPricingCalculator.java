@@ -90,7 +90,8 @@ public final class GenericPricingCalculator {
         return cents.longValueExact();
     }
 
-    private static void validate(PricingConfig config) {
+    /** 完整规则校验供电影模板发布复用，保持通用公式校验同源。 */
+    public static void validate(PricingConfig config) {
         validateFormula(config.distributionRule());
         validateFormula(config.salesRule());
         validatePercentage(config.serviceFeeRule().percentage());

@@ -103,11 +103,14 @@ class TimerOutboxInboxIntegrationTest {
             outbox.appendLocal("TEST_AGG", "AGG-1", 0, "TEST_EVENT", RecordingDispatchHandler.TARGET,
                     Map.of("hello", "world"), "trace-1", null, null,
                     java.time.LocalDateTime.now(java.time.ZoneOffset.UTC));
-            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                    assertThat(dispatch.count.get()).isEqualTo(1));
-            assertThat(jdbc.queryForObject(
-                    "SELECT status FROM sc_outbox_event WHERE event_type='TEST_EVENT'", Short.class))
-                    .isEqualTo((short) 40);
+            // 回调计数先于发布事务提交，须共同等待；验证约定见
+            // docs/superpowers/specs/2026-08-07-supply-chain-phase1-detailed-design.md#17-测试与发版门禁。
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                assertThat(dispatch.count.get()).isEqualTo(1);
+                assertThat(jdbc.queryForObject(
+                        "SELECT status FROM sc_outbox_event WHERE event_type='TEST_EVENT'", Short.class))
+                        .isEqualTo((short) 40);
+            });
 
             byte[] eventBytes = "payload".getBytes(java.nio.charset.StandardCharsets.UTF_8);
             InboxService.InboxAttempt first = inbox.tryStart("test-consumer", "EVT-1", eventBytes, "trace-1");

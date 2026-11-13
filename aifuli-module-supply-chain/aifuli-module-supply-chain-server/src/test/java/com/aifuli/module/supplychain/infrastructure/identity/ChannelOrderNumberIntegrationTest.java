@@ -103,6 +103,13 @@ class ChannelOrderNumberIntegrationTest {
                     + " VALUES (?,?,'CNY',0,0,10,0,NOW(3),NOW(3))",
                 "ACC" + id,
                 id);
+        // 项目归属是到店资金冻结的前置契约；本用例由项目所属采购商自行结算。
+        jdbc.update("""
+                INSERT INTO sc_buyer_project(
+                    id,project_code,project_name,buyer_id,catalog_mode,settlement_buyer_id,
+                    status,version,created_at,updated_at)
+                VALUES (?,?,'渠道发号项目',?,'INDEPENDENT',?,10,0,NOW(3),NOW(3))
+                """, id, "PRJ" + id, id, id);
         jdbc.update(
                 "INSERT INTO"
                     + " sc_supplier(id,supplier_code,supplier_name,short_name,supplier_type,status,version,created_at,updated_at)"

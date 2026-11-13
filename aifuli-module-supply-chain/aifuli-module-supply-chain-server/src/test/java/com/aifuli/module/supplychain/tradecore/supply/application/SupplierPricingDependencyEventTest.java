@@ -68,6 +68,8 @@ class SupplierPricingDependencyEventTest {
 
     @org.junit.jupiter.api.BeforeEach
     void initializeMappingMetadata() {
+        // 本类验证标准SKU批次根锁，显式提供类型以维持原升序锁断言。
+        lenient().when(pricingMapper.selectProductTypeBySkuId(any())).thenReturn("EQUITY_PRODUCT");
         org.springframework.test.util.ReflectionTestUtils.setField(supplierService, "pricingMapper", pricingMapper);
         org.springframework.test.util.ReflectionTestUtils.setField(connectorService, "pricingMapper", pricingMapper);
         org.springframework.test.util.ReflectionTestUtils.setField(supplierService, "shelfService", shelfService);

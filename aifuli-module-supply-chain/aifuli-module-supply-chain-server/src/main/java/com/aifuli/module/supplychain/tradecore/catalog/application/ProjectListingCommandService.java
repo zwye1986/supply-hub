@@ -74,6 +74,8 @@ public class ProjectListingCommandService {
     private final BusinessNoGenerator businessNoGenerator;
     private final SettlementPriceResolver settlementPriceResolver;
     private final GenericBatchPricingService genericPricingService;
+    /** 电影项目仅保存选品身份和模板，见电影定价设计§7。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public List<String> addProducts(String projectCode, List<ListingLine> lines, Long operatorId) {
@@ -82,7 +84,23 @@ public class ProjectListingCommandService {
         if (lines == null || lines.isEmpty()) {
             throw new IllegalArgumentException("At least one SKU is required");
         }
-        BuyerProjectDO project = requireProjectForUpdate(projectCode);
+        // 电影模板按采购商行锁串行化，电影批次不得先持有项目行锁。
+        List<PlatformSkuDO> movieSkus = lines.stream().map(ListingLine::platformSkuCode)
+                .filter(java.util.Objects::nonNull).map(String::trim).map(skuMapper::selectByCode)
+                .filter(java.util.Objects::nonNull).filter(moviePricingService::isMovieSku).toList();
+        BuyerProjectDO project = movieSkus.isEmpty() ? requireProjectForUpdate(projectCode) : requireProject(projectCode);
+        // 先锁采购商模板，再锁项目，最后才可进入标准根锁；行内 saveProject 重入已持有的项目锁。
+        for (PlatformSkuDO movieSku : movieSkus) {
+            moviePricingService.requireBuyerTemplate(project.getBuyerId(), movieSku.getSpuId());
+        }
+        if (!movieSkus.isEmpty()) {
+            // 锁前读仅定位采购商；锁后必须核验归属未变，防止拿旧采购商模板替新采购商开通电影。
+            BuyerProjectDO lockedProject = requireProjectForUpdate(projectCode);
+            if (!java.util.Objects.equals(project.getBuyerId(), lockedProject.getBuyerId())) {
+                throw exception(PROJECT_NOT_FOUND);
+            }
+            project = lockedProject;
+        }
         String buyerCode = null;
         if (project.getBuyerId() != null) {
             BuyerDO buyer = buyerMapper.selectById(project.getBuyerId());
@@ -101,9 +119,6 @@ public class ProjectListingCommandService {
             }
             String listingCode = addOrRevive(project, line, operatorId, now);
             codes.add(listingCode);
-            if (line.pricingOverrides() != null) {
-                genericPricingService.saveProject(projectCode, List.of(listingCode), line.pricingOverrides(), operatorId);
-            }
         }
         return codes;
     }
@@ -138,6 +153,7 @@ public class ProjectListingCommandService {
             if (sku == null) {
                 throw exception(PROJECT_SKU_NOT_IN_BUYER_CATALOG);
             }
+            rejectMovieSku(sku);
             PriceBasis basis = priceSource.resolve(product);
             if (basis.distributionCents() == null || basis.distributionSource() == null
                     || basis.generic() && basis.platformBaseCents() == null) {
@@ -193,6 +209,13 @@ public class ProjectListingCommandService {
 
     private String addOrRevive(BuyerProjectDO project, ListingLine line, Long operatorId, LocalDateTime now) {
         BuyerProductDO product = requireLiveBuyerProduct(project.getBuyerId(), line.platformSkuCode());
+        PlatformSkuDO sku = skuMapper.selectById(product.getPlatformSkuId());
+        if (moviePricingService.isMovieSku(sku)) {
+            if (line.l3AdjustMode() != null && line.l3AdjustMode() != L3AdjustMode.FOLLOW_L2) {
+                throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+            }
+            return selectMovieListing(project, product, sku, line.pricingOverrides(), operatorId, now);
+        }
         L3AdjustMode mode = line.l3AdjustMode() == null ? L3AdjustMode.FOLLOW_L2 : line.l3AdjustMode();
         ProjectListingDO existing = listingMapper.selectByProjectAndBuyerProduct(project.getId(), product.getId());
         if (existing != null) {
@@ -206,6 +229,9 @@ public class ProjectListingCommandService {
             publishVersion(existing, product, mode, line.percent(), line.amountCents(), operatorId, now);
             ensureUnpricedIdentity(existing.getId(), now);
             eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(existing.getId(), operatorId, restoreInheritance));
+            if (line.pricingOverrides() != null) {
+                genericPricingService.saveProject(project.getProjectCode(), List.of(existing.getListingCode()), line.pricingOverrides(), operatorId);
+            }
             return existing.getListingCode();
         }
         String code = businessNoGenerator.next(BusinessNoPrefixes.PLT);
@@ -235,12 +261,52 @@ public class ProjectListingCommandService {
             publishVersion(raced, product, mode, line.percent(), line.amountCents(), operatorId, now);
             ensureUnpricedIdentity(raced.getId(), now);
             eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(raced.getId(), operatorId, restoreInheritance));
+            if (line.pricingOverrides() != null) {
+                genericPricingService.saveProject(project.getProjectCode(), List.of(raced.getListingCode()), line.pricingOverrides(), operatorId);
+            }
             return raced.getListingCode();
         }
         publishVersion(listing, product, mode, line.percent(), line.amountCents(), operatorId, now);
         ensureUnpricedIdentity(listing.getId(), now);
         eventPublisher.publishEvent(new ProjectListingPricingInitializationEvent(listing.getId(), operatorId, false));
+        if (line.pricingOverrides() != null) {
+            genericPricingService.saveProject(project.getProjectCode(), List.of(code), line.pricingOverrides(), operatorId);
+        }
         return code;
+    }
+
+    /** 电影身份不发布静态金额版本，继承是否建立专属由模板服务判断。 */
+    private String selectMovieListing(BuyerProjectDO project, BuyerProductDO product, PlatformSkuDO sku,
+                                      ProjectOverrides pricing, Long operatorId, LocalDateTime now) {
+        ProjectListingDO listing = listingMapper.selectByProjectAndBuyerProduct(project.getId(), product.getId());
+        if (listing == null) {
+            listing = ProjectListingDO.builder().listingCode(businessNoGenerator.next(BusinessNoPrefixes.PLT))
+                    .projectId(project.getId()).buyerProductId(product.getId())
+                    .status(ProjectListingStatus.AVAILABLE.getCode()).version(0L)
+                    .createdBy(operatorId).createdAt(now).updatedBy(operatorId).updatedAt(now).build();
+            listingMapper.insert(listing);
+        } else {
+            // updateById忽略null；显式清空历史静态指针并保留原listing身份。
+            int updated = listingMapper.update(null,
+                    new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<ProjectListingDO>()
+                            .eq(ProjectListingDO::getId, listing.getId())
+                            .eq(ProjectListingDO::getVersion, listing.getVersion())
+                            .set(ProjectListingDO::getCurrentVersionId, null)
+                            .set(ProjectListingDO::getStatus, ProjectListingStatus.AVAILABLE.getCode())
+                            .set(ProjectListingDO::getVersion, listing.getVersion() + 1)
+                            .set(ProjectListingDO::getUpdatedBy, operatorId)
+                            .set(ProjectListingDO::getUpdatedAt, now));
+            if (updated != 1) throw exception(PROJECT_LISTING_NOT_FOUND);
+        }
+        moviePricingService.onProjectProductSelected(project.getId(), sku, pricing, operatorId);
+        return listing.getListingCode();
+    }
+
+    /** 旧L3入口统一拒绝电影，避免生成第二套价格规则。 */
+    private void rejectMovieSku(PlatformSkuDO sku) {
+        if (moviePricingService.isMovieSku(sku)) {
+            throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+        }
     }
 
     /**
@@ -267,6 +333,7 @@ public class ProjectListingCommandService {
      */
     private void publishVersion(ProjectListingDO listing, BuyerProductDO product, L3AdjustMode mode,
                                 Integer percent, Long amountCents, Long operatorId, LocalDateTime now) {
+        rejectMovieSku(skuMapper.selectById(product.getPlatformSkuId()));
         FrozenPrice frozen = freeze(product, mode, percent, amountCents);
         List<ProjectListingVersionDO> versions = listingVersionMapper.selectByListingId(listing.getId());
         int versionNo = versions.isEmpty() ? 1 : versions.getLast().getVersionNo() + 1;
