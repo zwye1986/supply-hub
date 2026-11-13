@@ -385,7 +385,7 @@ class SupplyChainAdminMethodSecurityContractTest {
     void adminCanReadRoutingRules() {
         grant(ADMIN);
         assertThatCode(() -> routingRuleController.page(null, null, null, null, null, null,
-                null, null, null, 1, 20)).doesNotThrowAnyException();
+                null, null, null, 1, 20, null)).doesNotThrowAnyException();
         assertThatCode(() -> routingRuleController.get("RR_1")).doesNotThrowAnyException();
     }
 
@@ -408,7 +408,7 @@ class SupplyChainAdminMethodSecurityContractTest {
     void wrongPermissionCannotReadRoutingRules() {
         grant(BUYER_QUERY);
         assertThatThrownBy(() -> routingRuleController.page(null, null, null, null, null, null,
-                null, null, null, 1, 20)).isInstanceOf(AccessDeniedException.class);
+                null, null, null, 1, 20, null)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
@@ -433,6 +433,7 @@ class SupplyChainAdminMethodSecurityContractTest {
         request.setDistributorCodes(List.of("BYR_1"));
         request.setProjectCodes(List.of("PRJ_1"));
         request.setProductTypeCodes(List.of("TELCO"));
+        request.setSkuCodes(List.of("SKU_1"));
         request.setRouteMode("FIXED");
         request.setPrimarySupplierCode("SPL_A");
         request.setSupplierMode("SPECIFIED");
@@ -468,7 +469,8 @@ class SupplyChainAdminMethodSecurityContractTest {
                         new PriorityView("PRICE", RoutingRuleStrategy.PRICE),
                         new PriorityView("COMPOSITE", RoutingRuleStrategy.COMPOSITE)),
                 new WeightView(40, 30, 30),
-                RoutingRuleStatus.ENABLED, "1001", LocalDateTime.now());
+                RoutingRuleStatus.ENABLED, "1001", LocalDateTime.now(),
+                RoutingRuleScopeMode.SPECIFIED, List.of("SKU_1"), 10L, 1L);
     }
 
     private void querySuppliers() {
@@ -648,7 +650,8 @@ class SupplyChainAdminMethodSecurityContractTest {
                 RoutingRuleAdminCommandService routingRuleAdminCommandService) {
             return new RoutingRuleAdminController(
                     routingRuleAdminCommandService,
-                    mock(RoutingRuleAdminQueryService.class));
+                    mock(RoutingRuleAdminQueryService.class),
+                    mock(ProductCatalogQueryService.class));
         }
     }
 }

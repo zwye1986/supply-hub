@@ -17,6 +17,7 @@ import com.aifuli.module.supplychain.routing.application.RoutingRuleStrategy;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.time.LocalDateTime;
@@ -31,6 +32,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -44,7 +46,8 @@ class RoutingRuleAdminControllerTest {
     private final RoutingRuleAdminCommandService commandService = mock(RoutingRuleAdminCommandService.class);
     private final RoutingRuleAdminQueryService queryService = mock(RoutingRuleAdminQueryService.class);
     private final RoutingRuleAdminController controller =
-            new RoutingRuleAdminController(commandService, queryService);
+            new RoutingRuleAdminController(commandService, queryService,
+                    mock(com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class));
 
     private MockedStatic<SecurityFrameworkUtils> securityMock;
 
@@ -60,6 +63,35 @@ class RoutingRuleAdminControllerTest {
     }
 
     @Test
+    void pagePassesOptionalRouteModeToQueryService() throws Exception {
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        for (String mode : List.of("AUTO", "FIXED")) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                    .get("/supply-chain/routing-rules").param("routeMode", mode))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/supply-chain/routing-rules"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+
+        var captor = ArgumentCaptor.forClass(RoutingRuleAdminQueryService.RoutingRulePageQuery.class);
+        verify(queryService, org.mockito.Mockito.times(3)).page(captor.capture());
+        assertThat(captor.getAllValues()).extracting("routeMode")
+                .containsExactly(RoutingRuleRouteMode.AUTO, RoutingRuleRouteMode.FIXED, null);
+    }
+
+    @Test
+    void pageRejectsUnknownRouteModeBeforeQuerying() {
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+
+        assertThatThrownBy(() -> mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .get("/supply-chain/routing-rules").param("routeMode", "UNKNOWN")))
+                .hasCauseInstanceOf(ServiceException.class)
+                .hasStackTraceContaining("允许值：AUTO、FIXED");
+        verifyNoInteractions(queryService);
+    }
+
+    @Test
     void createCallsCommandService() {
         RoutingRuleSaveReqVO request = fixedCreateRequest();
         RoutingRuleView view = sampleView("RR_NEW");
@@ -68,7 +100,34 @@ class RoutingRuleAdminControllerTest {
         CommonResult<RoutingRuleView> result = controller.create(request);
 
         assertThat(result.getData().ruleCode()).isEqualTo("RR_NEW");
-        verify(commandService).create(any(NormalizedRulePatch.class), eq(LOGIN_USER_ID));
+        ArgumentCaptor<NormalizedRulePatch> captor = ArgumentCaptor.forClass(NormalizedRulePatch.class);
+        verify(commandService).create(captor.capture(), eq(LOGIN_USER_ID));
+        assertThat(captor.getValue().skuCodes()).containsExactly("SKU_B", "SKU_A", "SKU_C");
+        assertThat(captor.getValue().primarySupplierCode()).isEqualTo("SPL_A");
+    }
+
+    @Test
+    void updatePassesCompleteNormalizedSelectionAndPathIdentityToCommand() {
+        RoutingRuleSaveReqVO request = fixedCreateRequest();
+        when(commandService.update(eq("RR_EXIST"), any(NormalizedRulePatch.class), eq(LOGIN_USER_ID)))
+                .thenReturn(sampleView("RR_EXIST"));
+
+        CommonResult<RoutingRuleView> result = controller.update("RR_EXIST", request);
+
+        assertThat(result.getData().ruleCode()).isEqualTo("RR_EXIST");
+        ArgumentCaptor<NormalizedRulePatch> captor = ArgumentCaptor.forClass(NormalizedRulePatch.class);
+        verify(commandService).update(eq("RR_EXIST"), captor.capture(), eq(LOGIN_USER_ID));
+        assertThat(captor.getValue().ruleCode()).isEqualTo("RR_EXIST");
+        assertThat(captor.getValue().skuCodes()).containsExactly("SKU_B", "SKU_A", "SKU_C");
+    }
+
+    @Test
+    void createRejectsEmptySkuSelectionBeforeCallingCommand() {
+        RoutingRuleSaveReqVO request = fixedCreateRequest();
+        request.setSkuCodes(List.of());
+        assertThatThrownBy(() -> controller.create(request))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("必须选择至少一个商品");
+        verifyNoInteractions(commandService);
     }
 
     @Test
@@ -93,6 +152,7 @@ class RoutingRuleAdminControllerTest {
         request.setPrimarySupplierCode("SPL_A");
         request.setSupplierMode("SPECIFIED");
         request.setSupplierCodes(List.of("SPL_A"));
+        request.setSkuCodes(List.of(" SKU_B ", "SKU_A", "SKU_B", "SKU_C"));
         request.setStatus("ENABLED");
         request.setPriorities(List.of(
                 priority("1", "STABLE"), priority("2", "PRICE"), priority("3", "COMPOSITE")));
@@ -124,6 +184,7 @@ class RoutingRuleAdminControllerTest {
                         new PriorityView("PRICE", RoutingRuleStrategy.PRICE),
                         new PriorityView("COMPOSITE", RoutingRuleStrategy.COMPOSITE)),
                 new WeightView(40, 30, 30),
-                RoutingRuleStatus.ENABLED, "1001", LocalDateTime.now());
+                RoutingRuleStatus.ENABLED, "1001", LocalDateTime.now(),
+                RoutingRuleScopeMode.SPECIFIED, List.of("SKU_1"), 10L, 1L);
     }
 }

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper">
+    <!-- 设计：2026-11-09-routing-sku-configuration-detailed-design.md §5.1。
+         状态取所属枚举，目录用EXISTS避免重复项目膨胀SKU计数。 -->
+    <sql id="routingOptionsFilter">
+        FROM sc_platform_sku s JOIN sc_platform_spu p ON p.id = s.spu_id
+        WHERE s.status = ${@com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus@ACTIVE.getCode()}
+          AND p.status != ${@com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus@ARCHIVED.getCode()}
+        <include refid="routingCatalogFilter"/>
+        <if test="keyword != null">
+            AND (s.sku_code LIKE CONCAT('%', #{keyword}, '%') OR s.sku_name LIKE CONCAT('%', #{keyword}, '%')
+                OR p.spu_code LIKE CONCAT('%', #{keyword}, '%') OR p.spu_name LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+    </sql>
+    <!-- 候选与保存共用同维并集、跨维交集；状态保留豁免由应用层处理。 -->
+    <sql id="routingCatalogFilter">
+        <if test="buyerIds != null and !buyerIds.isEmpty()">
+            AND EXISTS (SELECT 1 FROM sc_buyer_product bp
+                WHERE bp.platform_sku_id = s.id
+                  AND bp.status = ${@com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus@ACTIVE.getCode()}
+                  AND bp.buyer_id IN
+                  <foreach collection="buyerIds" item="id" open="(" separator="," close=")">#{id}</foreach>)
+        </if>
+        <if test="projectIds != null and !projectIds.isEmpty()">
+            AND EXISTS (SELECT 1 FROM sc_project_listing pl
+                JOIN sc_buyer_product bp ON bp.id = pl.buyer_product_id
+                JOIN sc_buyer_project pr ON pr.id = pl.project_id AND pr.buyer_id = bp.buyer_id
+                WHERE bp.platform_sku_id = s.id
+                  AND bp.status = ${@com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus@ACTIVE.getCode()}
+                  AND pl.status = ${@com.aifuli.module.supplychain.tradecore.buyer.domain.ProjectListingStatus@AVAILABLE.getCode()}
+                  AND pl.project_id IN
+                  <foreach collection="projectIds" item="id" open="(" separator="," close=")">#{id}</foreach>)
+        </if>
+        <if test="productTypes != null and !productTypes.isEmpty()">
+            AND p.product_type IN
+            <foreach collection="productTypes" item="type" open="(" separator="," close=")">#{type}</foreach>
+        </if>
+    </sql>
+    <select id="countRoutingOptions" resultType="long">
+        SELECT COUNT(*) <include refid="routingOptionsFilter"/>
+    </select>
+    <select id="selectRoutingOptionIds" resultType="long">
+        SELECT s.id <include refid="routingOptionsFilter"/>
+        ORDER BY s.sku_code, s.id LIMIT #{pageSize} OFFSET #{offset}
+    </select>
+    <select id="selectRoutingMatchingCodes" resultType="string">
+        SELECT s.sku_code FROM sc_platform_sku s JOIN sc_platform_spu p ON p.id = s.spu_id
+        WHERE s.sku_code IN
+        <foreach collection="skuCodes" item="code" open="(" separator="," close=")">#{code}</foreach>
+        <include refid="routingCatalogFilter"/>
+    </select>
+</mapper>

@@ -124,6 +124,10 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supplier_routing_policy.stability_weight",
                         "sc_supplier_routing_policy.price_weight",
                         "sc_supplier_routing_policy.timeliness_weight",
+                        "sc_supplier_routing_policy_version.stability_weight",
+                        "sc_supplier_routing_policy_version.price_weight",
+                        "sc_supplier_routing_policy_version.timeliness_weight",
+                        "sc_std_routing_rule.product_mode",
                         "sc_supply_chain_order.project_code_snapshot",
                         "sc_supply_chain_order.project_name_snapshot",
                         "sc_std_routing_rule.rule_code",
@@ -184,8 +188,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 001～071及两个历史追加变更；071扩展Case取卡命令与证据，不新增表。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(73L);
+        // 001～072及两个历史追加变更；072扩展SKU范围与版本权重，不新增表。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(74L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",

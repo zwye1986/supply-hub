@@ -902,3 +902,13 @@ databaseChangeLog:
             relativeToChangelogFile: true
             splitStatements: true
             stripComments: false
+  - changeSet:
+      id: 072-routing-sku-version-weights
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 072-routing-sku-version-weights.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false

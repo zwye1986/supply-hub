@@ -272,10 +272,10 @@ class BuyerSelectionCatalogSweepIntegrationTest {
                 "sc_project_listing_version", "sc_project_listing", "sc_buyer_project",
                 "sc_supplier_offer_version", "sc_supplier_offer", "sc_inventory_source",
                 "sc_supplier_connector_version", "sc_supplier_connector", "sc_credential_slot",
-                "sc_supplier", "sc_buyer", "sc_std_routing_rule_scope", "sc_std_routing_candidate",
-                "sc_std_routing_rule", "sc_supplier_routing_policy_version", "sc_supplier_routing_policy")) {
+                "sc_supplier", "sc_buyer")) {
             jdbc.update("DELETE FROM " + table);
         }
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.resetPresetTimeline(jdbc);
         // 每测试重建扫描实例：内存位置与遍历上界不跨测试残留，模拟调度器单实例语义由单元测试覆盖。
         sweepService = new BuyerSelectionCatalogSweepService(listingMapper, refreshService,
                 context.getBean(com.aifuli.module.supplychain.infrastructure.configuration.BuyerSelectionCatalogProperties.class));
@@ -325,9 +325,9 @@ class BuyerSelectionCatalogSweepIntegrationTest {
         BuyerProjectDO project = project("PA" + suffix);
         projectListing(project, now);
         publishRules(List.of(new RoutingPolicyPublicationService.RuleDraft("RA" + suffix, "RA" + suffix,
-                "FIXED", supplier.getSupplierCode(), "ALL", List.of(), "SPECIFIED",
+                "FIXED", supplier.getSupplierCode(), "SPECIFIED", List.of(buyerCode), "SPECIFIED",
                 List.of(project.getProjectCode()), "SPECIFIED", List.of("EQUITY_PRODUCT"),
-                "ALL", List.of(), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of())));
+                "SPECIFIED", List.of(), "SPECIFIED", List.of(skuCode), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of())));
     }
 
     private BuyerProjectDO project(String code) {
@@ -411,16 +411,15 @@ class BuyerSelectionCatalogSweepIntegrationTest {
 
     private void publishRules(List<RoutingPolicyPublicationService.RuleDraft> rules) {
         RoutingPolicyPublicationService publicationService = context.getBean(RoutingPolicyPublicationService.class);
-        var draft = publicationService.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
-                "SWEEP" + sequence, "扫描策略", "V1", LocalDateTime.now().minusMinutes(1), null, rules, 1L, 40, 30, 30));
-        publicationService.publish(new RoutingPolicyPublicationService.PublishCommand(draft.policyVersionId(), 0L,
-                "扫描夹具", 1L, "fixture", null, null));
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.publishSuccessor(
+                jdbc, publicationService, rules, jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
     }
 
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class,
             ProductCatalogCommandService.class, ProductCenterTestConfiguration.class,
+            ProductCatalogQueryService.class,
             RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class,
             GenericBatchPricingService.class, BuyerListingPublicationService.class,
             com.aifuli.module.supplychain.infrastructure.configuration.BuyerSelectionCatalogProperties.class})
