@@ -387,7 +387,8 @@ public class FulfillmentAcceptanceLifecycle {
             return snapshot(receiptId, true);
         }
         Objects.requireNonNull(numbers, "预分配订单号码不可为空");
-        Objects.requireNonNull(numbers.billno(), "标准履约必须预分配双号");
+        Objects.requireNonNull(numbers.billno(), "标准履约必须预分配商户单号");
+        Objects.requireNonNull(numbers.bOrderNo(), "标准履约必须预分配供应商尝试号");
         requireProcessingReceipt(receipt, command);
         if (command.quantity() != 1) {
             throw rejection(receiptId, null, AcceptanceReceiptStatus.REJECTED_FINAL,
@@ -520,7 +521,7 @@ public class FulfillmentAcceptanceLifecycle {
                 frozenQuote.distributionUnitPriceCents(), now);
         inject(AcceptanceFailureInjector.Stage.ROUTING_RECORDED);
 
-        BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now, numbers.billno());
+        BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now, numbers);
         bOrderMapper.insert(bOrder);
         if (requestMapper.activateBOrder(fulfillmentRequest.getId(), bOrder.getId(), now) != 1
                 || routingRecordMapper.attachBOrder(routingPersistence.selectedRecordId(), bOrder.getId()) != 1) {
@@ -759,15 +760,17 @@ public class FulfillmentAcceptanceLifecycle {
     }
 
     private BOrderDO createBOrder(SupplyChainOrderDO order, FulfillmentRequestDO request,
-                                  RoutingCandidate selected, LocalDateTime now, String billno) {
-        String bOrderNo = businessNoGenerator.next(BusinessNoPrefixes.BO);
+                                  RoutingCandidate selected, LocalDateTime now, PreparedOrderNumbers numbers) {
+        // 事务外三号批次提供独立尝试身份；历史恢复不经过此首次创建入口。
+        // 设计见 docs/superpowers/specs/2026-11-13-order-number-prefix-design.md#2-标准履约三号批次。
+        String bOrderNo = numbers.bOrderNo();
         // billno 独立于内部 bOrderNo，便于多供应商路由与重放时供应商侧单号稳定唯一。
         long expectedAmount = Math.multiplyExact(selected.supplierSettlementUnitPrice(), order.getQuantity());
         return BOrderDO.builder().bOrderNo(bOrderNo).fulfillmentRequestId(request.getId())
                 .orderId(order.getId()).attemptNo(1).supplierId(selected.supplierId())
                 .offerId(selected.offerId()).offerVersionId(selected.offerVersionId())
                 .connectorVersionId(selected.connectorVersionId()).inventorySourceId(selected.inventorySourceId())
-                .billno(billno).idempotencyKey(FulfillmentIdempotencyKeys.bOrderFulfill(
+                .billno(numbers.billno()).idempotencyKey(FulfillmentIdempotencyKeys.bOrderFulfill(
                         selected.supplierCode(), bOrderNo))
                 .requestedQuantity(order.getQuantity()).fulfilledQuantity(0L)
                 .supplierSettlementUnitPrice(selected.supplierSettlementUnitPrice())

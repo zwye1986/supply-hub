@@ -184,6 +184,7 @@ class SupplyChainAdminPermissionContractTest {
         assertMethodPermissions(OrderEntryAdminController.class, Map.of(
                 "projects", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION,
                 "products", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION,
+                "generateOrderNo", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION,
                 "create", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION));
         assertThat(SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION)
                 .contains("supply-chain:admin", "supply-chain:order:create")

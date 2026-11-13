@@ -6,6 +6,8 @@ import com.aifuli.module.supplychain.infrastructure.configuration.BudgetTimeoutE
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -50,10 +52,25 @@ public class OrderNoAllocationService {
         this.reservationTimeout = properties.getReservationTimeout();
     }
 
+    /**
+     * 管理端首次录入独立预分配分销商身份，复用每日流水，不创建订单或回收未使用号码。
+     * 设计见 docs/superpowers/specs/2026-11-13-order-number-prefix-design.md#3-管理端独立预分配-po。
+     */
+    public String prepareBuyerOrderNo() {
+        return BusinessNoPrefixes.PO + allocate(1).getFirst();
+    }
+
     /** 只为新的创建准备身份；已有订单重试、回放与恢复不得调用本方法。 */
     public PreparedOrderNumbers prepare(OrderNoPurpose purpose) {
+        List<String> numbers = allocate(Objects.requireNonNull(purpose).count());
+        return purpose == OrderNoPurpose.STANDARD_FULFILLMENT
+                ? new PreparedOrderNumbers(numbers.getFirst(), numbers.get(1), BusinessNoPrefixes.BO + numbers.get(2))
+                : new PreparedOrderNumbers(numbers.getFirst(), null, null);
+    }
+
+    /** PO与订单批次共享同一号池及故障协议；数量仅由上述封闭内部入口决定。 */
+    private List<String> allocate(int count) {
         OrderNoTransactionGuard.check(dataSource);
-        Objects.requireNonNull(purpose);
         Duration wait = remaining(lockWait);
         boolean acquired;
         try {
@@ -65,7 +82,6 @@ public class OrderNoAllocationService {
         if (!acquired) throw new BudgetTimeoutException("订单编号互斥等待超时");
         try {
             remaining(commandTimeout);
-            int count = purpose.count();
             LocalDate nextDate = null;
             for (int correction = 0; correction <= 1; correction++) {
                 if (current == null || (long) floor + count > current.endValue()) {
@@ -112,13 +128,11 @@ public class OrderNoAllocationService {
                 remaining(commandTimeout);
                 if (result.status() == OrderNoRedisOperations.Status.SUCCESS) {
                     int first = result.endValue() - count + 1;
-                    String orderNo = formatter.format(result.instant(), first);
-                    String billno =
-                            purpose == OrderNoPurpose.ORDER_AND_BILL
-                                    ? formatter.format(result.instant(), result.endValue())
-                                    : null;
+                    var numbers = new ArrayList<String>(count);
+                    for (int offset = 0; offset < count; offset++)
+                        numbers.add(formatter.format(result.instant(), first + offset));
                     remaining(commandTimeout);
-                    return new PreparedOrderNumbers(orderNo, billno);
+                    return List.copyOf(numbers);
                 }
                 nextDate = date(result.instant());
             }

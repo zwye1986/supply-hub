@@ -7,6 +7,7 @@ import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.module.supplychain.api.auth.ProjectAuthOperations;
 import com.aifuli.module.supplychain.api.fulfillment.dto.ProjectStandardOrderCreateRespDTO;
 import com.aifuli.module.supplychain.application.facade.ProjectStandardOrderCommandFacade;
+import com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService;
 import com.aifuli.module.supplychain.interfaceapi.open.project.ProjectStandardHttpRequestParser;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerProjectAccessResolver;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerProjectAccessResolver.ProjectSnapshot;
@@ -63,6 +64,18 @@ public class OrderEntryAdminController {
     private final ProjectCapabilityAdminService capabilities;
     private final ProjectStandardHttpRequestParser parser;
     private final ProjectStandardOrderCommandFacade commands;
+    private final OrderNoAllocationService orderNumbers;
+
+    /**
+     * 仅预分配录入身份，不建单、不预留资金；提交、未知结果恢复与重试须沿用已返回编号。
+     * 设计见 docs/superpowers/specs/2026-11-13-order-number-prefix-design.md#3-管理端独立预分配-po。
+     */
+    @PostMapping("/order-numbers")
+    @PreAuthorize(ORDER_CREATE_EXPRESSION)
+    @Operation(summary = "预分配管理端录入的分销商订单编号")
+    public CommonResult<String> generateOrderNo() {
+        return success(orderNumbers.prepareBuyerOrderNo());
+    }
 
     @GetMapping
     @PreAuthorize(ORDER_CREATE_EXPRESSION)

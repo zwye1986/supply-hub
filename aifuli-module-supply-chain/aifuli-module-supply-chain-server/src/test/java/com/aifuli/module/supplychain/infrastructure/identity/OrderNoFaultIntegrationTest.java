@@ -92,7 +92,7 @@ class OrderNoFaultIntegrationTest {
         assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000001");
         PRIMARY.execInContainer("redis-cli", "CLIENT", "PAUSE", "600", "WRITE");
         long started = System.nanoTime();
-        assertThatThrownBy(() -> a.prepare(OrderNoPurpose.ORDER_AND_BILL))
+        assertThatThrownBy(() -> a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT))
                 .isInstanceOf(RuntimeException.class);
         assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
         // 允许已经发送的旧段命令迟到完成；本实例等待已经终结，不能采纳它的结果。
@@ -126,7 +126,7 @@ class OrderNoFaultIntegrationTest {
         assertThat(old.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000001");
         var fresh = db.allocator(redis, 10);
         assertThat(fresh.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000011");
-        assertThat(old.prepare(OrderNoPurpose.ORDER_AND_BILL).billno()).endsWith("00000003");
+        assertThat(old.prepare(OrderNoPurpose.STANDARD_FULFILLMENT).billno()).endsWith("00000003");
     }
 
     @Test
@@ -191,10 +191,11 @@ class OrderNoFaultIntegrationTest {
     @Test
     @Order(6)
     void confirmedRangeConsumesWithoutMysqlButNextReservationFails() {
-        var a = db.allocator(redis, 2);
+        var a = db.allocator(redis, 3);
         assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000001");
         MYSQL.stop();
         assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000002");
+        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000003");
         assertThatThrownBy(() -> a.prepare(OrderNoPurpose.ORDER_ONLY))
                 .isInstanceOf(RuntimeException.class);
     }

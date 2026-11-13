@@ -42,7 +42,7 @@ public class RechargeFrequencyAcceptanceCoordinator {
         if (replay != null) return replay;
         PreparedOrderNumbers numbers;
         try {
-            numbers = allocator.prepare(OrderNoPurpose.ORDER_AND_BILL);
+            numbers = allocator.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
         } catch (RuntimeException unavailable) {
             var winner =
                     OrderCreationSupport.replayAfterFailure(

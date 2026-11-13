@@ -247,6 +247,31 @@ class StandardProjectHttpClosureIntegrationTest {
     private static final long READ_USER = 82L;
     private static final long ADMIN_USER = 83L;
 
+    @Test
+    void adminNumberAllocationRequiresCreatePermissionAndDoesNotCreateBusinessOrder() {
+        String path = ENTRY_PATH + "/order-numbers";
+        for (Long user : new Long[]{null, READ_USER}) {
+            assertThat(adminHttp(HttpMethod.POST, path, null, user).getCode())
+                    .isEqualTo(user == null ? 401 : 403);
+        }
+        long orders = jdbc.queryForObject("SELECT COUNT(*) FROM sc_supply_chain_order", Long.class);
+        long reservations = jdbc.queryForObject("SELECT COUNT(*) FROM sc_fund_reservation", Long.class);
+        var allocated = new java.util.HashSet<String>();
+        for (long user : new long[]{ENTRY_USER, ADMIN_USER}) {
+            HttpHeaders headers = httpHeadersWithJsonOnly();
+            String login = "{\"id\":" + user + ",\"userType\":2,\"tenantId\":1,\"visitTenantId\":1}";
+            headers.set("login-user", java.net.URLEncoder.encode(login, StandardCharsets.UTF_8));
+            var result = REST.exchange(baseUrl + path, HttpMethod.POST, new HttpEntity<>(headers),
+                    new ParameterizedTypeReference<CommonResult<String>>() {}).getBody();
+            assertThat(result.getCode()).isZero();
+            assertThat(result.getData()).matches("PO_[0-9]{24}");
+            allocated.add(result.getData());
+        }
+        assertThat(allocated).hasSize(2);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supply_chain_order", Long.class)).isEqualTo(orders);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fund_reservation", Long.class)).isEqualTo(reservations);
+    }
+
     /**
      * 管理端沿真实 HTTP/方法权限及格式3受理链路，双向跨入口回放不重复冻结、资金与 Outbox。
      * 设计见 docs/superpowers/specs/2026-10-14-admin-order-entry-design.md#6-验证与联调。
@@ -261,6 +286,12 @@ class StandardProjectHttpClosureIntegrationTest {
         var first = adminHttp(HttpMethod.POST, ENTRY_PATH + "/" + PROJECT_A_CODE, body, ENTRY_USER);
         assertThat(first.getCode()).isZero();
         assertThat(first.getData().get("receiptStatus")).isEqualTo("ACCEPTED");
+        var identities = jdbc.queryForMap("SELECT o.order_no,b.billno,b.b_order_no FROM sc_supply_chain_order o "
+                + "JOIN sc_b_order b ON b.order_id=o.id WHERE o.order_no=?", first.getData().get("orderNo"));
+        String attemptNo = (String) identities.get("b_order_no");
+        assertThat(attemptNo).matches("BO_[0-9]{24}");
+        assertThat(attemptNo.substring(3)).isNotEqualTo(identities.get("order_no"))
+                .isNotEqualTo(identities.get("billno"));
         long reservations = jdbc.queryForObject("SELECT COUNT(*) FROM sc_fund_reservation", Long.class);
         long outbox = jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event", Long.class);
         long quotes = jdbc.queryForObject("SELECT COUNT(*) FROM sc_standard_pricing_quote", Long.class);
@@ -271,6 +302,8 @@ class StandardProjectHttpClosureIntegrationTest {
         assertThat(replay.getCode()).isZero();
         assertThat(replay.getData().get("idempotentReplay")).isEqualTo(true);
         assertThat(replay.getData().get("requestId")).isEqualTo(first.getData().get("requestId"));
+        assertThat(jdbc.queryForObject("SELECT b_order_no FROM sc_b_order WHERE b_order_no=?", String.class, attemptNo))
+                .isEqualTo(attemptNo);
         assertThat(postSignedForBody(V2_PATH, body, "admin-v2-" + UNIQUE_SEQ.incrementAndGet()).get("orderNo"))
                 .isEqualTo(first.getData().get("orderNo"));
         var conflict = adminHttp(HttpMethod.POST, ENTRY_PATH + "/" + PROJECT_A_CODE,
