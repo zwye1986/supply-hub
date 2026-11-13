@@ -80,6 +80,11 @@ aifuli:
 # 发布模板：script/deploy/movie/movie-server-{local,test}.yaml
 # 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#配置归属调整2026-09-28
 movie:
+  browse:
+    # 中台与电影配置相同的独立令牌；禁止复用供应商配置 RPC 令牌。
+    # 设计：docs/superpowers/specs/2026-11-06-movie-toc-query-design.md#5-内部-rpc-与安全
+    rpc-token: ${MOVIE_BROWSE_RPC_TOKEN:}
+    rpc-require-https: true
   supply:
     # 每轮冻结影院并发与等待容量；详见同一设计 §7.6，账号间隔仍以中台发布值为准。
     schedule-concurrency: ${MOVIE_SCHEDULE_CONCURRENCY:8}

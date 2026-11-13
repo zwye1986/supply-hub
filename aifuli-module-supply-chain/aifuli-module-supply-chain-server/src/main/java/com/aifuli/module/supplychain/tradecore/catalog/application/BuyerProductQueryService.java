@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver.Resolution;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -120,6 +122,8 @@ public class BuyerProductQueryService {
     private final SettlementPriceResolver settlementPriceResolver;
     private final ObjectMapper objectMapper;
     private final BuyerAcceptanceCatalogReadService acceptanceCatalog;
+    /** 电影按模板版本回显，不借用通用价格字段；见电影定价设计§7。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
 
     /**
      * 分页查询未移除分销商品。按更新时间倒序。
@@ -246,10 +250,11 @@ public class BuyerProductQueryService {
 
     private BuyerProductListItem toListItem(BuyerProductDO product, PlatformSkuDO sku, Resolution suggestedPrice) {
         PlatformSpuDO spu = sku == null || sku.getSpuId() == null ? null : spuMapper.selectById(sku.getSpuId());
-        Long l1Cents = sku == null ? null : loadL1Cents(sku.getId());
-        BuyerProductL2OverrideVersionDO overrideVersion = loadOverrideVersion(product.getId());
+        boolean movie = spu != null && MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType());
+        Long l1Cents = movie || sku == null ? null : loadL1Cents(sku.getId());
+        BuyerProductL2OverrideVersionDO overrideVersion = movie ? null : loadOverrideVersion(product.getId());
         Long overrideCents = overrideVersion == null ? null : overrideVersion.getResolvedUnitPriceCents();
-        BuyerPricingSnapshot buyerPricing = loadBuyerPricingSnapshot(product.getId());
+        BuyerPricingSnapshot buyerPricing = movie ? new BuyerPricingSnapshot(null, null, null) : loadBuyerPricingSnapshot(product.getId());
         BuyerSkuPricingVersionDO buyerPricingVersion = buyerPricing.version();
         Long platformBasePriceCents = loadPlatformBasePriceCents(buyerPricingVersion, l1Cents);
         ProjectOverrides buyerPricingOverrides = loadBuyerPricingOverrides(buyerPricingVersion);
@@ -258,7 +263,7 @@ public class BuyerProductQueryService {
                 && platformBasePriceCents != null && buyerPricingVersion.getDistributionPriceCents() != null;
         Long distPriceCents = buyerPricingVersion == null
                 ? legacyDistPriceCents : genericPriceComplete ? buyerPricingVersion.getDistributionPriceCents() : null;
-        ProjectPriceView projectView = projectPriceView(product.getId());
+        ProjectPriceView projectView = movie ? new ProjectPriceView(null, null, false, List.of()) : projectPriceView(product.getId());
         Long l3ForResolve = projectView.l3ForResolve();
         boolean genericDistributionInherited = buyerPricingVersion != null
                 && (buyerPricingOverrides == null || buyerPricingOverrides.distributionInherited());
@@ -267,8 +272,9 @@ public class BuyerProductQueryService {
         Long l1ForResolve = buyerPricingVersion == null ? l1Cents
                 : genericDistributionInherited ? distPriceCents : null;
         ResolvedPrice resolved = resolveQuietly(l3ForResolve, l2ForResolve, l1ForResolve);
-        TaxMetadata tax = loadEffectiveTax(buyerPricingVersion, sku == null ? null : sku.getId());
-        var catalog = acceptanceCatalog.read(product);
+        TaxMetadata tax = movie ? null : loadEffectiveTax(buyerPricingVersion, sku == null ? null : sku.getId());
+        var catalog = movie ? new BuyerAcceptanceCatalogReadService.CatalogView(product.getBuyerProductCode(),
+                null, null, null, null, null, null, null, null) : acceptanceCatalog.read(product);
         return new BuyerProductListItem(
                 product.getBuyerProductCode(),
                 sku == null ? null : sku.getSkuCode(),
@@ -282,7 +288,7 @@ public class BuyerProductQueryService {
                 l1Cents,
                 suggestedPrice == null ? null : suggestedPrice.amountCents(),
                 platformBasePriceCents,
-                pricingRule(buyerPricingVersion, buyerPricingOverrides, overrideVersion),
+                movie ? null : pricingRule(buyerPricingVersion, buyerPricingOverrides, overrideVersion),
                 tax == null ? null : tax.taxIncluded(),
                 tax == null ? null : tax.taxRateCode(),
                 tax == null ? null : tax.taxRateLabel(),
@@ -297,7 +303,8 @@ public class BuyerProductQueryService {
                 catalog.publicationState(), catalog.availabilityStatus(), catalog.catalogRefreshReason(),
                 catalog.sourceBuyerPricingVersionId(), catalog.lastEvaluatedAt(), catalog.nextEvaluateAt(),
                 buyerPricing.currentVersionId(), buyerPricing.pricingStatus(),
-                buyerPricingOverrides == null ? null : BuyerPricingConfigView.from(buyerPricingOverrides), suggestedPrice);
+                buyerPricingOverrides == null ? null : BuyerPricingConfigView.from(buyerPricingOverrides), suggestedPrice,
+                movie ? moviePricingService.findBuyerPricing(product.getBuyerId(), sku.getSpuId()) : null);
     }
 
     /**
@@ -645,7 +652,9 @@ public class BuyerProductQueryService {
             @JsonInclude(JsonInclude.Include.ALWAYS) @Schema(description = "当前通用定价版本主键，空表示未定价；逻辑引用sc_buyer_sku_pricing_version.id") Long currentPricingVersionId,
             @Schema(description = "当前定价状态：UNPRICED未定价，READY可售，RECALCULATING重算中，DEPENDENCY_MISSING依赖缺失，CALCULATION_FAILED计算失败，MARGIN_HIDDEN利润隐藏；取身份处理状态，无当前指针时为UNPRICED") String pricingStatus,
             @JsonInclude(JsonInclude.Include.ALWAYS) @Schema(description = "当前版本保存的原始五组覆盖配置；无当前指针时为空") BuyerPricingConfigView buyerPricingConfig,
-            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
+            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution,
+            @Schema(description = "电影生效模板及全国规则；尚未发布模板时为空，见电影定价设计§7")
+            com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.ResolvedPricing moviePricing) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
         @Schema(description = "当前销售建议价状态：READY可用、DEPENDENCY_MISSING待计算、CALCULATION_FAILED计算失败")

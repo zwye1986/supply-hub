@@ -105,16 +105,26 @@ class SupplierConfigurationAdminRestContractTest {
                 "/{supplierCode}/offers/{offerNo}/list-on-shelf");
     }
 
-    /** {@code OfferListItem} 必须暴露 m1+i-b 四个新字段，且各带与设计 §6.7 语义一致的 {@code @Schema}。 */
+    /** 商业保存即生效，执行诊断不代表路由资格；见10-24设计§5及§10.1。 */
     @Test
-    void offerListItemExposesFulfillmentProjectionFields() {
+    void offerListItemExposesFulfillmentProjectionFields() throws Exception {
         assertThat(recordComponentNames(OfferListItem.class))
                 .contains("externalSkuCode", "currentVersionId", "offerVersion", "fulfillmentStatus");
-        assertThat(schemaDescription(OfferListItem.class, "externalSkuCode")).contains("external_sku_code");
+        assertThat(schemaDescription(OfferListItem.class, "externalSkuCode")).contains("技术齐备时自动冻结");
         assertThat(schemaDescription(OfferListItem.class, "currentVersionId")).contains("履约版本");
-        assertThat(schemaDescription(OfferListItem.class, "offerVersion")).contains("expectedOfferVersion");
+        assertThat(schemaDescription(OfferListItem.class, "offerVersion")).contains("乐观锁版本号", "不是商业发布步骤");
         assertThat(schemaDescription(OfferListItem.class, "fulfillmentStatus"))
-                .contains("NOT_CONFIGURED").contains("STALE").contains("READY");
+                .contains("NOT_CONFIGURED", "STALE", "READY", "不代表实际路由就绪");
+        ObjectMapper mapper = new ObjectMapper();
+        var item = mapper.readValue("""
+                {"externalSkuCode":"SUP-SKU-42","currentVersionId":731,
+                 "offerVersion":17,"fulfillmentStatus":"STALE"}
+                """, OfferListItem.class);
+        var json = mapper.readTree(mapper.writeValueAsString(item));
+        assertThat(json.path("externalSkuCode").asText()).isEqualTo("SUP-SKU-42");
+        assertThat(json.path("currentVersionId").asLong()).isEqualTo(731L);
+        assertThat(json.path("offerVersion").asLong()).isEqualTo(17L);
+        assertThat(json.path("fulfillmentStatus").asText()).isEqualTo("STALE");
     }
 
     /**

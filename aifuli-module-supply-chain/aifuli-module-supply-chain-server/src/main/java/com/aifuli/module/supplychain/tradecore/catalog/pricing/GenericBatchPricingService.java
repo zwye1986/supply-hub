@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.pricing;
 
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter;
@@ -95,6 +97,7 @@ public class GenericBatchPricingService {
         if (sku == null) {
             throw exception(PLATFORM_SKU_NOT_FOUND);
         }
+        rejectMovieSku(sku);
         PlatformSkuPricingDO identity = platformPricingMapper.selectById(sku.getId());
         if (identity == null || identity.getCurrentVersionId() == null) {
             String status = identity == null ? PricingStatus.UNPRICED.name() : identity.getPricingStatus();
@@ -184,7 +187,7 @@ public class GenericBatchPricingService {
             PlatformSkuDO sku = lockedSkus.get(code);
             if (sku == null) throw exception(PLATFORM_SKU_NOT_FOUND);
             return sku;
-        }).toList();
+        }).filter(sku -> !isMovieSku(sku)).toList();
         Map<Long, PlatformSkuPricingDO> identities = lockPricingRoots(targets);
         List<PlatformSkuDO> unpricedSkus = new ArrayList<>();
         for (String skuCode : skuCodes) {
@@ -193,6 +196,7 @@ public class GenericBatchPricingService {
             if (sku == null) {
                 throw exception(PLATFORM_SKU_NOT_FOUND);
             }
+            if (isMovieSku(sku)) continue;
             PlatformSkuPricingDO identity = identities.get(sku.getId());
             if (identity != null && identity.getCurrentVersionId() != null) {
                 log.info("跳过已有版本的平台默认定价初始化 skuCode={} currentVersionId={}",
@@ -331,6 +335,9 @@ public class GenericBatchPricingService {
                 || spu == null || spu.getStatus() == CatalogEntityStatus.ARCHIVED.getCode()) {
             throw new ProductNotSaleableException("platform SKU is not currently saleable");
         }
+        if (MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())) {
+            throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+        }
         BuyerProductDO product = buyerProductMapper.selectByBuyerAndSku(project.getBuyerId(), sku.getId());
         if (product == null || product.getStatus() != BuyerProductStatus.ACTIVE.getCode()) {
             throw new ProductNotSaleableException("buyer SKU is not in catalog");
@@ -386,7 +393,7 @@ public class GenericBatchPricingService {
         com.aifuli.module.supplychain.tradecore.supply.application.SupplierLifecycleTransactions.requireReadCommitted();
         Long platformSkuId = event.platformSkuId();
         PlatformSkuDO sku = skuMapper.selectById(platformSkuId);
-        if (sku == null) return;
+        if (sku == null || isMovieSku(sku)) return;
         LocalDateTime now = clock.now();
         PlatformSkuPricingDO identity = platformPricingMapper.selectBySkuIdForUpdate(platformSkuId);
         if (identity == null && SuggestedSalePriceResolver.isDynamic(sku)) {
@@ -443,7 +450,7 @@ public class GenericBatchPricingService {
         BuyerProductDO product = buyerProductMapper.selectById(event.buyerProductId());
         if (product == null || product.getStatus() != BuyerProductStatus.ACTIVE.getCode()) return;
         PlatformSkuDO sku = skuMapper.selectById(product.getPlatformSkuId());
-        if (sku == null) return;
+        if (sku == null || isMovieSku(sku)) return;
         recalculatePlatformSku(new PricingDependencyChangedEvent(sku.getId()));
         PlatformSkuPricingDO platformIdentity = platformPricingMapper.selectBySkuIdForUpdate(sku.getId());
         if (platformIdentity == null || platformIdentity.getCurrentVersionId() == null) return;
@@ -481,7 +488,7 @@ public class GenericBatchPricingService {
         BuyerProductDO product = buyerProductMapper.selectById(listing.getBuyerProductId());
         if (product == null || product.getStatus() != BuyerProductStatus.ACTIVE.getCode()) return;
         PlatformSkuDO sku = skuMapper.selectById(product.getPlatformSkuId());
-        if (sku == null) return;
+        if (sku == null || isMovieSku(sku)) return;
         platformPricingMapper.selectBySkuIdForUpdate(sku.getId());
         if (event.restoreInheritance()) {
             ProjectSkuPricingDO identity = projectPricingMapper.selectByListingIdForUpdate(listing.getId());
@@ -769,7 +776,8 @@ public class GenericBatchPricingService {
     public void lockPlatformPricingByCodes(List<String> codes) {
         com.aifuli.module.supplychain.tradecore.supply.application.SupplierLifecycleTransactions.requireReadCommitted();
         List<Long> ids = codes.stream().filter(Objects::nonNull).map(String::trim).filter(code -> !code.isEmpty())
-                .map(skuMapper::selectByCode).filter(Objects::nonNull).map(PlatformSkuDO::getId).toList();
+                .map(skuMapper::selectByCode).filter(Objects::nonNull)
+                .filter(sku -> !isMovieSku(sku)).map(PlatformSkuDO::getId).toList();
         PlatformSkuPricingBatchLock.lockOrCreateByIds(platformPricingMapper, ids, clock.now());
     }
 
@@ -832,6 +840,9 @@ public class GenericBatchPricingService {
         if (spu == null) {
             throw exception(PLATFORM_SPU_NOT_FOUND);
         }
+        if (MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())) {
+            throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+        }
         if (!Objects.equals(sku.getStatus(), CatalogEntityStatus.ACTIVE.getCode())
                 || Objects.equals(spu.getStatus(), CatalogEntityStatus.ARCHIVED.getCode())) {
             throw exception(PLATFORM_SKU_PRICING_NOT_ALLOWED, code);
@@ -850,6 +861,7 @@ public class GenericBatchPricingService {
         if (sku == null) {
             throw new IllegalArgumentException("platform SKU not found");
         }
+        rejectMovieSku(sku);
         return new ProductContext(product, sku);
     }
 
@@ -876,7 +888,22 @@ public class GenericBatchPricingService {
         if (sku == null) {
             throw new IllegalArgumentException("platform SKU not found");
         }
+        rejectMovieSku(sku);
         return new ListingContext(listing, product, sku);
+    }
+
+    /** 电影按SPU类型隔离，自动初始化不建立通用身份；见电影定价设计§7。 */
+    private boolean isMovieSku(PlatformSkuDO sku) {
+        PlatformSpuDO spu = spuMapper.selectById(sku.getSpuId());
+        if (spu == null) throw exception(PLATFORM_SPU_NOT_FOUND);
+        return MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType());
+    }
+
+    /** 人工通用入口明确要求改用电影模板。 */
+    private void rejectMovieSku(PlatformSkuDO sku) {
+        if (isMovieSku(sku)) {
+            throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+        }
     }
 
     private String json(Object value) {

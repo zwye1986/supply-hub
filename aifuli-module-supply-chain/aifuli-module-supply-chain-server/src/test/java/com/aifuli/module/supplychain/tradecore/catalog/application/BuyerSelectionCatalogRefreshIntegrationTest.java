@@ -161,7 +161,7 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
                         "aifuli.supply-chain.datasource.password", mysql.getPassword(),
                         "aifuli.supply-chain.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver",
                         "aifuli.supply-chain.catalog.system-operator-id", "9001"))
-                .run();
+                .run("--aifuli.supply-chain.catalog.system-operator-id=9001");
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
         context.getBean("supplyChainSqlSessionFactory", org.apache.ibatis.session.SqlSessionFactory.class)
                 .getConfiguration().addInterceptor(sqlProbe);
@@ -203,6 +203,12 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
      * 仅供本类独占测试库使用，不访问已有业务库。
      */
     private void buildFixture() {
+        // 全目录事件会遍历本库；上一用例故意损坏的目录不属于本轮夹具，先移除其目录身份及投影。
+        // 表间无物理外键，本类独占临时MySQL；保留历史价格/供给行不影响当前夹具资格。
+        for (String table : List.of("sc_buyer_catalog_change", "sc_buyer_listing_availability",
+                "sc_buyer_listing_version", "sc_buyer_listing")) {
+            jdbc.update("DELETE FROM " + table);
+        }
         com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.resetPresetTimeline(jdbc);
         now = context.getBean(SupplyChainDatabaseClock.class).now();
         String suffix = Long.toString(++sequence);
@@ -262,6 +268,64 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
     }
 
     // ------------------------------------------------------------------ 发布与幂等
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SUPPLIER_CONNECTOR", "SUPPLIER_OFFER", "ROUTING_POLICY"})
+    void localSupplyEventsRefreshRealCatalogAndDuplicateDeliveryDoesNotRepublish(String aggregateType) {
+        var registry = new com.aifuli.module.supplychain.infrastructure.outbox.OutboxDispatchHandlerRegistry(
+                List.copyOf(context.getBeansOfType(com.aifuli.module.supplychain.infrastructure.outbox.OutboxDispatchHandler.class).values()));
+        String target = aggregateType.equals("SUPPLIER_CONNECTOR")
+                ? "supplier-config-cache-invalidation" : "supply-availability-recalculation";
+        var handler = registry.find(target);
+        assertThat(handler).as("历史LOCAL目标必须有真实消费者").isNotNull();
+        String aggregateId = switch (aggregateType) {
+            case "SUPPLIER_CONNECTOR" -> jdbc.queryForObject(
+                    "SELECT connector_no FROM sc_supplier_connector WHERE supplier_id=?", String.class, supplier.getId());
+            case "SUPPLIER_OFFER" -> jdbc.queryForObject(
+                    "SELECT offer_no FROM sc_supplier_offer WHERE supplier_id=?", String.class, supplier.getId());
+            default -> "fixture-policy";
+        };
+        var event = com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventDO.builder()
+                .eventId("EVT_FIXTURE").aggregateType(aggregateType).aggregateId(aggregateId)
+                .targetName(target).traceId("source-request").payloadJson("{\"versionId\":-1}").build();
+        org.slf4j.MDC.put("traceId", "outer-request");
+        try {
+            handler.dispatch(event);
+            assertThat(org.slf4j.MDC.get("traceId")).isEqualTo("outer-request");
+            assertThat(org.slf4j.MDC.get("executionId")).isNull();
+            assertThat(listingMapper.selectById(listing.getId()).getStatus())
+                    .isEqualTo(BuyerListingStatus.PUBLISHED.getCode());
+            assertThat(availabilityMapper.selectByListingId(listing.getId()).getAvailability())
+                    .isEqualTo(ListingAvailability.AVAILABLE.getCode());
+            Long currentVersion = listingMapper.selectById(listing.getId()).getCurrentVersionId();
+            Long versionCount = jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version WHERE listing_id=?",
+                    Long.class, listing.getId());
+            handler.dispatch(event);
+            assertThat(listingMapper.selectById(listing.getId()).getCurrentVersionId()).isEqualTo(currentVersion);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_buyer_listing_version WHERE listing_id=?",
+                    Long.class, listing.getId())).isEqualTo(versionCount);
+
+            changeStatus(listing.getId(), BuyerListingStatus.SUSPENDED, 7L);
+            handler.dispatch(event);
+            assertThat(listingMapper.selectById(listing.getId()).getStatus())
+                    .isEqualTo(BuyerListingStatus.SUSPENDED.getCode());
+            assertThat(listingMapper.selectById(listing.getId()).getCurrentVersionId()).isEqualTo(currentVersion);
+            jdbc.update("UPDATE sc_buyer_listing SET status=? WHERE id=?",
+                    BuyerListingStatus.RETIRED.getCode(), listing.getId());
+            var retired = commercialState(listing.getId());
+            handler.dispatch(event);
+            assertThat(commercialState(listing.getId())).isEqualTo(retired);
+
+            // 技术损坏不能假确认事件；故意置坏当前引用验证异常原样上抛且恢复调用线程上下文。
+            jdbc.update("UPDATE sc_buyer_listing SET status=?,current_version_id=999999 WHERE id=?",
+                    BuyerListingStatus.PUBLISHED.getCode(), listing.getId());
+            assertThatThrownBy(() -> handler.dispatch(event)).isInstanceOf(IllegalStateException.class);
+            assertThat(org.slf4j.MDC.get("traceId")).isEqualTo("outer-request");
+            assertThat(org.slf4j.MDC.get("executionId")).isNull();
+        } finally {
+            org.slf4j.MDC.clear();
+        }
+    }
 
     @Test
     void draftWithReadyPriceAndConfirmedQualificationPublishesRealCommercialSnapshot() {
@@ -1004,7 +1068,7 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
     @ComponentScan(basePackages = "com.aifuli.module.supplychain.tradecore.catalog.application",
             useDefaultFilters = false, includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
                     pattern = ".*(CurrentSupplyEligibilityReader|BuyerSelectionCatalogRefreshService"
-                            + "|BuyerSelectionCatalogRefreshTransactionalWorker)"))
+                            + "|BuyerSelectionCatalogRefreshTransactionalWorker|SupplyCatalogRecalculationService)"))
     static class TestConfiguration {
         @Bean
         ObjectMapper objectMapper() {

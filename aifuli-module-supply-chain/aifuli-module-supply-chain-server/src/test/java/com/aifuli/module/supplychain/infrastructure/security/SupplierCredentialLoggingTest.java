@@ -203,6 +203,87 @@ class SupplierCredentialLoggingTest {
         public void write() { }
     }
 
+    /** 安全层直接响应也须向访问审计传递真实结果，敏感路径仍禁止记录正文。
+     * 设计见 docs/superpowers/specs/2026-10-04-logging-standardization-spec.md#311-servlet安全拒绝与访问审计业务码2026-11-11。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"unauthorized", "sso-expired", "other-auth-error", "forbidden"})
+    void securityRejectionsKeepResponseAndAuditResultsConsistent(String scenario) throws Exception {
+        for (String path : new String[]{"/admin-api/supply-chain/projects", PATH}) {
+            var raw = request(path, "{\"secretValue\":\"" + SECRET + "\"}");
+            var response = new MockHttpServletResponse();
+            var api = mock(ApiAccessLogCommonApi.class);
+            int expectedCode = 401;
+            String expectedMessage = "账号未登录";
+            if (scenario.equals("sso-expired")) {
+                com.aifuli.framework.security.core.util.SecurityFrameworkUtils.setAuthenticationError(raw,
+                        CommonResult.error(40101, "平台会话已过期，请重新登录"));
+                expectedCode = 40101;
+                expectedMessage = "平台会话已过期，请重新登录";
+            } else if (scenario.equals("other-auth-error")) {
+                com.aifuli.framework.security.core.util.SecurityFrameworkUtils.setAuthenticationError(raw,
+                        CommonResult.error(400, "不得直接透传的认证上下文"));
+            } else if (scenario.equals("forbidden")) {
+                expectedCode = 403;
+                expectedMessage = "没有该操作权限";
+            }
+            new ApiAccessLogFilter(new WebProperties(), "supply-chain-server", api).doFilter(raw, response, (req, res) -> {
+                if (scenario.equals("forbidden")) {
+                    new com.aifuli.framework.security.core.handler.AccessDeniedHandlerImpl().handle(
+                            raw, response, new org.springframework.security.access.AccessDeniedException("denied"));
+                } else {
+                    new com.aifuli.framework.security.core.handler.AuthenticationEntryPointImpl().commence(
+                            raw, response, new org.springframework.security.authentication.InsufficientAuthenticationException("missing token"));
+                }
+            });
+            var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.getContentAsString());
+            assertThat(response.getStatus()).isEqualTo(200);
+            assertThat(body.get("code").asInt()).isEqualTo(expectedCode);
+            assertThat(body.get("msg").asText()).isEqualTo(expectedMessage);
+            var audit = ArgumentCaptor.forClass(ApiAccessLogCreateReqDTO.class);
+            verify(api).createApiAccessLogAsync(audit.capture());
+            assertThat(audit.getValue().getResultCode()).isEqualTo(expectedCode);
+            assertThat(audit.getValue().getResultMsg()).isEqualTo(expectedMessage);
+            assertThat(audit.getValue().getResponseBody()).isNull();
+            if (path.equals(PATH)) assertThat(audit.getValue().getRequestParams()).isNull();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 422})
+    void mvcResultsStillReachAccessAudit(int code) throws Exception {
+        var raw = new MockHttpServletRequest("GET", "/admin-api/supply-chain/projects");
+        var response = new MockHttpServletResponse();
+        var api = mock(ApiAccessLogCommonApi.class);
+        new ApiAccessLogFilter(new WebProperties(), "supply-chain-server", api).doFilter(raw, response, (req, res) -> {
+            CommonResult<?> result = code == 0 ? CommonResult.success(true) : CommonResult.error(422, "对照业务拒绝");
+            Object actual = new com.aifuli.framework.web.core.handler.GlobalResponseBodyHandler().beforeBodyWrite(
+                    result, null, org.springframework.http.MediaType.APPLICATION_JSON, null,
+                    new org.springframework.http.server.ServletServerHttpRequest(raw),
+                    new org.springframework.http.server.ServletServerHttpResponse(response));
+            com.aifuli.framework.common.util.servlet.ServletUtils.writeJSON(response, actual);
+        });
+        var body = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.getContentAsString());
+        var audit = ArgumentCaptor.forClass(ApiAccessLogCreateReqDTO.class);
+        verify(api).createApiAccessLogAsync(audit.capture());
+        assertThat(body.get("code").asInt()).isEqualTo(code);
+        assertThat(audit.getValue().getResultCode()).isEqualTo(code);
+        assertThat(audit.getValue().getResultMsg()).isEqualTo(body.get("msg").asText());
+    }
+
+    @Test
+    void unhandledFailureStillPropagatesAndIsNotAuditedAsSuccess() {
+        var raw = new MockHttpServletRequest("GET", "/admin-api/supply-chain/projects");
+        var api = mock(ApiAccessLogCommonApi.class);
+        var failure = new IllegalStateException("offline failure control");
+        assertThatThrownBy(() -> new ApiAccessLogFilter(new WebProperties(), "supply-chain-server", api)
+                .doFilter(raw, new MockHttpServletResponse(), (req, res) -> { throw failure; }))
+                .isSameAs(failure);
+        var audit = ArgumentCaptor.forClass(ApiAccessLogCreateReqDTO.class);
+        verify(api).createApiAccessLogAsync(audit.capture());
+        assertThat(audit.getValue().getResultCode()).isEqualTo(500);
+        assertThat(audit.getValue().getResultMsg()).contains("offline failure control");
+    }
+
     private static MockHttpServletRequest request(String path, String body) {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", path);
         request.setContentType("application/json");

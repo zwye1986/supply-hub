@@ -131,7 +131,8 @@ class ProjectAppAuthConfigurationTest {
                             "/rpc-api/supply-chain/instore/buyer-entry/*",
                             "/rpc-api/supply-chain/buyer/instore/payment/*",
                             "/open-api/supply-chain/project/v1/orders/*",
-                            "/open-api/supply-chain/project/v2/orders/*");
+                            "/open-api/supply-chain/project/v2/orders/*",
+                            "/open-api/movie/v1/*");
                     assertThat(registration.getUrlPatterns()).containsExactlyInAnyOrderElementsOf(
                             com.aifuli.module.supplychain.api.auth.ProjectAuthOperations.PROTECTED_PREFIXES.stream()
                                     .map(prefix -> prefix + "/*").toList());
@@ -201,6 +202,14 @@ class ProjectAppAuthConfigurationTest {
                 "/open-api/supply-chain/project/v2/orders",
                 "/open-api/supply-chain/project/v2/orders/query",
                 "/open-api/supply-chain/project/v2/orders/assets/query",
+                "/open-api/movie/v1/cities/list",
+                "/open-api/movie/v1/films/hot",
+                "/open-api/movie/v1/films/soon",
+                "/open-api/movie/v1/films/detail",
+                "/open-api/movie/v1/cinemas/list",
+                "/open-api/movie/v1/cinemas/detail",
+                "/open-api/movie/v1/cinemas/schedules",
+                "/open-api/movie/v1/films/shows",
                 "/v3/api-docs",
                 "/v3/api-docs/**",
                 "/webjars/**",
@@ -208,6 +217,8 @@ class ProjectAppAuthConfigurationTest {
                 "/swagger-ui/**",
                 "/admin-api/supply-chain/v3/api-docs",
                 "/admin-api/supply-chain/v3/api-docs/**");
+        assertThat(permitted).doesNotContain("/open-api/movie/**", "/open-api/movie/v1/*",
+                "/rpc-api/movie/browse/**", "/rpc-api/movie/browse/*");
         assertThat(properties.getProperty("aifuli.supply-chain.auth.max-request-body-bytes"))
                 .isEqualTo("${AIFULI_SUPPLY_CHAIN_AUTH_MAX_REQUEST_BODY_BYTES:1048576}");
     }

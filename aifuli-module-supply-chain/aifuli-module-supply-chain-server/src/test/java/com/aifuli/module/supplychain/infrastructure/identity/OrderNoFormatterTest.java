@@ -34,13 +34,15 @@ class OrderNoFormatterTest {
 
   @Test
   void immutablePreparedBatchRejectsInvalidDigitsAndEqualNumbers() {
-    assertThatThrownBy(() -> new PreparedOrderNumbers("SC_123", null))
+    assertThatThrownBy(() -> new PreparedOrderNumbers("SC_123", null, null))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new PreparedOrderNumbers("٢".repeat(24), null))
+    assertThatThrownBy(() -> new PreparedOrderNumbers("٢".repeat(24), null, null))
         .isInstanceOf(IllegalArgumentException.class);
     String n = "202610131530270700000001";
-    assertThatThrownBy(() -> new PreparedOrderNumbers(n, n))
+    assertThatThrownBy(() -> new PreparedOrderNumbers(n, n, "BO_202610131530270700000003"))
         .isInstanceOf(IllegalArgumentException.class);
-    assertThat(new PreparedOrderNumbers(n, null).orderNo()).isEqualTo(n);
+    assertThatThrownBy(() -> new PreparedOrderNumbers(n, "202610131530270700000002", "BO_" + n))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(new PreparedOrderNumbers(n, null, null).orderNo()).isEqualTo(n);
   }
 }

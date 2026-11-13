@@ -26,13 +26,13 @@ class RechargeFrequencyAcceptanceCoordinatorTest {
 
     @org.junit.jupiter.api.BeforeEach
     void setup() {
-        when(allocator.prepare(OrderNoPurpose.ORDER_AND_BILL)).thenReturn(numbers);
+        when(allocator.prepare(OrderNoPurpose.STANDARD_FULFILLMENT)).thenReturn(numbers);
     }
 
     @Test
-    void newAcceptancePreparesOnePairOutsideBusinessTransaction() {
+    void newAcceptancePreparesOneTripleOutsideBusinessTransaction() {
         coordinator.accept(42L, command);
-        verify(allocator).prepare(OrderNoPurpose.ORDER_AND_BILL);
+        verify(allocator).prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
     }
 
     @Test
@@ -48,7 +48,7 @@ class RechargeFrequencyAcceptanceCoordinatorTest {
     void allocationFailureCanReturnTrustedAcceptedWinner() {
         var result = mock(FulfillmentAcceptanceLifecycle.AcceptanceSnapshot.class);
         when(lifecycle.tryReplayAccepted(42L, command)).thenReturn(null, result);
-        when(allocator.prepare(OrderNoPurpose.ORDER_AND_BILL))
+        when(allocator.prepare(OrderNoPurpose.STANDARD_FULFILLMENT))
                 .thenThrow(new IllegalStateException("Redis failure"));
         assertThat(coordinator.accept(42L, command)).isSameAs(result);
         verify(lifecycle, never()).accept(anyLong(), any(), any());
@@ -89,7 +89,7 @@ class RechargeFrequencyAcceptanceCoordinatorTest {
         when(lifecycle.accept(42L, command, numbers)).thenThrow(conflict).thenReturn(result);
         assertThat(coordinator.accept(42L, command)).isSameAs(result);
         verify(lifecycle, times(2)).accept(42L, command, numbers);
-        verify(allocator).prepare(OrderNoPurpose.ORDER_AND_BILL);
+        verify(allocator).prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
     }
 
     @Test

@@ -21,6 +21,8 @@ import static com.aifuli.framework.common.exception.enums.GlobalErrorCodeConstan
  * Gateway 的全局异常处理器，将 Exception 翻译成 CommonResult + 对应的异常编号
  *
  * 在功能上，和 aifuli-spring-boot-starter-web 的 GlobalExceptionHandler 类是一致的
+ * 4xx 请求拒绝只记单行 WARN，系统故障保留 ERROR；敏感路径继续限制异常输出。
+ * 设计见 docs/superpowers/specs/2026-10-04-elk-logging-integration-design.md#44-网关-http-状态异常分级2026-11-12。
  *
  * @author 芋道源码
  */
@@ -71,6 +73,17 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
                                                            ResponseStatusException ex) {
         ServerHttpRequest request = exchange.getRequest();
         String rawPath = request.getURI().getRawPath();
+        if (ex.getStatusCode().is4xxClientError()) {
+            boolean huashengCallback = AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath);
+            boolean standardOrder = AccessLogSanitizeUtils.isStandardOrdersPath(rawPath);
+            String uri = huashengCallback ? AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath)
+                    : standardOrder ? AccessLogSanitizeUtils.safeStandardOrderUrl(rawPath)
+                    : request.getURI().toString();
+            log.warn("[responseStatusExceptionHandler][请求被拒绝] uri={}, method={}, status={}",
+                    uri, request.getMethod(), ex.getStatusCode());
+            return CommonResult.error(ex.getStatusCode().value(),
+                    huashengCallback || standardOrder ? "请求失败" : ex.getReason());
+        }
         if (AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath)) {
             log.error("[responseStatusExceptionHandler][safeUri({}/{}) status({}) 发生异常]",
                     AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath),
@@ -83,7 +96,8 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
                     request.getMethod(), ex.getStatusCode());
             return CommonResult.error(ex.getStatusCode().value(), "请求失败");
         }
-        log.error("[responseStatusExceptionHandler][uri({}/{}) 发生异常]", request.getURI(), request.getMethod(), ex);
+        log.error("[responseStatusExceptionHandler][系统请求失败] uri={}, method={}, status={}",
+                request.getURI(), request.getMethod(), ex.getStatusCode(), ex);
         return CommonResult.error(ex.getStatusCode().value(), ex.getReason());
     }
 

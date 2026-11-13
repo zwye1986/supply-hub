@@ -309,11 +309,23 @@ public interface SupplyChainErrorCodeConstants {
     /** 当日永久预留容量不足；次日或容量问题处理后使用原幂等键重试。 */
     ErrorCode ORDER_NO_CAPACITY_EXHAUSTED = error(1_050_001_181, "当日订单编号可预留容量不足");
 
+    /** 电影三表定价与模板继承错误，设计见电影定价设计 §7（2026-11-10）。 */
+    ErrorCode MOVIE_PRICING_TEMPLATE_NOT_FOUND = error(1_050_001_182, "电影定价模板不存在");
+    ErrorCode MOVIE_PRICING_PARENT_REQUIRED = error(1_050_001_183, "所属采购商必须有同电影SPU的可用定价模板");
+    ErrorCode MOVIE_PRICING_SCOPE_INVALID = error(1_050_001_184, "电影定价模板归属或服务商品不匹配");
+    ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_185, "电影定价模板已变化，请刷新后重试");
+    ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_186, "电影定价规则不合法：{}");
+    ErrorCode MOVIE_PRICING_USE_TEMPLATE = error(1_050_001_187, "电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价");
+    ErrorCode MOVIE_PRICING_VERSION_INVALID = error(1_050_001_188, "电影模板版本缺失、未发布或内容不完整");
+    ErrorCode MOVIE_PRICING_PRODUCT_NOT_SELECTED = error(1_050_001_189, "采购商或项目尚未开通该电影服务商品");
+    /** 有选品或供给引用时禁止跨电影定价边界改类型，避免绕过采购商模板准入。 */
+    ErrorCode MOVIE_PRICING_TYPE_CHANGE_BLOCKED = error(1_050_001_190, "商品已有供给或选品引用，不能在电影与非电影类型之间切换");
+
     // SKU 路由配置契约，见 2026-11-09-routing-sku-configuration-detailed-design.md §4.4。
-    ErrorCode ROUTING_RULE_PRODUCTS_REQUIRED = error(1_050_001_187, "普通路由规则必须选择至少一个商品SKU");
-    ErrorCode ROUTING_RULE_PRODUCT_INVALID = error(1_050_001_188, "路由商品SKU【{}】不可保存：{}");
-    ErrorCode ROUTING_RULE_DEFAULT_INVALID = error(1_050_001_189, "系统默认路由规则缺失或不合法，请先修复配置");
-    ErrorCode ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING = error(1_050_001_190, "路由策略版本缺少完整权重快照，请先修复配置");
+    ErrorCode ROUTING_RULE_PRODUCTS_REQUIRED = error(1_050_001_191, "普通路由规则必须选择至少一个商品SKU");
+    ErrorCode ROUTING_RULE_PRODUCT_INVALID = error(1_050_001_192, "路由商品SKU【{}】不可保存：{}");
+    ErrorCode ROUTING_RULE_DEFAULT_INVALID = error(1_050_001_193, "系统默认路由规则缺失或不合法，请先修复配置");
+    ErrorCode ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING = error(1_050_001_194, "路由策略版本缺少完整权重快照，请先修复配置");
 
     Map<Integer, RetryDirective> RETRY_DIRECTIVES = Map.ofEntries(
             entry(ROUTING_RULE_PRODUCTS_REQUIRED, RetryDirective.DO_NOT_RETRY),

@@ -3,8 +3,36 @@
 独立启动类：`com.aifuli.module.movie.MovieServerApplication`。默认服务名 `movie-server`，默认端口 `58191`。
 模块只扫描 `com.aifuli.module.movie`，不加入商城聚合应用；平台主数据没有商城 `tenant_id`。
 
-已实现六张主数据/Mapping 表的 DO 与 Mapper、JC/JY/LX 主数据与排期同步、多账号配置、MongoDB 快照写入和在售查询。安全配置仅开放 `/actuator/health`，其余请求拒绝访问。
-业务 RPC、实时验座报价与出票流程尚未实现。
+已实现六张主数据/Mapping 表的 DO 与 Mapper、JC/JY/LX 主数据与排期同步、多账号配置、MongoDB 快照写入，以及下述八项供给查询。电影安全链开放健康检查与受独立令牌保护的八个查询 RPC。
+电影快票/慢票模板及配套定价已纳入一期，范围见[一期范围 §4.3](../docs/superpowers/specs/2026-09-12-supply-chain-prd-scope-alignment-design.md#43-电影场景定价纳入一期2026-11-09)，商品身份、模板归属和编辑范围以[2026-11-10 业务基线](../docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md)为准。中台维护快票、慢票两个独立服务 SPU 及各自真实 SKU，`sku_code` 保持非空、唯一；动态排期和物理座位仍由独立电影库管理，不批量物化为中台静态 SKU。服务 SKU 不代表场次成交价或座位库存，也不使电影改走 CARD 标品下单。
+
+目标报价先选项目同 SPU 专属模板；专属绑定为空时运行时继承所属分销商同 SPU 模板，再在所选模板内按城市优先、全国兜底匹配。分销商/项目快捷入口只修改全国规则，城市配置进入电影场景，三处共用同一模板及版本。电影专属报价与订单详情须冻结实际服务 SPU/SKU、生效模板引用及版本快照；中台总单旧 CARD 专属 SKU/数量列继续为空，物理字段与 RPC 合同尚待工程设计，不能据此更改既有 CHECK 方案。
+
+供应链侧已新增三表模板管理、版本发布、全国/城市匹配、项目选品继承回显和管理端试算，工程合同见上述设计 §7；当前单供应商阶段不做路由、比价或独立报价表。电影浏览接口本轮不变，`standardSalePriceYuan` 仍取最低有效 `netPrice`，不表示已经接入模板销售价；真实场次取价、验座、锁座与出票尚未实现。前端、共享环境部署与供应商实机验证另行验收，不能以管理端试算替代真实电影成交价。
+
+## ToC 供给查询（2026-11-06）
+
+接入应用服务端通过网关调用 `/open-api/movie/v1`，中台复用项目 HMAC 验签、防重放和 MOVIE 能力校验后，使用 `MovieBrowseApi` 调用独立电影进程；应用密钥不得放在浏览器或客户端。详细参数、字段及语义见 [电影 ToC 查询设计](../docs/superpowers/specs/2026-11-06-movie-toc-query-design.md)。
+
+以下接口均为 **POST + application/json**，参数放在原始签名正文，拒绝非空 query string。契约版本 `1.0.0`，用户/渠道 scope 留空。
+
+| 路径后缀 | 操作码 | 必填参数 |
+| --- | --- | --- |
+| `/cities/list` | `MOVIE_CITY_LIST` | `{}` |
+| `/films/hot` | `MOVIE_FILM_HOT_LIST` | `cityCode` |
+| `/films/soon` | `MOVIE_FILM_SOON_LIST` | `cityCode` |
+| `/films/detail` | `MOVIE_FILM_DETAIL` | `filmCode` |
+| `/cinemas/list` | `MOVIE_CINEMA_LIST` | `cityCode` |
+| `/cinemas/detail` | `MOVIE_CINEMA_DETAIL` | `cinemaCode` |
+| `/cinemas/schedules` | `MOVIE_CINEMA_SCHEDULE_LIST` | `cinemaCode`、`showDate` |
+| `/films/shows` | `MOVIE_FILM_SHOW_LIST` | `cityCode`、`filmCode`、`showDate` |
+
+影片、影院与场次列表支持 `pageNo`/`pageSize`，默认1/20，最大每页100；影院列表支持关键词、行政区、影片及日期筛选。热映要求城市中有在售排期，待映读取上架待映主数据，保留尚未排片的影片。场次按 `showGroupId` 去重，`standardSalePriceYuan` 取当前有效供给最低 `netPrice`，单位人民币元；供应商成本和账号不对外返回。日期为 `yyyy-MM-dd`，开场/散场/停售时间为 ISO 字符串，语义时区 Asia/Shanghai，保留毫秒精度。
+
+部署顺序：先执行供应链 Liquibase `072-project-movie-capability`，再通过项目能力管理的 `/movie/enable` 为所需项目开通 MOVIE；未开通时失败关闭，不自动授予存量项目。电影与中台配置相同的 `MOVIE_BROWSE_RPC_TOKEN`（32..512字符），与供给配置 RPC 令牌分开。电影端默认 `movie.browse.rpc-require-https=true`；中台通过 `spring.cloud.openfeign.client.config.movieBrowse.url` 配置受控 HTTPS 地址，或使用支持 HTTPS 的服务发现配置。仅受控本地 HTTP 联调才在电影端显式关闭 HTTPS 要求。
+
+两端模板分别为 `script/deploy/movie/movie-server-{local,test}.yaml` 与 `supply-chain-movie-config.yaml`。内部前缀 `/rpc-api/movie/browse` 不经过公网网关开放。此次不创建电影表或变更既有 MongoDB 索引；真实数据库、能力开通和全链路签名联调清单见 `docs/集成测试.md` 的“电影 ToC 八项查询验收”。
+
 
 ## 供应商配置目标与当前实现
 

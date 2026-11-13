@@ -86,7 +86,7 @@ class ProjectListingQueryServiceTest {
         var service = new ProjectListingQueryService(projects, mock(BuyerMapper.class), listings,
                 mock(ProjectListingVersionMapper.class), mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class),
                 products, skus, mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), new ObjectMapper());
+                mock(ProjectListingPriceSource.class), new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "suggestedSalePriceResolver", resolver);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "databaseClock", clock);
 
@@ -264,7 +264,7 @@ class ProjectListingQueryServiceTest {
             return new ProjectListingQueryService(projects, buyers, listings, frozenVersions, pricing, pricingVersions,
                     products, mock(PlatformSkuMapper.class), mock(PlatformSpuMapper.class),
                     mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                    priceSource, json);
+                    priceSource, json, mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         }
     }
 
@@ -309,7 +309,7 @@ class ProjectListingQueryServiceTest {
         ProjectListingQueryService service = new ProjectListingQueryService(projectMapper, mock(BuyerMapper.class), listingMapper,
                 versionMapper, projectPricingMapper, projectPricingVersionMapper,
                 productMapper, skuMapper, spuMapper, productTypeMapper, categoryMapper,
-                priceSource, new ObjectMapper());
+                priceSource, new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         ProjectListingDO listing = ProjectListingDO.builder().id(2L).listingCode("PLT_1")
                 .buyerProductId(3L).currentVersionId(4L).build();
@@ -364,7 +364,7 @@ class ProjectListingQueryServiceTest {
                 mock(ProjectListingVersionMapper.class), mock(ProjectSkuPricingMapper.class),
                 mock(ProjectSkuPricingVersionMapper.class), productMapper, skuMapper, spuMapper,
                 mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), new ObjectMapper());
+                mock(ProjectListingPriceSource.class), new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
                 new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(
@@ -395,7 +395,7 @@ class ProjectListingQueryServiceTest {
                 listingVersionMapper, projectPricingMapper, projectPricingVersionMapper,
                 mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class),
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), objectMapper);
+                mock(ProjectListingPriceSource.class), objectMapper, mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         ProjectListingDO configured = ProjectListingDO.builder().id(2L).listingCode("PLT_1").build();
         ProjectListingDO unpriced = ProjectListingDO.builder().id(3L).listingCode("PLT_2").build();
@@ -441,7 +441,7 @@ class ProjectListingQueryServiceTest {
                 listingVersionMapper, projectPricingMapper, projectPricingVersionMapper,
                 mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class),
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), objectMapper);
+                mock(ProjectListingPriceSource.class), objectMapper, mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
                 new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(
@@ -476,7 +476,7 @@ class ProjectListingQueryServiceTest {
                 mock(ProjectListingVersionMapper.class), projectPricingMapper, projectPricingVersionMapper,
                 mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class),
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), new ObjectMapper());
+                mock(ProjectListingPriceSource.class), new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
                 new Page<ProjectListingDO>(1, 20, 1).setRecords(

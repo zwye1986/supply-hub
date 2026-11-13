@@ -3,7 +3,7 @@ package com.aifuli.module.supplychain.infrastructure.identity;
 import java.util.Set;
 
 /**
- * 对外业务编号前缀白名单，与 {@link BusinessNoGenerator} 同源。
+ * 对外业务编号前缀；ALL为 {@link BusinessNoGenerator} 的ULID白名单，PO仅由数字分配器使用。
  *
  * <p>详见 {@code docs/superpowers/specs/2026-08-07-supply-chain-phase1-detailed-design.md#721-标准履约稳定编码与-java-领域枚举}。</p>
  */
@@ -17,6 +17,8 @@ public final class BusinessNoPrefixes {
     public static final String SC = "SC_";
     public static final String FR = "FR_";
     public static final String BO = "BO_";
+    /** 专用数字分配器生成的分销商订单前缀，不加入通用ULID生成白名单。 */
+    public static final String PO = "PO_";
     public static final String FUN = "FUN_";
     public static final String RF = "RF_";
     public static final String TMR = "TMR_";
@@ -89,11 +91,13 @@ public final class BusinessNoPrefixes {
     public static final String CL = "CL_";
     /** 供应商原始状态观察稳定业务编号。 */
     public static final String OBS = "OBS_";
+    /** 电影定价模板稳定业务编号，设计见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#72-三表字段与唯一性。 */
+    public static final String MPT = "MPT_";
 
     public static final Set<String> ALL = Set.of(
             LST, EVT, SC, FR, BO, FUN, RF, TMR,
             RCP, OP, FA, CASE, CRD, CON, CPR, INV, OFR,
             ACC, LED, REQ, RR, BILL, OUB, O2D, ORC, O2OP,
             IUB, IEC, ISC, IPF, IRC, IOP, ISO, SPL, SSA, SSL,
-            BYR, BPD, PRJ, PLT, SPU, SKU, BRD, CAT, PT, AUD, CL, OBS);
+            BYR, BPD, PRJ, PLT, SPU, SKU, BRD, CAT, PT, AUD, CL, OBS, MPT);
 }

@@ -22,6 +22,8 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerSkuPricing
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSettlementPriceMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSettlementPriceVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService.ProjectOverrides;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.BuyerProductPricingInitializationEvent;
@@ -60,6 +62,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @Slf4j
 @Service
 @RequiredArgsConstructor
+@org.springframework.context.annotation.Import(MoviePricingService.class)
 public class BuyerProductSelectionBatchTransactionalWorker {
 
     private final SupplyChainDatabaseClock databaseClock;
@@ -82,6 +85,8 @@ public class BuyerProductSelectionBatchTransactionalWorker {
     private final ProductSellabilityService productSellabilityService;
     private final GenericBatchPricingService genericPricingService;
     private final BuyerAcceptanceCatalogIdentityWriter identityWriter;
+    /** 电影选品仅写模板，见电影定价设计§7。 */
+    private final MoviePricingService moviePricingService;
 
     /**
      * 在同一个完整供应链事务执行原批次，每行身份和价格均加入本事务，只有全部成功才返回编码。
@@ -106,10 +111,6 @@ public class BuyerProductSelectionBatchTransactionalWorker {
         for (ProductLine line : lines) {
             String buyerProductCode = addOrRevive(buyer, line, operatorId, now);
             codes.add(buyerProductCode);
-            if (line.pricingOverrides() != null) {
-                genericPricingService.saveBuyer(buyerCode, List.of(buyerProductCode),
-                        line.pricingOverrides(), operatorId);
-            }
         }
         return codes;
     }
@@ -125,6 +126,10 @@ public class BuyerProductSelectionBatchTransactionalWorker {
     public String ensureIdentity(String buyerProductCode, Long operatorId) {
         BuyerProductDO product = productMapper.selectByCodeForUpdate(buyerProductCode);
         if (product == null) { throw exception(BUYER_PRODUCT_NOT_FOUND); }
+        // 补目录只隔离电影类型，不要求 SKU 上架；可售性由刷新判断，见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#74-商品选品与标准定价隔离。
+        if (moviePricingService.isMovieSkuId(product.getPlatformSkuId())) {
+            throw exception(MOVIE_PRICING_USE_TEMPLATE);
+        }
         return identityWriter.ensure(product, operatorId, databaseClock.now());
     }
 
@@ -137,6 +142,10 @@ public class BuyerProductSelectionBatchTransactionalWorker {
     private String addOrRevive(BuyerDO buyer, ProductLine line, Long operatorId, LocalDateTime now) {
         requireDisplayThreshold(line.displayThresholdPercent());
         PlatformSkuDO sku = requireActiveSku(line.platformSkuCode());
+        boolean movie = moviePricingService.isMovieSku(sku);
+        if (movie && line.l2AdjustMode() != null && line.l2AdjustMode() != L2AdjustMode.FOLLOW_TEMPLATE) {
+            throw exception(MOVIE_PRICING_USE_TEMPLATE);
+        }
         BuyerProductDO existing = productMapper.selectByBuyerAndSku(buyer.getId(), sku.getId());
         L2AdjustMode mode = line.l2AdjustMode() == null ? L2AdjustMode.FOLLOW_TEMPLATE : line.l2AdjustMode();
         if (existing != null && existing.getStatus() != null
@@ -151,6 +160,10 @@ public class BuyerProductSelectionBatchTransactionalWorker {
             if (productMapper.updateById(existing) != 1) {
                 throw exception(BUYER_PRODUCT_NOT_FOUND);
             }
+            if (movie) {
+                moviePricingService.onBuyerProductSelected(buyer.getId(), sku, line.pricingOverrides(), operatorId);
+                return existing.getBuyerProductCode();
+            }
             applyL2Override(existing, sku, L2AdjustMode.FOLLOW_TEMPLATE, null, null, operatorId, now);
             if (mode != L2AdjustMode.FOLLOW_TEMPLATE) {
                 applyL2Override(existing, sku, mode, line.percent(), line.amountCents(), operatorId, now);
@@ -158,6 +171,9 @@ public class BuyerProductSelectionBatchTransactionalWorker {
             ensureUnpricedIdentity(existing.getId(), now);
             eventPublisher.publishEvent(new BuyerProductPricingInitializationEvent(existing.getId(), operatorId));
             identityWriter.ensure(existing, operatorId, now);
+            if (line.pricingOverrides() != null) {
+                genericPricingService.saveBuyer(buyer.getBuyerCode(), List.of(existing.getBuyerProductCode()), line.pricingOverrides(), operatorId);
+            }
             return existing.getBuyerProductCode();
         }
         String code = businessNoGenerator.next(BusinessNoPrefixes.BPD);
@@ -181,10 +197,17 @@ public class BuyerProductSelectionBatchTransactionalWorker {
             businessFailure.initCause(duplicate);
             throw businessFailure;
         }
+        if (movie) {
+            moviePricingService.onBuyerProductSelected(buyer.getId(), sku, line.pricingOverrides(), operatorId);
+            return code;
+        }
         applyL2Override(product, sku, mode, line.percent(), line.amountCents(), operatorId, now);
         ensureUnpricedIdentity(product.getId(), now);
         eventPublisher.publishEvent(new BuyerProductPricingInitializationEvent(product.getId(), operatorId));
         identityWriter.ensure(product, operatorId, now);
+        if (line.pricingOverrides() != null) {
+            genericPricingService.saveBuyer(buyer.getBuyerCode(), List.of(code), line.pricingOverrides(), operatorId);
+        }
         return code;
     }
 
@@ -335,10 +358,6 @@ public class BuyerProductSelectionBatchTransactionalWorker {
 
     private PlatformSkuDO requireActiveSku(String platformSkuCode) {
         return productSellabilityService.requireSellableByCode(platformSkuCode).sku();
-    }
-
-    private PlatformSkuDO requireActiveSkuById(Long skuId) {
-        return productSellabilityService.requireSellableById(skuId).sku();
     }
 
 }

@@ -34,7 +34,7 @@ import java.util.function.LongSupplier;
  * 华昇通信门面应用服务。
  *
  * <p>职责：
- * 组合 {@link HuashengTokenManager}、{@link HuashengRequestBuilder}、{@link HuashengHttpTransportPort} 与安全日志，
+ * 组合 {@link HuashengTokenProvider}、{@link HuashengRequestBuilder}、{@link HuashengHttpTransportPort} 与安全日志，
  * 公开 {@link #place}、{@link #confirm}、{@link #query}、{@link #take} 四大通信入口；
  * 严格编排有界 61 刷新（至多 2 次业务物理发送 + 至多 2 次 TOKEN 发送）；
  * 在业务发起前失败抛 {@link HuashengProtocolException}，业务发起后失败返回包含累计证据的 {@link HuashengCallResult.LocalFailure}。
@@ -62,7 +62,7 @@ public class HuashengCommunicationFacade {
                 HuashengHttpExchange exchange, HuashengExpectedOrder expectedOrder, HuashengEndpoint stage);
     }
 
-    private final HuashengTokenManager tokenManager;
+    private final HuashengTokenProvider tokenProvider;
     private final HuashengRequestBuilder requestBuilder;
     private final HuashengHttpTransportPort transportPort;
     private final Clock clock;
@@ -72,7 +72,7 @@ public class HuashengCommunicationFacade {
     /**
      * 构造通信门面应用服务。
      *
-     * @param tokenManager Token 管理器，非空
+     * @param tokenProvider 唯一Token来源，非空，不在故障时切换授权方
      * @param requestBuilder 请求构造器，非空
      * @param transportPort 物理传输端口，非空
      * @param clock Wall Clock 时钟，非空
@@ -80,14 +80,14 @@ public class HuashengCommunicationFacade {
      * @param safeLog 安全日志服务，非空
      */
     public HuashengCommunicationFacade(
-            HuashengTokenManager tokenManager,
+            HuashengTokenProvider tokenProvider,
             HuashengRequestBuilder requestBuilder,
             HuashengHttpTransportPort transportPort,
             Clock clock,
             LongSupplier nanoTicker,
             HuashengSafeLog safeLog
     ) {
-        this.tokenManager = Objects.requireNonNull(tokenManager, "tokenManager不能为null");
+        this.tokenProvider = Objects.requireNonNull(tokenProvider, "tokenProvider不能为null");
         this.requestBuilder = Objects.requireNonNull(requestBuilder, "requestBuilder不能为null");
         this.transportPort = Objects.requireNonNull(transportPort, "transportPort不能为null");
         this.clock = Objects.requireNonNull(clock, "clock不能为null");
@@ -172,14 +172,14 @@ public class HuashengCommunicationFacade {
         }
 
         // 1. 获取 Token
-        HuashengInternalAttempt<HuashengTokenEntry> tokenAttempt = tokenManager.acquireToken(context);
-        if (tokenAttempt instanceof HuashengInternalAttempt.Failed<HuashengTokenEntry> failedToken) {
-            HuashengFailureDiagnostics diag = HuashengDiagnosticProjector.toSafeDiagnostics(failedToken.failure());
-            safeLog.recordFailure(diag);
-            throw HuashengProtocolException.fromDiagnostics(diag);
+        HuashengTokenEntry tokenEntry;
+        try {
+            tokenEntry = tokenProvider.getToken(context);
+        } catch (HuashengProtocolException failure) {
+            safeLog.recordFailure(failure.diagnostics());
+            throw failure;
         }
 
-        HuashengTokenEntry tokenEntry = ((HuashengInternalAttempt.Parsed<HuashengTokenEntry>) tokenAttempt).value();
         List<HuashengExchangeEvidence> attempts = new ArrayList<>();
         if (tokenEntry.tokenEvidence().isPresent()) {
             attempts.add(tokenEntry.tokenEvidence().get());
@@ -252,18 +252,15 @@ public class HuashengCommunicationFacade {
             return new HuashengCallResult.LocalFailure<>(diag, attempts, true);
         }
 
-        // 失效当前使用的 token generation
-        tokenManager.invalidateIfGeneration(context.toTokenIdentity(), tokenEntry.generation());
-
-        // 重新获取 Token
-        HuashengInternalAttempt<HuashengTokenEntry> refreshedTokenAttempt = tokenManager.acquireToken(context);
-        if (refreshedTokenAttempt instanceof HuashengInternalAttempt.Failed<HuashengTokenEntry> failedRefresh) {
-            HuashengFailureDiagnostics diag = HuashengDiagnosticProjector.toSafeDiagnostics(failedRefresh.failure());
-            safeLog.recordFailure(diag);
-            return new HuashengCallResult.LocalFailure<>(diag, attempts, true);
+        // 由唯一授权方按实际失败版本恢复，迟到61不得反复刷新；预算不变。见单一Token管理设计§2。
+        HuashengTokenEntry refreshedEntry;
+        try {
+            refreshedEntry = tokenProvider.refreshAfterRejection(context, tokenEntry);
+        } catch (HuashengProtocolException failure) {
+            safeLog.recordFailure(failure.diagnostics());
+            return new HuashengCallResult.LocalFailure<>(failure.diagnostics(), attempts, true);
         }
 
-        HuashengTokenEntry refreshedEntry = ((HuashengInternalAttempt.Parsed<HuashengTokenEntry>) refreshedTokenAttempt).value();
         if (refreshedEntry.tokenEvidence().isPresent() && !attempts.contains(refreshedEntry.tokenEvidence().get())) {
             attempts.add(refreshedEntry.tokenEvidence().get());
         }

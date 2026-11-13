@@ -119,9 +119,9 @@ class SupplierOfferSalePriceIntegrationTest {
         var catalog = context.getBean(ProductCatalogCommandService.class);
         String spu = catalog.createProduct(new SaveSpuCommand(null, "建议价回归商品" + SEQUENCE.incrementAndGet(),
                 null, brandId, categoryId, List.of(), "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", null, List.of(),
-                null, null, "VIRTUAL", 1L, 100L, CatalogEntityStatus.ACTIVE.getCode(),
+                null, null, "VIRTUAL", 1L, 100L, CatalogEntityStatus.DRAFT.getCode(),
                 List.of(new SaveSkuLine(null, "建议价回归规格", "DIRECT_RECHARGE", 10000L, 10000L,
-                        salePrice, 1L, 100L, CatalogEntityStatus.ACTIVE.getCode())), 1L));
+                        salePrice, 1L, 100L, CatalogEntityStatus.DRAFT.getCode())), 1L));
         Long spuId = context.getBean(PlatformSpuMapper.class).selectByCode(spu).getId();
         return context.getBean(PlatformSkuMapper.class).selectList(new LambdaQueryWrapper<PlatformSkuDO>()
                 .eq(PlatformSkuDO::getSpuId, spuId)).getFirst();

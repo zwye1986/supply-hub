@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+
 import com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService;
 
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentTargetSchemaRegistry;
@@ -69,6 +71,7 @@ import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.ex
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BRAND_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.CATEGORY_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_TYPE_CHANGE_BLOCKED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SKU_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SPU_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_BATCH_INPUT_INVALID;
@@ -775,13 +778,15 @@ public class ProductCatalogCommandService {
         BrandDO brand = resolveBrand(command.brandId(), command.brandCode(), spuStatus == CatalogEntityStatus.ACTIVE);
         ProductCategoryDO primary = requireCategoryById(command.primaryCategoryId(), spuStatus == CatalogEntityStatus.ACTIVE);
         String productType = productTypeValidationService.requireActiveForUpdate(command.productType()).getTypeCode();
+        // 先记录跨界意图，SKU锁后查引用再改类型；见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#74-商品选品与标准定价隔离。
+        boolean movieBoundaryChanged = MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())
+                != MoviePricingService.MOVIE_PRODUCT_TYPE.equals(productType);
         validateQuantity(command.minQuantity(), command.maxQuantity());
         spu.setBrandId(brand.getId());
         spu.setPrimaryCategoryId(primary == null ? null : primary.getId());
         spu.setSecondaryCategoryIds(validateSecondaryCategories(command.secondaryCategoryIds(),
                 spuStatus == CatalogEntityStatus.ACTIVE));
         spu.setSellableCategory(ClosedEnums.parseRequired(SellableCategory.class, command.sellableCategory()).name());
-        spu.setProductType(productType);
         spu.setProductClassification(productClassificationValidationService.requireWritable(
                 command.productClassification(), spuStatus == CatalogEntityStatus.ACTIVE,
                 primary == null ? null : primary.getId()));
@@ -797,6 +802,18 @@ public class ProductCatalogCommandService {
                 .ne(PlatformSkuDO::getStatus, CatalogEntityStatus.ARCHIVED.getCode()));
         Map<String, PlatformSkuDO> lockedSkus = PlatformSkuBatchLock.lockExistingRows(skuMapper, snapshots);
         if (lockedSkus.size() != snapshots.size()) throw exception(PRODUCT_CONCURRENT_UPDATE);
+        // 供给先锁SKU再写引用；锁后首次查询才能在RC下读到等待期间提交的供给，避免锁前一级缓存。
+        if (movieBoundaryChanged) {
+            try {
+                deletionValidator.validateSpu(spu.getId());
+            } catch (ServiceException referenced) {
+                if (!REFERENCE_ERROR_CODES.contains(referenced.getCode())) throw referenced;
+                ServiceException blocked = exception(MOVIE_PRICING_TYPE_CHANGE_BLOCKED);
+                blocked.initCause(referenced);
+                throw blocked;
+            }
+        }
+        spu.setProductType(productType);
         List<PlatformSkuDO> existing = List.copyOf(lockedSkus.values());
         String targetFulfillmentType = hasText(command.fulfillmentType())
                 ? FulfillmentType.fromCode(command.fulfillmentType().trim()).code()
@@ -884,6 +901,8 @@ public class ProductCatalogCommandService {
                 }
             }
         }
+        // 电影仅保存商品主数据，通用定价身份和事件不参与模板生命周期，见电影定价设计§7。
+        if (MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())) return;
         priceDependencyChangedSkuIds.removeAll(defaultPricingInitializationSkuIds);
         // 初始化与重算的合并目标先统一锁定，避免高ID初始化后低ID重算与供给批次形成锁环。
         // 设计见docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#34-闭环四同步重算的锁顺序与并发事务规范。
@@ -942,10 +961,18 @@ public class ProductCatalogCommandService {
      * 设计见 docs/superpowers/specs/2026-10-19-suggested-sale-price-supply-base-design.md#61-主动变化。
      */
     private void refreshPriceDependencies(java.util.Collection<Long> ids) {
-        var targets = ids.stream().filter(java.util.Objects::nonNull).distinct().sorted().toList();
+        var targets = ids.stream().filter(java.util.Objects::nonNull).distinct()
+                .filter(id -> !usesMoviePricing(id)).sorted().toList();
         com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingBatchLock.lockOrCreateByIds(
                 platformSkuPricingMapper, targets, now());
         targets.forEach(id -> eventPublisher.publishEvent(new PricingDependencyChangedEvent(id)));
+    }
+
+    /** 依赖刷新同样按所属SPU类型跳过电影，避免旁路建立通用价格根。 */
+    private boolean usesMoviePricing(Long skuId) {
+        PlatformSkuDO sku = skuMapper.selectById(skuId);
+        PlatformSpuDO spu = sku == null ? null : spuMapper.selectById(sku.getSpuId());
+        return spu != null && MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType());
     }
 
     private PlatformSkuDO insertSku(PlatformSpuDO spu, String skuCode, SaveSkuLine line,
@@ -986,11 +1013,12 @@ public class ProductCatalogCommandService {
         applyUserLimit(sku, line, false);
         applyPhoneBindLimit(sku, line, false);
         skuMapper.insert(sku);
-        // 每个新 SKU 必须显式拥有商品默认定价身份；没有有效版本时保持 UNPRICED，禁止用户端展示和下单。
-        // 设计见 docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md#5-版本继承与可售状态。
-        platformSkuPricingMapper.insert(PlatformSkuPricingDO.builder()
-                .platformSkuId(sku.getId()).pricingStatus(PricingStatus.UNPRICED.name())
-                .version(0L).createdAt(now).updatedAt(now).build());
+        // 标准SKU显式拥有默认定价身份；电影由采购商/项目模板管理，见电影定价设计§7。
+        if (!MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType())) {
+            platformSkuPricingMapper.insert(PlatformSkuPricingDO.builder()
+                    .platformSkuId(sku.getId()).pricingStatus(PricingStatus.UNPRICED.name())
+                    .version(0L).createdAt(now).updatedAt(now).build());
+        }
         return sku;
     }
 

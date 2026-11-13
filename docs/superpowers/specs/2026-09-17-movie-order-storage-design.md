@@ -4,6 +4,7 @@
 > 2026-09-29 补充：供应商账号、应用 ID 和密钥统一由中台管理，电影服务通过受控内部接口按账号及版本获取执行配置；配置归属以 [电影总体设计第 2.3 节](../../电影子系统与中台履约详细设计.md#23-供应商接入配置与现有-qihaofu-兼容边界) 为准。本次仅调整设计，当前 Nacos 账号实现尚未迁移。
 > 依据：用户要求电影子系统与中台均落订单，电影订单不得使用 `trade_order` 及商城关联表；参考 [履约时序图](../../images/movie_fulfillment_sequence_diagram.png)。
 > 本文取代 [原详细设计](../../电影子系统与中台履约详细设计.md) 中商城承载电影订单、`trade_order_movie`、`mallOrderNo` 和商城订单处理器的方案。供给六表、排期同步及物理验座规则继续有效。订单每单只路由一次，明确失败直接终结，不做失败补偿或换供应商。
+> 2026-11-10 补充：商品身份与定价以[电影快慢票 SPU 与定价模板业务基线](2026-11-10-movie-pricing-template-design.md)为准。中台维护电影快票、电影慢票两个独立服务 SPU 及各自真实 SKU，动态场次和物理座位仍不进入静态商品池；本文已有字段方案尚须补齐电影专属商品引用与模板版本快照，不代表已实现。
 
 ## 1. 设计结论与边界
 
@@ -24,7 +25,7 @@
 - [一期详细设计第 3.5、6 章](2026-08-07-supply-chain-phase1-detailed-design.md)：受理即进入 B 端履约，订单、资金预留、尝试和事件在本地事务提交；trade-core 是采购账户唯一写入者。
 - [一期账户透支规则](2026-08-17-supply-chain-phase1-buyer-account-overdraft.md)：缺账户拒绝，可用余额不足不拒绝，允许透支冻结与扣减。
 - [采购商主体与采购项目设计](2026-08-21-supply-chain-buyer-project-design.md)：按项目认证、订单及用户归属、账户指派处理，不能把 Buyer 与项目混为一体。
-- [PRD 一期范围](2026-09-12-supply-chain-prd-scope-alignment-design.md)：没有电影定价模板；本次为用户指定的电影订单增量设计，不顺带实现已裁掉的模板或改变 CARD/O2O/INSTORE 流程。
+- [PRD 一期范围 §4.3](2026-09-12-supply-chain-prd-scope-alignment-design.md#43-电影场景定价纳入一期2026-11-09)：电影快票/慢票模板及配套定价纳入一期，归属、继承和编辑范围按[2026-11-10 业务基线](2026-11-10-movie-pricing-template-design.md)执行。订单保存实际服务 SPU/SKU、生效模板及版本、采购结算规则与金额快照；本次范围修订不代表模板或订单实现已完成，也不改变 CARD/O2O/INSTORE 流程。
 
 电影提单表示采购方发起履约指令；其用户收款前置如何完成由采购方自行负责，本系统不接收支付事实作为出票门槛。中台受理并冻结采购资金后，下发锁座；锁座权威成功后，立即安排同一供应商的确认出票。采购冻结额是采购商结算额，不能用用户售价或供应商成本直接替代。
 
@@ -189,6 +190,8 @@ flowchart LR
 - `movie_quote_batch`：`quote_batch_no VARCHAR(64)`、`buyer_id BIGINT`、`project_id BIGINT`、`buyer_user_id VARCHAR(128)`、`source_system VARCHAR(32)`、`quote_request_no VARCHAR(128)`、`request_digest BINARY(32)`、`quote_digest BINARY(32)`、`show_snapshot_json JSON`、`seat_snapshot_json JSON`、`standard_sale_amount_yuan DECIMAL(18,2)`、`expires_at DATETIME(3)`、`schema_version INT`、`middle_receipt_no VARCHAR(64)?`、`submission_status VARCHAR(32)`、`consumed_movie_order_id BIGINT?`，加统一可变字段。`UK(quote_batch_no)`、`UK(project_id, quote_request_no)`、`UK(consumed_movie_order_id)`；CAS 消费报价与创建主单同事务完成。报价内容不可变，仅提交状态和消费标记可变。
 - `movie_quote_candidate`：`quote_batch_id BIGINT`、`candidate_no VARCHAR(64)`、`supplier_code VARCHAR(32)`、`connector_account_ref VARCHAR(64)`、`config_version VARCHAR(64)`、`supplier_cost_amount_yuan DECIMAL(18,2)`、`supplier_quote_token_ciphertext LONGBLOB`、`context_ciphertext LONGBLOB`、`key_version VARCHAR(64)`、`context_schema_version INT`、`context_digest BINARY(32)`、`expires_at DATETIME(3)`、`created_at DATETIME(3)`，加统一主键。`UK(candidate_no)`、`UK(quote_batch_id, supplier_code)`。沿用原设计一批次每供应商一个有效候选，账号在报价前按已配置绑定确定；不擅自扩展为同一供应商多账号竞价。
 
+报价按真实服务 SPU/SKU 校验项目及分销商归属，先选择项目同 SPU 专属模板；未绑定专属模板时运行时继承分销商同 SPU 模板，再在所选模板内按城市规则优先、全国规则兜底取价，不跨模板拼接。电影及中台报价须冻结实际服务 SPU/SKU、生效模板引用与版本、命中区域、计价输入及结果，订单沿用已冻结快照。上述商品引用与模板快照在本节、§6.2 和 §6.5 既有表中的具体物理字段及 RPC 合同仍待工程设计，不在此发明列名，也不把现有字段清单视为已经完整覆盖新基线。当前浏览 `standardSalePriceYuan` 仍取最低有效 `netPrice`，尚未实现模板取价，不能据此生成模板成交额或采购结算额。
+
 已消费批次及私有执行快照按订单保留，不随报价过期删除；过期只阻止首次受理新的锁座。中台回传的 opaque token 由电影解析，客户端不得篡改候选成本和排序。
 
 ### 5.2 电影 Inbox / Outbox
@@ -208,7 +211,7 @@ flowchart LR
 | buyer_order_no | 电影生成的全局 `movie_order_no`，不是接入方原始单号 |
 | buyer_id / project_id / buyer_user_id | 与电影单及报价归属一致的采购商、项目和项目用户身份 |
 | acceptance_receipt_id | NULL，该列仍专属 CARD；电影回执放独立表 |
-| platform_sku_id / sku_code_snapshot / sku_name_snapshot / quantity | 全部 NULL；电影不伪造 SKU 或商品数量，票数在电影详情保存 |
+| platform_sku_id / sku_code_snapshot / sku_name_snapshot / quantity | 全部 NULL；这些列仍专属 CARD，不承载电影真实服务 SKU；票数在电影详情保存 |
 | buyer_settlement_amount / currency | 中台规则确认的人民币分总额 / CNY |
 | detail_id / detail_version | 电影详情主键 / 已投影的详情版本 |
 | display_supplier_* | 实际 JC/JY 的展示投影，不能写 movie-server |
@@ -217,6 +220,8 @@ flowchart LR
 按中台项目化目标模型使用 `UK(project_id, buyer_order_no)`。原始接入方号在电影库按项目隔离；项目化物理迁移尚未覆盖的环境必须先核验并补齐 project_id 和索引，不声称初始 004 DDL 已具有项目字段，也不为电影单独恢复旧 Buyer 级身份模型。
 
 迁移须从 **013 等已发布变更之后的真实结构** 扩展 `ck_sc_order_type` 和 `ck_sc_order_card_fields`，保留 CARD/O2O/INSTORE 全部分支，再新增 MOVIE 分支；不能只按初始 004 中的 CARD/O2O 生成迁移。MOVIE 分支要求 buyer_order_no 非空、acceptance_receipt_id/SKU/quantity 为空；detail_type 固定 MOVIE_ORDER，金额非负。更新相关 COMMENT、枚举、列表详情分派及受控查询。
+
+以上 CARD 专属列为空不表示电影没有目录 SKU。快票、慢票分别使用归属各自 SPU 的真实服务 SKU，`sku_code` 保持非空、唯一；电影商品引用由电影专属报价与详情补齐，不静默改写总单旧列含义或现有 CHECK 方案，不因拥有服务 SKU 改走数量固定为 1 的 CARD 流程。
 
 上表为通过校验进入履约时的写入要求。项目已识别后的前置业务失败沿用中台 FAILED BuyerOrder 语义：允许无 detail_id、供应商和资金事实，尚未确定的采购结算额为 NULL，不能编造零金额。与现有统一订单失败分支的可空约束同步核对，禁止为电影收紧其它场景的失败留痕能力。
 
@@ -247,6 +252,8 @@ flowchart LR
 加 `id/created_at/updated_at`；本表只用 `stage_version`，不再叠加含义相同的 version。索引 `UK(order_id)`、`UK(movie_order_no)`、`UK(quote_batch_no)`、`IDX(fulfillment_stage, lock_expires_at, id)`、`IDX(project_id, created_at, id)`。
 
 中台允许以受控、版本化 JSON 保存逐座标准快照，因为座位明细的业务写入者在电影库；票数、阶段、截止、版本及金额必须为可索引强类型列。中台凭证引用在排期过期后仍可查询，不能指向临时缓存。成功必须全部座位交付且凭证清单齐备；部分出票进入人工处理，不当作明确失败自动释放全额资金。
+
+电影详情还须承接报价中实际服务 SPU/SKU、生效模板引用及不可变版本快照，保持与所消费报价一致；模板发布或项目切换绑定不回写已受理订单。上表尚未确定这些信息的物理承载字段，须连同 RPC 合同在工程设计时补齐，不能仅以既有结算规则字段声称新基线已经落地。
 
 ### 6.3 `sc_supplier_attempt`：新增通用供应商尝试
 

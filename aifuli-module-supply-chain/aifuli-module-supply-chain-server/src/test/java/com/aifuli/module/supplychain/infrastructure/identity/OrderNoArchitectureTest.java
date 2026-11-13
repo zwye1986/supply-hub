@@ -20,7 +20,8 @@ class OrderNoArchitectureTest {
                 assertThat(Files.readString(file))
                         .as(file.toString())
                         .doesNotContain(
-                                "next(BusinessNoPrefixes.SC)", "next(BusinessNoPrefixes.BILL)");
+                                "next(BusinessNoPrefixes.SC)", "next(BusinessNoPrefixes.BILL)",
+                                "next(BusinessNoPrefixes.BO)");
             }
         }
     }
