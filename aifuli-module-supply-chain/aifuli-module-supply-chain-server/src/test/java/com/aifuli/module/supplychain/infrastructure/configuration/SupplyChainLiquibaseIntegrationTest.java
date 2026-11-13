@@ -261,15 +261,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(130L);
-                // 066追加四列时间、068追加三列时间；071只补Case时间注释，不改变时间列数量。
+                        """)).isEqualTo(133L);
+                // 073电影定价模板新增三张表、五列时间；072路由仅新增权重与商品范围字段。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(314L);
+                        """)).isEqualTo(319L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
