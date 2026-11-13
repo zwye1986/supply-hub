@@ -702,6 +702,14 @@ class FulfillmentAcceptanceIntegrationTest {
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogIdentityProbe.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.SettlementPriceResolver.class})
     static class SelectionConfiguration {
+        /**
+         * 选品构造新增电影定价服务，但本用例仅选标准商品，不调用税率字典。
+         * 见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#102-存量发布门禁。
+         */
+        @Bean
+        com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter taxRateDictionaryAdapter() {
+            return mock(com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter.class);
+        }
     }
 
     Fixture seed(ConfigurableApplicationContext context) {
