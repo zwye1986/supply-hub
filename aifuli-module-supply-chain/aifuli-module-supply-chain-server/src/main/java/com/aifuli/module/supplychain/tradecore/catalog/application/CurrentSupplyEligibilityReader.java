@@ -73,7 +73,8 @@ public class CurrentSupplyEligibilityReader {
                 request.fulfillmentType(), request.quantity(), evaluatedAt,
                 request.factsBySupplierCode(), request.deliveryAdcode(),
                 request.distributionUnitPriceCents() != null ? request.distributionUnitPriceCents()
-                        : currentDistributionPrice(request.buyerId(), request.projectId(), request.platformSkuId())));
+                        : currentDistributionPrice(request.buyerId(), request.projectId(), request.platformSkuId()),
+                request.excludedBOrderId()));
     }
 
     /**

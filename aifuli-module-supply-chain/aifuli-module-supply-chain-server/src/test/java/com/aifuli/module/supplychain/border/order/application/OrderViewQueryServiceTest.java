@@ -169,14 +169,15 @@ class OrderViewQueryServiceTest {
     }
 
     @Test
-    void processingUsesRequestPointerRatherThanStaleActiveFlagsAndKeepsUnknownWhenPointerIsMissing() {
+    void processingAndManualUseRequestPointerRatherThanLastRowOrStaleActiveFlags() {
         var order = order(1L, "PLATFORM_A", "BUYER_A");
         order.setOrderStatus(SupplyChainOrderStatus.PROCESSING.getCode());
         order.setDisplaySupplierName("首次供应商");
         var old = pricedAttempt(11L, 1, 41L, BOrderFulfillmentStatus.FAILED, 1900L);
         var current = pricedAttempt(12L, 2, 42L, BOrderFulfillmentStatus.PROCESSING, 1750L);
+        var laterHistory = pricedAttempt(13L, 3, 41L, BOrderFulfillmentStatus.FAILED, 2000L);
         when(orders.selectByOrderNo("PLATFORM_A")).thenReturn(order);
-        when(attempts.selectList(any(Wrapper.class))).thenReturn(List.of(old, current));
+        when(attempts.selectList(any(Wrapper.class))).thenReturn(List.of(old, current, laterHistory));
         when(suppliers.selectBatchIds(any())).thenReturn(List.of(
                 SupplierDO.builder().id(41L).supplierName("供应商甲").build(),
                 SupplierDO.builder().id(42L).supplierName("供应商乙").build()));
@@ -186,6 +187,16 @@ class OrderViewQueryServiceTest {
         JsonNode result = json.valueToTree(service.get("PLATFORM_A", "PLATFORM", 9001L));
         assertThat(result.path("supplierName").textValue()).isEqualTo("供应商乙");
         assertThat(result.path("items").get(0).path("supplyPrice").longValue()).isEqualTo(1750L);
+        order.setOrderStatus(SupplyChainOrderStatus.MANUAL.getCode());
+        current.setFulfillmentStatus(BOrderFulfillmentStatus.SUCCEEDED.getCode());
+        var summary = new OrderFailureViewQuery.View(
+                null, null, 8750L, 8750L, 0L, "CASE_CURRENT", null, "SUCCESS");
+        when(failureViews.read(any())).thenAnswer(invocation -> invocation.getArgument(0) == current ? summary : null);
+        JsonNode manual = json.valueToTree(service.get("PLATFORM_A", "PLATFORM", 9001L));
+        assertThat(manual.path("supplierName").textValue()).isEqualTo("供应商乙");
+        assertThat(manual.path("items").get(0).path("supplyPrice").longValue()).isEqualTo(1750L);
+        assertThat(manual.path("supplierOrders").get(1).path("failureClosure").path("caseNo").textValue())
+                .isEqualTo("CASE_CURRENT");
         request.setActiveBOrderId(999L);
         JsonNode unknown = json.valueToTree(service.get("PLATFORM_A", "PLATFORM", 9001L));
         assertThat(unknown.path("items").get(0).path("supplyPrice").isNull()).isTrue();
@@ -196,10 +207,17 @@ class OrderViewQueryServiceTest {
     void failedOrderUsesLastAttemptAndLegacyPricesStayNullInsteadOfZero() {
         var order = order(1L, "PLATFORM_A", "BUYER_A");
         order.setOrderStatus(SupplyChainOrderStatus.FAILED.getCode());
+        when(requests.selectByOrderId(1L)).thenReturn(FulfillmentRequestDO.builder().orderId(1L).build());
+        var history = pricedAttempt(12L, 2, null, BOrderFulfillmentStatus.FAILED, 1700L);
+        history.setActiveFlag(null);
+        history.setTerminalReasonCode("MANUAL_CONFIRMED_FAILURE");
+        var summary = new OrderFailureViewQuery.View(
+                "MANUAL_CONFIRMED_FAILURE", null, 8500L, null, null, "CASE_HISTORY", null, "SUCCESS");
+        when(failureViews.read(any())).thenAnswer(invocation -> invocation.getArgument(0) == history ? summary : null);
         when(orders.selectByOrderNo("PLATFORM_A")).thenReturn(order);
         when(attempts.selectList(any(Wrapper.class))).thenReturn(List.of(
                 pricedAttempt(11L, 1, null, BOrderFulfillmentStatus.FAILED, 1900L),
-                pricedAttempt(12L, 2, null, BOrderFulfillmentStatus.FAILED, 1700L)));
+                history));
 
         JsonNode result = json.valueToTree(service.get("PLATFORM_A", "PLATFORM", 9001L));
         JsonNode item = result.path("items").get(0);
@@ -208,6 +226,8 @@ class OrderViewQueryServiceTest {
         assertThat(item.path("projectPrice").isNull()).isTrue();
         assertThat(result.path("projectPayAmount").isNull()).isTrue();
         assertThat(result.path("distributorPayAmount").isNull()).isTrue();
+        assertThat(result.path("supplierOrders").get(1).path("failureClosure").path("caseNo").textValue())
+                .isEqualTo("CASE_HISTORY");
     }
 
     @Test

@@ -31,6 +31,8 @@ import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminP
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_QUERY_EXPRESSION;
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_RETRY_TAKE_EXPRESSION;
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_VERIFY_EXPRESSION;
+import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_MANUAL_FAILURE_EXPRESSION;
+import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.FULFILLMENT_CASE_REFULFILL_EXPRESSION;
 
 /**
  * 履约异常 Case 人工核实、失败关单与原单取卡管理端入口。
@@ -148,5 +150,47 @@ public class FulfillmentCaseAdminController {
         Long actorId = actor();
         return success(caseAdminService.retryTake(new RetryTakeCommand(caseNo, request.actionNo(), request.verifyActionNo(),
                 request.expectedCaseVersion(), request.expectedGeneration(), request.reason(), actorId)));
+    }
+
+    /** 线下结论独立于在线核实，不接受客户端指定操作人、资金或供应商事实。人工重履约设计§4、§8。 */
+    public record ManualFailureRequest(
+            @NotBlank @Size(max = 32) String actionNo,
+            @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedCaseVersion,
+            @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedGeneration,
+            @NotBlank @Size(max = 512) String reason) { }
+
+    @PostMapping("/{caseNo}/manual-failure")
+    @PreAuthorize(FULFILLMENT_CASE_MANUAL_FAILURE_EXPRESSION)
+    @Operation(summary = "线下确认失败", description = "不要求在线核实；按线下结论终结原尝试，同事务释放剩余冻结并保存审计。")
+    public CommonResult<CaseActionView> manualFailure(@Size(max = 32) @PathVariable String caseNo,
+                                                     @Valid @RequestBody ManualFailureRequest request) {
+        return success(caseAdminService.manualFailure(new FulfillmentCaseAdminService.ManualFailureCommand(caseNo,
+                request.actionNo(), request.expectedCaseVersion(), request.expectedGeneration(), request.reason(), actor())));
+    }
+
+    public record RefulfillRequest(
+            @NotBlank @Size(max = 32) String actionNo,
+            @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedCaseVersion,
+            @NotNull @jakarta.validation.constraints.PositiveOrZero Long expectedGeneration,
+            @NotBlank @Size(max = 512) String reason,
+            @NotNull FulfillmentCaseAdminService.RefulfillMode mode) { }
+
+    @PostMapping("/{caseNo}/refulfill")
+    @PreAuthorize(FULFILLMENT_CASE_REFULFILL_EXPRESSION)
+    @Operation(summary = "人工重新采购", description = "使用新供应商单号；保留原冻结。同供与重路由分别授权；成功仅表示新尝试已提交。")
+    public CommonResult<CaseActionView> refulfill(@Size(max = 32) @PathVariable String caseNo,
+                                                 @Valid @RequestBody RefulfillRequest request) {
+        return success(caseAdminService.refulfill(new FulfillmentCaseAdminService.RefulfillCommand(caseNo,
+                request.actionNo(), request.expectedCaseVersion(), request.expectedGeneration(), request.reason(), actor(), request.mode())));
+    }
+
+    @GetMapping("/{caseNo}/actions")
+    @PreAuthorize(FULFILLMENT_CASE_QUERY_EXPRESSION)
+    @Operation(summary = "分页查询人工处置历史", description = "按创建时间及唯一主键倒序，保留全部原尝试和新采购关联；不返回卡密或认证材料。")
+    public CommonResult<com.aifuli.framework.common.pojo.PageResult<CaseActionView>> actions(
+            @Size(max = 32) @PathVariable String caseNo,
+            @Valid com.aifuli.framework.common.pojo.PageParam page) {
+        actor();
+        return success(caseAdminService.getActions(caseNo, page));
     }
 }

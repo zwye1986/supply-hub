@@ -421,6 +421,9 @@ class FulfillmentAcceptanceIntegrationTest {
             JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supply_chain_order", Long.class))
                     .isEqualTo(1L);
+            // 配额由采购尝试事实释放，平台状态投影失败本身不能替代 BOrder 终结。
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status=?, active_flag=NULL WHERE active_flag=1",
+                    com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus.FAILED.getCode());
             jdbc.update("UPDATE sc_supply_chain_order SET order_status=?",
                     SupplyChainOrderStatus.FAILED.getCode());
             assertThat(facade.acceptFulfillment(request("C-QUOTA-AFTER-FAIL")).getReceiptStatus())
@@ -915,6 +918,17 @@ class FulfillmentAcceptanceIntegrationTest {
             com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class,
             com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceCoordinator.class})
     static class TestConfiguration {
+        /** 本类验证 CARD 受理与 SKU 锁，税率 RPC 不在测试边界，沿用明确的非应税字典桩。 */
+        @Bean
+        com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter taxRateDictionaryAdapter() {
+            var adapter = mock(com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter.class);
+            when(adapter.requireEnabled(false,
+                    com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes.NON_TAXABLE))
+                    .thenReturn(new com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.TaxMetadata(
+                            false, com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes.NON_TAXABLE, "不征税"));
+            return adapter;
+        }
+
         @Bean
         com.aifuli.module.supplychain.infrastructure.security.RechargeFrequencyIdentityKeyProvider frequencyKey() {
             return () -> new byte[32];

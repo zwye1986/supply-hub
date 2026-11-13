@@ -76,6 +76,15 @@ public final class SupplyChainAdminPermissions {
     public static final String FULFILLMENT_CASE_RETRY_TAKE = "supply-chain:fulfillment-case:retry-take";
     public static final String FULFILLMENT_CASE_RETRY_TAKE_EXPRESSION =
             "@ss.hasAnyPermissions('" + ADMIN + "', '" + FULFILLMENT_CASE_RETRY_TAKE + "')";
+    public static final String FULFILLMENT_CASE_MANUAL_FAILURE = "supply-chain:fulfillment-case:manual-failure";
+    public static final String FULFILLMENT_CASE_REFULFILL_SAME_SUPPLIER = "supply-chain:fulfillment-case:refulfill-same-supplier";
+    public static final String FULFILLMENT_CASE_REFULFILL_REROUTE = "supply-chain:fulfillment-case:refulfill-reroute";
+    public static final String FULFILLMENT_CASE_MANUAL_FAILURE_EXPRESSION =
+            "@ss.hasAnyPermissions('" + ADMIN + "', '" + FULFILLMENT_CASE_MANUAL_FAILURE + "')";
+    /** 按实际mode鉴权，拥有同供权限不能重路由；设计：人工重履约设计§8。 */
+    public static final String FULFILLMENT_CASE_REFULFILL_EXPRESSION =
+            "#request.mode != null && @ss.hasAnyPermissions('" + ADMIN + "', #request.mode.name() == 'SAME_SUPPLIER' ? '"
+                    + FULFILLMENT_CASE_REFULFILL_SAME_SUPPLIER + "' : '" + FULFILLMENT_CASE_REFULFILL_REROUTE + "')";
     public static final String FULFILLMENT_CASE_QUERY_EXPRESSION =
             "@ss.hasAnyPermissions('" + ADMIN + "', '" + FULFILLMENT_CASE_QUERY + "')";
     public static final String FULFILLMENT_CASE_VERIFY_EXPRESSION =

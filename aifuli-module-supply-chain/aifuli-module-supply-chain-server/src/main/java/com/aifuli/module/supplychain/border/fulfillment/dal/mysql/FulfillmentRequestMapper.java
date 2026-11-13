@@ -42,4 +42,19 @@ public interface FulfillmentRequestMapper extends BaseMapperX<FulfillmentRequest
                 .isNull(FulfillmentRequestDO::getActiveBOrderId)
                 .eq(FulfillmentRequestDO::getStatus, FulfillmentInitialStatuses.REQUEST_PENDING));
     }
+
+    /** 人工态原子替换当前尝试；不放宽首次受理PENDING契约。见人工重履约设计§5.3。 */
+    default int replaceManualBOrder(Long id, Long sourceBOrderId, Long expectedAggregateVersion,
+                                   Long targetBOrderId, LocalDateTime updatedAt) {
+        return update(null, new LambdaUpdateWrapper<FulfillmentRequestDO>()
+                .set(FulfillmentRequestDO::getActiveBOrderId, targetBOrderId)
+                .set(FulfillmentRequestDO::getStatus, STATUS_B_ORDER_ACTIVE)
+                .set(FulfillmentRequestDO::getAggregateVersion, Math.incrementExact(expectedAggregateVersion))
+                .set(FulfillmentRequestDO::getUpdatedAt, updatedAt)
+                .eq(FulfillmentRequestDO::getId, id)
+                .eq(FulfillmentRequestDO::getActiveBOrderId, sourceBOrderId)
+                .eq(FulfillmentRequestDO::getAggregateVersion, expectedAggregateVersion)
+                .eq(FulfillmentRequestDO::getStatus,
+                        com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus.MANUAL.getCode()));
+    }
 }

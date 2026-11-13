@@ -173,7 +173,14 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supply_chain_order.fulfillment_account_type",
                         "sc_supply_chain_order.remark",
                         "sc_supply_chain_order.standard_project_key",
-                        "sc_supply_chain_order.legacy_buyer_key")
+                        "sc_supply_chain_order.legacy_buyer_key",
+                        "sc_fulfillment_case_action.target_b_order_id",
+                        "sc_fulfillment_case_action.target_operation_no",
+                        "sc_fulfillment_case_action.target_routing_round_id",
+                        "sc_fulfillment_case_action.resolution_source",
+                        "sc_fulfillment_case_action.resolution_snapshot_schema_version",
+                        "sc_fulfillment_case_action.resolution_snapshot_json",
+                        "sc_fulfillment_case_action.completed_at")
                 .doesNotContain("sc_standard_pricing_quote.buyer_user_id",
                         "sc_fulfillment_acceptance_receipt.buyer_user_id",
                         "sc_fulfillment_asset.buyer_user_id");
@@ -184,8 +191,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 001～071及两个历史追加变更；071扩展Case取卡命令与证据，不新增表。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(73L);
+        // 001～074及两个历史追加变更；074仅扩展Case审计协议，不新增表。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(76L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -257,15 +264,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(130L);
-                // 066追加四列时间、068追加三列时间；071只补Case时间注释，不改变时间列数量。
+                        """)).isEqualTo(133L);
+                // 071基线314列；073电影三表新增5列，074人工命令完成时间新增1列。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(314L);
+                        """)).isEqualTo(320L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
