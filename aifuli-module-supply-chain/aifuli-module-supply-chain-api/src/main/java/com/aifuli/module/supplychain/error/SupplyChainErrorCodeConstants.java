@@ -205,7 +205,7 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode ROUTING_RULE_SCOPE_DUPLICATED =
             error(1_050_001_135, "已存在相同适用范围的路由规则，请调整适用范围或停用原规则");
     ErrorCode ROUTING_RULE_PROTECTED =
-            error(1_050_001_136, "系统预置的全局默认规则不可删除，范围与路由模式不可修改");
+            error(1_050_001_136, "系统预置的全局默认规则仅允许修改策略顺序与共享权重，不可删除或停用");
     ErrorCode ROUTING_RULE_WEIGHTS_INVALID =
             error(1_050_001_137, "综合排序权重之和必须等于100");
     ErrorCode ORDER_EXPORT_EXCEED_LIMIT =
@@ -321,7 +321,17 @@ public interface SupplyChainErrorCodeConstants {
     /** 有选品或供给引用时禁止跨电影定价边界改类型，避免绕过采购商模板准入。 */
     ErrorCode MOVIE_PRICING_TYPE_CHANGE_BLOCKED = error(1_050_001_190, "商品已有供给或选品引用，不能在电影与非电影类型之间切换");
 
+    // SKU 路由配置契约，见 2026-11-09-routing-sku-configuration-detailed-design.md §4.4。
+    ErrorCode ROUTING_RULE_PRODUCTS_REQUIRED = error(1_050_001_191, "普通路由规则必须选择至少一个商品SKU");
+    ErrorCode ROUTING_RULE_PRODUCT_INVALID = error(1_050_001_192, "路由商品SKU【{}】不可保存：{}");
+    ErrorCode ROUTING_RULE_DEFAULT_INVALID = error(1_050_001_193, "系统默认路由规则缺失或不合法，请先修复配置");
+    ErrorCode ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING = error(1_050_001_194, "路由策略版本缺少完整权重快照，请先修复配置");
+
     Map<Integer, RetryDirective> RETRY_DIRECTIVES = Map.ofEntries(
+            entry(ROUTING_RULE_PRODUCTS_REQUIRED, RetryDirective.DO_NOT_RETRY),
+            entry(ROUTING_RULE_PRODUCT_INVALID, RetryDirective.DO_NOT_RETRY),
+            entry(ROUTING_RULE_DEFAULT_INVALID, RetryDirective.DO_NOT_RETRY),
+            entry(ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING, RetryDirective.DO_NOT_RETRY),
             entry(BUYER_CATALOG_CODE_CONFLICT, RetryDirective.DO_NOT_RETRY),
             entry(BUYER_CATALOG_AUTO_MANAGED, RetryDirective.DO_NOT_RETRY),
             entry(BUYER_CATALOG_NOT_READY, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),

@@ -70,7 +70,51 @@ class ProductCatalogQueryServiceTest {
         assertThat(management.lastValidSuggestedSalePrice()).isEqualTo(7777L);
         verify(clock, times(2)).now();
         verify(states, times(2)).selectList(any());
+
+        when(spus.selectBatchIds(List.of(1L))).thenReturn(List.of(PlatformSpuDO.builder()
+                .id(1L).spuCode("SPU").status((short) 20).build()));
+        var routing = service.routingProducts(List.of("SKU", "MISSING"));
+        assertThat(routing.getFirst().suggestedSalePrice()).isEqualTo(row.suggestedSalePrice());
+        assertThat(routing.getFirst().suggestedSalePriceStatus()).isEqualTo(row.suggestedSalePriceStatus());
+        assertThat(routing.getFirst().suggestedSalePriceRule().basePriceSnapshotCents()).isEqualTo(supplyPrice);
+        assertThat(routing.getFirst().unavailableReason()).isNull();
+        assertThat(routing.getFirst().totalInventory()).isZero();
+        assertThat(routing.getLast().unavailableReason())
+                .isEqualTo(ProductCatalogQueryService.RoutingProductUnavailableReason.SKU_MISSING);
+        assertThat(routing.getLast().totalInventory()).isNull();
+        verify(clock, times(3)).now();
+        verify(states, times(3)).selectList(any());
         verifyNoMoreInteractions(states);
+    }
+
+    @Test
+    void routingValidationLoadsWholeBatchWithoutPerSkuOrPriceQueries() {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""), PlatformSkuDO.class);
+        var spus = mock(PlatformSpuMapper.class);
+        var skus = mock(PlatformSkuMapper.class);
+        var clock = mock(SupplyChainDatabaseClock.class);
+        var eligibility = mock(SupplierOfferEligibilityService.class);
+        var codes = List.of("ACTIVE", "RETAINED");
+        when(skus.selectList(any())).thenReturn(List.of(
+                PlatformSkuDO.builder().id(1L).skuCode("ACTIVE").spuId(3L).status((short) 10).build(),
+                PlatformSkuDO.builder().id(2L).skuCode("RETAINED").spuId(3L).status((short) 20).build()));
+        when(spus.selectBatchIds(List.of(3L))).thenReturn(List.of(
+                PlatformSpuDO.builder().id(3L).status((short) 0).build()));
+        when(skus.selectRoutingMatchingCodes(codes, List.of(), List.of(), List.of())).thenReturn(codes);
+        var service = new ProductCatalogQueryService(spus, skus, mock(BrandMapper.class),
+                mock(ProductCategoryMapper.class), mock(ProductTypeMapper.class), mock(SupplierOfferMapper.class),
+                mock(SupplierOfferVersionMapper.class), mock(SupplierMapper.class),
+                mock(ProductTypeValidationService.class), mock(ProductSellabilityService.class),
+                mock(BuyerMapper.class), mock(BuyerProductMapper.class), clock, eligibility,
+                mock(SupplierSupplyScopeMapper.class), mock(ProductCategoryCoverageService.class));
+        service.validateRoutingProducts(codes, List.of("RETAINED"),
+                new ProductCatalogQueryService.RoutingProductQuery(null, null, null, null, 1, 1));
+        verify(skus).selectList(any());
+        verify(skus).selectRoutingMatchingCodes(codes, List.of(), List.of(), List.of());
+        verify(spus).selectBatchIds(List.of(3L));
+        verifyNoMoreInteractions(skus, spus);
+        verifyNoInteractions(clock, eligibility);
     }
 
     static SuggestedSalePriceRule supplyRule() {

@@ -647,7 +647,6 @@ class StandardProjectHttpClosureIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_std_routing_candidate WHERE rule_id=?", Long.class, ruleId)).isZero();
         try {
             // AUTO+SPECIFIED必须四维全指定且至少两家候选；不构造管理端本来就禁止发布的规则。
-            jdbc.update("INSERT INTO sc_std_routing_rule_scope(rule_id,scope_kind,scope_code,created_at) VALUES (?,'PROJECT',?,NOW(3))", ruleId, PROJECT_A_CODE);
             for (Long supplierId : List.of(primary, alternative)) {
                 jdbc.update("""
                         INSERT INTO sc_std_routing_candidate(rule_id,supplier_id,candidate_priority,
@@ -669,9 +668,8 @@ class StandardProjectHttpClosureIntegrationTest {
                 assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_b_order WHERE order_id=(SELECT id FROM sc_supply_chain_order WHERE order_no=?)", Long.class, result.get("orderNo"))).isEqualTo(1);
             }
         } finally {
-            jdbc.update("UPDATE sc_std_routing_rule SET route_mode='FIXED',primary_supplier_id=?,project_mode='ALL',supplier_mode='ALL',strategy_priority_1='STABLE',strategy_priority_2='PRICE' WHERE id=?", primary, ruleId);
+            jdbc.update("UPDATE sc_std_routing_rule SET route_mode='FIXED',primary_supplier_id=?,project_mode='SPECIFIED',supplier_mode='SPECIFIED',strategy_priority_1='STABLE',strategy_priority_2='PRICE' WHERE id=?", primary, ruleId);
             jdbc.update("DELETE FROM sc_std_routing_candidate WHERE rule_id=? AND supplier_id IN (?,?)", ruleId, primary, alternative);
-            jdbc.update("DELETE FROM sc_std_routing_rule_scope WHERE rule_id=? AND scope_kind='PROJECT' AND scope_code=?", ruleId, PROJECT_A_CODE);
         }
     }
 
@@ -1114,9 +1112,9 @@ class StandardProjectHttpClosureIntegrationTest {
         String orderNo = "PROJECT-NO-SUPPLY-" + UNIQUE_SEQ.incrementAndGet();
         Long ruleId = jdbc.queryForObject("SELECT id FROM sc_std_routing_rule WHERE rule_code='WS_TELCO'", Long.class);
         try {
-            jdbc.update("UPDATE sc_std_routing_rule SET project_mode='SPECIFIED' WHERE id=?", ruleId);
-            jdbc.update("INSERT INTO sc_std_routing_rule_scope(rule_id,scope_kind,scope_code,created_at) VALUES (?,'PROJECT',?,NOW(3))",
-                    ruleId, PROJECT_B_CODE);
+            // 合法默认必须保留；用项目 A 的显式价格门槛拒绝供给，不依赖删除默认或规则未命中。
+            jdbc.update("DELETE FROM sc_std_routing_rule_scope WHERE rule_id=? AND scope_kind='PROJECT' AND scope_code=?", ruleId, PROJECT_B_CODE);
+            jdbc.update("UPDATE sc_std_routing_rule SET max_supply_price_cents=1 WHERE id=?", ruleId);
             var response = postVoucherCreate(orderNo, null);
             assertThat(response.getData().get("receiptStatus")).isEqualTo("REJECTED_RETRYABLE");
             assertThat(response.getData().get("rejectionCode")).isEqualTo("NO_ROUTABLE_SUPPLIER");
@@ -1124,16 +1122,16 @@ class StandardProjectHttpClosureIntegrationTest {
             assertThat(jdbc.queryForObject("SELECT result_fulfillment_request_no FROM sc_fulfillment_acceptance_receipt WHERE project_id=? AND buyer_order_no=?", String.class, PROJECT_A_ID, orderNo)).isNull();
 
             // 规则恢复后以 CAS 版本重试正常受理
-            jdbc.update("DELETE FROM sc_std_routing_rule_scope WHERE rule_id=? AND scope_kind='PROJECT'", ruleId);
-            jdbc.update("UPDATE sc_std_routing_rule SET project_mode='ALL' WHERE id=?", ruleId);
+            jdbc.update("UPDATE sc_std_routing_rule SET max_supply_price_cents=NULL WHERE id=?", ruleId);
             long cas = ((Number) response.getData().get("receiptVersion")).longValue();
             var accepted = postVoucherCreate(orderNo, cas);
             assertThat(accepted.getCode()).isZero();
             assertThat(accepted.getData().get("receiptStatus")).isEqualTo("ACCEPTED");
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_standard_pricing_quote WHERE project_id=? AND buyer_order_no=?", Long.class, PROJECT_A_ID, orderNo)).isEqualTo(1);
         } finally {
-            jdbc.update("DELETE FROM sc_std_routing_rule_scope WHERE rule_id=? AND scope_kind='PROJECT'", ruleId);
-            jdbc.update("UPDATE sc_std_routing_rule SET project_mode='ALL' WHERE id=?", ruleId);
+            jdbc.update("UPDATE sc_std_routing_rule SET max_supply_price_cents=NULL WHERE id=?", ruleId);
+            jdbc.update("INSERT INTO sc_std_routing_rule_scope(rule_id,scope_kind,scope_code,created_at) VALUES (?,'PROJECT',?,NOW(3))",
+                    ruleId, PROJECT_B_CODE);
         }
     }
 
@@ -1403,6 +1401,11 @@ class StandardProjectHttpClosureIntegrationTest {
         withSyntheticAdmin(() -> server.getBean(com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.class).addProducts(PROJECT_A_CODE, projectRequest));
         if (!manual) listingNo = server.getBean(BuyerListingMapper.class).selectByBuyerAndSku(BUYER_ID, sku.getId()).getListingNo();
         createSupplierOffer(sku, LocalDateTime.now());
+        // 这些动态 SKU 继续使用同一普通 FIXED 夹具；只增普通规则商品范围，不触碰默认保护身份。
+        jdbc.update("""
+                INSERT INTO sc_std_routing_rule_scope(rule_id,scope_kind,scope_code,created_at)
+                SELECT id,'PLATFORM_SKU',?,NOW(3) FROM sc_std_routing_rule WHERE rule_code='WS_TELCO'
+                """, skuCode);
         return new BridgeDraft(bpd, listingNo, alias);
     }
     /** 仅本线程的隔离管理员fixture；沿框架既有跨租户权限策略，不请求真实system权限RPC。 */
@@ -2107,7 +2110,7 @@ class StandardProjectHttpClosureIntegrationTest {
         String rejectedOrderNo = "ASSET-REJ-" + UNIQUE_SEQ.incrementAndGet();
         issueQuote(PROJECT_A_CODE, rejectedOrderNo, SKU_VOUCHER_CODE);
         jdbc.update("UPDATE sc_supplier_routing_policy SET status = 20, active_flag = NULL "
-                + "WHERE policy_code = 'CARD_PRIMARY'");
+                + "WHERE policy_code = ?", RoutingPolicyPresetFixture.PRESET_POLICY_CODE);
         String rejectedCreateJson = """
                 {
                     "buyerOrderNo": "%s",
@@ -2130,7 +2133,7 @@ class StandardProjectHttpClosureIntegrationTest {
             assertThat(rejectedAsset.getBody().getCode()).isEqualTo(ASSET_QUERY_ORDER_NOT_ACCEPTED.getCode());
         } finally {
             jdbc.update("UPDATE sc_supplier_routing_policy SET status = 10, active_flag = 1 "
-                    + "WHERE policy_code = 'CARD_PRIMARY'");
+                    + "WHERE policy_code = ?", RoutingPolicyPresetFixture.PRESET_POLICY_CODE);
         }
 
         // 5. 成功订单缺资产：SUCCEEDED 但无任何资产行，按参考不一致安全拒绝（脱敏500）
@@ -2490,23 +2493,18 @@ class StandardProjectHttpClosureIntegrationTest {
                             SKU_DIRECT_CODE, com.aifuli.module.supplychain.tradecore.profile.domain.L3AdjustMode.FOLLOW_L2, null, null)), 1L);
         }
 
-        RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
         RoutingPolicyPublicationService routing = server.getBean(RoutingPolicyPublicationService.class);
-        RoutingPolicyPublicationService.DraftResult draft = routing.createDraft(
-                new RoutingPolicyPublicationService.CreateDraftCommand(
-                        "CARD_PRIMARY", "卡券与直充主路由", "标准受理项目键路由",
-                        now.minusHours(1), now.plusDays(1), List.of(
+        RoutingPolicyPresetFixture.publishSuccessor(jdbc, routing, List.of(
                         new RoutingPolicyPublicationService.RuleDraft(
                                 "WS_TELCO", "吾盛话费路由", "FIXED", "QINAMENG",
                                 "SPECIFIED", List.of(BUYER_CODE),
-                                "ALL", List.of(),
+                                "SPECIFIED", List.of(PROJECT_A_CODE, PROJECT_B_CODE),
                                 "SPECIFIED", List.of("EQUITY_PRODUCT"),
-                                "ALL", List.of(),
+                                "SPECIFIED", List.of(),
+                                "SPECIFIED", List.of(SKU_VOUCHER_CODE, SKU_DIRECT_CODE),
                                 null, "STABLE", "PRICE", "COMPOSITE",
-                                10, (short) 10, false, List.of())), 1L, 40, 30, 30));
-        routing.publish(new RoutingPolicyPublicationService.PublishCommand(
-                draft.policyVersionId(), 0L, "标准受理项目键主路由", 1L,
-                "trace-routing", null, null));
+                                10, (short) 10, false, List.of())),
+                jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
 
         // 7. 直充限频门禁置 READY
         byte[] gateFingerprint = server.getBean(RechargeFrequencyMigrationGateService.class).currentKeyFingerprint();

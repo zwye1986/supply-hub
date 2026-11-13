@@ -15,17 +15,17 @@ import com.aifuli.module.supplychain.routing.dal.mysql.SupplierRoutingPolicyMapp
 import com.aifuli.module.supplychain.routing.dal.mysql.SupplierRoutingPolicyVersionMapper;
 import com.aifuli.module.supplychain.routing.domain.RoutingStrategy;
 import com.aifuli.module.supplychain.routing.domain.RoutingType;
-import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
-import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
-import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
-import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProductTypeDO;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProductTypeMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import lombok.RequiredArgsConstructor;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,19 +38,20 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Arrays;
 import java.util.Set;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
-import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PROJECT_BUYER_MISMATCH;
-import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_SCOPE_UNSUPPORTED;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.*;
+import static com.aifuli.module.supplychain.routing.dal.mysql.StdRoutingRuleScopeMapper.SCOPE_KIND_PLATFORM_SKU;
 
 /**
- * 标准商品路由策略的草稿创建和不可变版本发布入口（PRD 四级范围模型）。
- *
- * <p>规则携带分销商/项目/商品类型三级范围明细与供应商候选；全局综合权重挂策略身份行，
- * 任一保存携带 COMPOSITE 时同步更新并全规则生效。
- * 六级范围及项目归属发布门禁见
- * {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配}。</p>
+ * 标准商品路由草稿与不可变发布入口，统一执行可信默认、SKU完整性和跨时间发布核验。
+ * 版本冻结权重与schemaVersion2摘要，不修改策略身份行权重。
+ * 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#6-默认保护判重与摘要。
  */
 @Service
 @RequiredArgsConstructor
@@ -70,6 +71,8 @@ public class RoutingPolicyPublicationService {
     private static final Set<String> CHECK_MODES = Set.of("REQUIRED", "OPTIONAL", "UNSUPPORTED");
     private static final Set<String> SCOPE_MODES = Set.of("ALL", "SPECIFIED");
     private static final Set<String> ROUTE_MODES = Set.of("AUTO", "FIXED");
+    private static final String GLOBAL_DEFAULT = "GLOBAL_DEFAULT";
+    private static final ObjectMapper DIGEST_JSON = new ObjectMapper();
 
     private final SupplierRoutingPolicyMapper policyMapper;
     private final SupplierRoutingPolicyVersionMapper versionMapper;
@@ -81,21 +84,19 @@ public class RoutingPolicyPublicationService {
     private final ProductTypeMapper productTypeMapper;
     private final SupplierMapper supplierMapper;
     private final OutboxEventRepository outboxRepository;
+    private final ProductCatalogQueryService catalogQueryService;
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public DraftResult createDraft(CreateDraftCommand command) {
+        return createDraft(command, null);
+    }
+
+    private DraftResult createDraft(CreateDraftCommand command, SupplierRoutingPolicyVersionDO predecessor) {
         validateDraftCommand(command);
         LocalDateTime now = now();
         SupplierRoutingPolicyDO policy = policyMapper.selectByCodeForUpdate(command.policyCode());
         if (policy == null) {
-            policy = SupplierRoutingPolicyDO.builder()
-                    .policyCode(command.policyCode()).policyName(command.policyName())
-                    .routingType(ROUTING_TYPE).status(POLICY_INACTIVE).activeFlag(null).version(0L)
-                    .stabilityWeight(command.stabilityWeight()).priceWeight(command.priceWeight())
-                    .timelinessWeight(command.timelinessWeight())
-                    .createdBy(command.operatorId()).createdAt(now)
-                    .updatedBy(command.operatorId()).updatedAt(now).build();
-            policyMapper.insert(policy);
+            throw exception(ROUTING_RULE_DEFAULT_INVALID);
         } else {
             if (!ROUTING_TYPE.equals(policy.getRoutingType()) || policy.getStatus() == POLICY_ARCHIVED) {
                 throw new IllegalStateException("Routing policy cannot accept a standard-product draft");
@@ -103,24 +104,19 @@ public class RoutingPolicyPublicationService {
             if (!policy.getPolicyName().equals(command.policyName())) {
                 throw new IllegalArgumentException("Routing policy name cannot be changed through a version draft");
             }
-            // 全局综合权重随版本演进同步到策略身份行（前端语义：权重在所有规则中保持一致）。
-            policy.setStabilityWeight(command.stabilityWeight());
-            policy.setPriceWeight(command.priceWeight());
-            policy.setTimelinessWeight(command.timelinessWeight());
-            policy.setUpdatedBy(command.operatorId());
-            policy.setUpdatedAt(now);
-            if (policyMapper.updateById(policy) != 1) {
-                throw new IllegalStateException("Routing policy weight sync lost optimistic lock");
-            }
         }
 
         SupplierRoutingPolicyVersionDO latest = versionMapper.selectLatest(policy.getId());
         int versionNo = latest == null ? 1 : latest.getVersionNo() + 1;
-        List<ResolvedRule> resolvedRules = resolveAndValidateRules(command.rules());
+        List<StoredRule> trustedRules = predecessorRules(policy.getId(), command.validFrom(), predecessor);
+        List<ResolvedRule> resolvedRules = resolveAndValidateRules(command.rules(),
+                trustedRules.stream().map(StoredRule::draft).toList());
         byte[] digest = digest(command, resolvedRules);
         SupplierRoutingPolicyVersionDO version = SupplierRoutingPolicyVersionDO.builder()
                 .policyId(policy.getId()).versionNo(versionNo).versionName(command.versionName())
                 .validFrom(command.validFrom()).validTo(command.validTo()).configDigest(digest)
+                .stabilityWeight(command.stabilityWeight()).priceWeight(command.priceWeight())
+                .timelinessWeight(command.timelinessWeight())
                 .status(VERSION_DRAFT).version(0L).createdBy(command.operatorId()).createdAt(now)
                 .updatedBy(command.operatorId()).updatedAt(now).build();
         versionMapper.insert(version);
@@ -135,6 +131,7 @@ public class RoutingPolicyPublicationService {
                     .projectMode(draft.projectMode())
                     .productTypeMode(draft.productTypeMode())
                     .supplierMode(draft.supplierMode())
+                    .productMode(draft.productMode())
                     .maxSupplyPriceCents(draft.maxSupplyPriceCents())
                     .strategyPriority1(draft.strategy1()).strategyPriority2(draft.strategy2())
                     .strategyPriority3(draft.strategy3())
@@ -142,6 +139,7 @@ public class RoutingPolicyPublicationService {
                     .protectedRule(draft.protectedRule()).version(0L)
                     .createdBy(command.operatorId()).createdAt(now)
                     .updatedBy(command.operatorId()).updatedAt(now).build();
+            inheritRuleMetadata(rule, draft, trustedRules, command.operatorId(), now);
             ruleMapper.insert(rule);
             insertScopes(rule.getId(), draft, command.operatorId(), now);
             for (ResolvedCandidate candidate : resolved.candidates()) {
@@ -167,6 +165,7 @@ public class RoutingPolicyPublicationService {
         insertScopeLines(ruleId, "DISTRIBUTOR", draft.distributorCodes(), operatorId, now);
         insertScopeLines(ruleId, "PROJECT", draft.projectCodes(), operatorId, now);
         insertScopeLines(ruleId, "PRODUCT_TYPE", draft.productTypeCodes(), operatorId, now);
+        insertScopeLines(ruleId, SCOPE_KIND_PLATFORM_SKU, draft.skuCodes(), operatorId, now);
     }
 
     private void insertScopeLines(Long ruleId, String kind, List<String> codes, Long operatorId, LocalDateTime now) {
@@ -203,15 +202,7 @@ public class RoutingPolicyPublicationService {
                 throw new IllegalStateException(
                         "Closing routing policy version does not belong to policy code " + command.policyCode());
             }
-            LocalDateTime stamp = now();
-            policy = SupplierRoutingPolicyDO.builder()
-                    .policyCode(command.policyCode()).policyName(command.policyName())
-                    .routingType(ROUTING_TYPE).status(POLICY_INACTIVE).activeFlag(null).version(0L)
-                    .stabilityWeight(command.stabilityWeight()).priceWeight(command.priceWeight())
-                    .timelinessWeight(command.timelinessWeight())
-                    .createdBy(command.operatorId()).createdAt(stamp)
-                    .updatedBy(command.operatorId()).updatedAt(stamp).build();
-            policyMapper.insert(policy);
+            throw exception(ROUTING_RULE_DEFAULT_INVALID);
         }
         if (closing != null && !closing.getPolicyId().equals(policy.getId())) {
             throw new IllegalStateException(
@@ -231,17 +222,21 @@ public class RoutingPolicyPublicationService {
                 command.policyCode(), command.policyName(),
                 "规则页保存 " + command.effectiveAt(),
                 command.effectiveAt(), null, command.rules(), command.operatorId(),
-                command.stabilityWeight(), command.priceWeight(), command.timelinessWeight()));
+                command.stabilityWeight(), command.priceWeight(), command.timelinessWeight()), closing);
         // createDraft 插入时乐观锁 version 固定为 0；本方法经 this 自调用，与外层同一事务。
         PublishResult published = publish(new PublishCommand(
                 draft.policyVersionId(), 0L, "管理端路由规则页保存",
-                command.operatorId(), command.traceId(), null, null));
+                command.operatorId(), command.traceId(), null, null), closing);
         return new SuccessorPublishResult(published.policyCode(), published.policyVersionId(),
                 published.versionNo());
     }
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public PublishResult publish(PublishCommand command) {
+        return publish(command, null);
+    }
+
+    private PublishResult publish(PublishCommand command, SupplierRoutingPolicyVersionDO predecessor) {
         if (command.policyVersionId() == null || command.expectedVersion() < 0
                 || command.operatorId() == null || isBlank(command.publishReason())
                 || isBlank(command.traceId())) {
@@ -262,8 +257,33 @@ public class RoutingPolicyPublicationService {
         if (active.stream().anyMatch(item -> !item.getId().equals(policy.getId()))) {
             throw new IllegalStateException("Another standard-product routing policy is active");
         }
-        requirePublishableReferences(version.getId());
+        requireVersionWeights(version);
+        List<StoredRule> storedRules = readRules(version.getId());
+        List<StoredRule> trustedRules = predecessorRules(policy.getId(), version.getValidFrom(), predecessor);
+        List<ResolvedRule> resolved = resolveAndValidateRules(
+                storedRules.stream().map(StoredRule::draft).toList(),
+                trustedRules.stream().map(StoredRule::draft).toList());
+        byte[] actualDigest = digest(new CreateDraftCommand(policy.getPolicyCode(), policy.getPolicyName(),
+                version.getVersionName(), version.getValidFrom(), version.getValidTo(),
+                resolved.stream().map(ResolvedRule::draft).toList(), version.getCreatedBy(),
+                version.getStabilityWeight(), version.getPriceWeight(), version.getTimelinessWeight()), resolved);
+        if (!Arrays.equals(actualDigest, version.getConfigDigest())) {
+            throw exception(ROUTING_RULE_VERSION_CONFLICT);
+        }
 
+        // 发布时的前驱可能晚于建草稿时；编辑事实取配置提交者，不取本次发布者。
+        // 显式set允许继承历史空用户值，不能让ORM忽略null后残留草稿操作人。
+        // 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#73-规则编辑元数据。
+        for (StoredRule stored : storedRules) {
+            StdRoutingRuleDO rule = stored.row();
+            inheritRuleMetadata(rule, stored.draft(), trustedRules, version.getCreatedBy(), version.getCreatedAt());
+            ruleMapper.update(null, new LambdaUpdateWrapper<StdRoutingRuleDO>()
+                    .eq(StdRoutingRuleDO::getId, rule.getId())
+                    .set(StdRoutingRuleDO::getCreatedBy, rule.getCreatedBy())
+                    .set(StdRoutingRuleDO::getCreatedAt, rule.getCreatedAt())
+                    .set(StdRoutingRuleDO::getUpdatedBy, rule.getUpdatedBy())
+                    .set(StdRoutingRuleDO::getUpdatedAt, rule.getUpdatedAt()));
+        }
         LocalDateTime now = now();
         version.setStatus(VERSION_PUBLISHED);
         version.setPublishReason(command.publishReason());
@@ -291,42 +311,33 @@ public class RoutingPolicyPublicationService {
                 policy.getVersion(), HexFormat.of().formatHex(version.getConfigDigest()));
     }
 
-    private List<ResolvedRule> resolveAndValidateRules(List<RuleDraft> rules) {
+    private List<ResolvedRule> resolveAndValidateRules(List<RuleDraft> rules, List<RuleDraft> trustedRules) {
+        validateDefault(rules, trustedRules);
         Set<String> ruleCodes = new HashSet<>();
-        Set<String> enabledScopeKeys = new HashSet<>();
+        Set<RoutingRuleScopeKey> enabledScopeKeys = new HashSet<>();
         Set<String> enabledNames = new HashSet<>();
         List<ResolvedRule> result = new ArrayList<>();
         for (RuleDraft rule : rules) {
             validateRuleStructure(rule, ruleCodes);
             if (rule.status() == RULE_ENABLED) {
                 if (!enabledScopeKeys.add(scopeKey(rule))) {
-                    throw new IllegalArgumentException("Overlapping routing rule scope: " + rule.ruleCode());
+                    throw exception(ROUTING_RULE_SCOPE_DUPLICATED);
                 }
-                if (!enabledNames.add(rule.ruleName())) {
-                    throw new IllegalArgumentException("Duplicated routing rule name: " + rule.ruleName());
+                if (!enabledNames.add(rule.ruleName().trim())) {
+                    throw exception(ROUTING_RULE_NAME_DUPLICATED);
                 }
             }
-            List<SupplierDO> scopeSuppliers = new ArrayList<>();
-            for (String supplierCode : rule.supplierCodes()) {
-                scopeSuppliers.add(requireActiveStandardSupplier(supplierCode));
+            if (!GLOBAL_DEFAULT.equals(rule.ruleCode())) {
+                List<String> retained = trustedRules.stream()
+                        .filter(old -> old.ruleCode().equals(rule.ruleCode()))
+                        .findFirst().map(RuleDraft::skuCodes).orElse(List.of());
+                catalogQueryService.validateRoutingProducts(rule.skuCodes(), retained,
+                        new ProductCatalogQueryService.RoutingProductQuery(rule.distributorCodes(),
+                                rule.projectCodes(), rule.productTypeCodes(), null, null, null));
             }
             SupplierDO primary = rule.primarySupplierCode() == null ? null
                     : requireActiveStandardSupplier(rule.primarySupplierCode());
-            Set<Long> selectedBuyerIds = new HashSet<>();
-            for (String buyerCode : rule.distributorCodes()) {
-                selectedBuyerIds.add(requireActiveBuyer(buyerCode).getId());
-            }
-            for (String projectCode : rule.projectCodes()) {
-                BuyerProjectDO project = requireProject(projectCode);
-                // 分销商与项目同时指定时，项目必须落在所选分销商下；草稿直调也不能绕过。
-                // 设计见 docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配。
-                if (!selectedBuyerIds.isEmpty() && !selectedBuyerIds.contains(project.getBuyerId())) {
-                    throw exception(ROUTING_RULE_PROJECT_BUYER_MISMATCH);
-                }
-            }
-            for (String typeCode : rule.productTypeCodes()) {
-                requireProductType(typeCode);
-            }
+            // 普通规则的目录引用与项目归属已由catalog在本边界一次核对；默认规范形状不带范围。
             List<ResolvedCandidate> candidates = new ArrayList<>();
             Set<String> supplierCodes = new HashSet<>();
             for (CandidateDraft candidate : rule.candidates()) {
@@ -338,7 +349,7 @@ public class RoutingPolicyPublicationService {
                 candidates.add(new ResolvedCandidate(candidate,
                         requireActiveStandardSupplier(candidate.supplierCode())));
             }
-            result.add(new ResolvedRule(rule, primary, List.copyOf(candidates), List.copyOf(scopeSuppliers)));
+            result.add(new ResolvedRule(rule, primary, List.copyOf(candidates)));
         }
         return List.copyOf(result);
     }
@@ -372,7 +383,11 @@ public class RoutingPolicyPublicationService {
             if (isBlank(rule.primarySupplierCode())) {
                 throw new IllegalArgumentException("Fixed routing rule lacks primary supplier: " + rule.ruleCode());
             }
-            if (!rule.supplierCodes().isEmpty()) {
+            if (!rule.supplierCodes().isEmpty() || !rule.candidates().isEmpty()
+                    || !"SPECIFIED".equals(rule.distributorMode())
+                    || !"SPECIFIED".equals(rule.projectMode())
+                    || !"SPECIFIED".equals(rule.productTypeMode())
+                    || !"SPECIFIED".equals(rule.supplierMode())) {
                 throw new IllegalArgumentException("Fixed routing rule must not carry candidates: " + rule.ruleCode());
             }
         } else if ("SPECIFIED".equals(rule.supplierMode()) && rule.supplierCodes().size() < 2) {
@@ -381,6 +396,17 @@ public class RoutingPolicyPublicationService {
         }
         if ((rule.maxSupplyPriceCents() != null && rule.maxSupplyPriceCents() <= 0)) {
             throw new IllegalArgumentException("Routing rule max supply price must be positive: " + rule.ruleCode());
+        }
+        if ("ALL".equals(rule.distributorMode()) && !rule.distributorCodes().isEmpty()
+                || "ALL".equals(rule.projectMode()) && !rule.projectCodes().isEmpty()
+                || "ALL".equals(rule.productTypeMode()) && !rule.productTypeCodes().isEmpty()
+                || "ALL".equals(rule.supplierMode()) && !rule.supplierCodes().isEmpty()) {
+            throw exception(ROUTING_RULE_SCOPE_UNSUPPORTED);
+        }
+        if ("AUTO".equals(rule.routeMode()) && (rule.primarySupplierCode() != null
+                || !new HashSet<>(rule.supplierCodes()).equals(rule.candidates().stream()
+                .map(CandidateDraft::supplierCode).collect(java.util.stream.Collectors.toSet())))) {
+            throw exception(ROUTING_RULE_SCOPE_UNSUPPORTED);
         }
     }
 
@@ -392,103 +418,127 @@ public class RoutingPolicyPublicationService {
         } catch (IllegalArgumentException exception) {
             return false;
         }
-        return Set.of(first, second, third).size() == 3;
+        return new HashSet<>(List.of(first, second, third)).size() == 3;
     }
 
-    private static String scopeKey(RuleDraft rule) {
-        return rule.distributorMode() + ":" + String.join(",", rule.distributorCodes())
-                + "|" + rule.projectMode() + ":" + String.join(",", rule.projectCodes())
-                + "|" + rule.productTypeMode() + ":" + String.join(",", rule.productTypeCodes())
-                + "|" + rule.supplierMode() + ":" + String.join(",", rule.supplierCodes());
+    private static RoutingRuleScopeKey scopeKey(RuleDraft rule) {
+        return RoutingRuleScopeKey.of(rule.distributorMode(), rule.distributorCodes(),
+                rule.projectMode(), rule.projectCodes(), rule.productTypeMode(), rule.productTypeCodes(),
+                rule.productMode(), rule.skuCodes(), rule.routeMode(), rule.supplierMode(),
+                rule.supplierCodes(), rule.primarySupplierCode());
     }
 
-    private void requirePublishableReferences(Long versionId) {
+    /** 前驱按生效起点而非版本号选择；后继入口显式传入已锁定的closeVersion，不能偷换保留资格。 */
+    private List<StoredRule> predecessorRules(Long policyId, LocalDateTime validFrom,
+                                             SupplierRoutingPolicyVersionDO predecessor) {
+        SupplierRoutingPolicyVersionDO trusted = predecessor != null ? predecessor
+                : versionMapper.selectPublished(policyId).stream()
+                .filter(version -> version.getValidFrom().isBefore(validFrom))
+                .max(Comparator.comparing(SupplierRoutingPolicyVersionDO::getValidFrom)
+                        .thenComparing(SupplierRoutingPolicyVersionDO::getId)).orElse(null);
+        return trusted == null ? List.of() : readRules(trusted.getId());
+    }
+
+    private static void validateDefault(List<RuleDraft> rules, List<RuleDraft> trustedRules) {
+        List<RuleDraft> defaults = rules.stream().filter(rule -> GLOBAL_DEFAULT.equals(rule.ruleCode())).toList();
+        List<RuleDraft> trusted = trustedRules.stream()
+                .filter(rule -> GLOBAL_DEFAULT.equals(rule.ruleCode())).toList();
+        if (defaults.size() != 1 || trusted.size() != 1 || !canonicalDefault(trusted.getFirst())
+                || !defaults.getFirst().protectedRule()) {
+            throw exception(ROUTING_RULE_DEFAULT_INVALID);
+        }
+        RuleDraft current = defaults.getFirst();
+        RuleDraft original = trusted.getFirst();
+        if (!canonicalDefault(current) || !Objects.equals(current.ruleName(), original.ruleName())
+                || current.rulePriority() != original.rulePriority()
+                || !Objects.equals(current.maxSupplyPriceCents(), original.maxSupplyPriceCents())) {
+            throw exception(ROUTING_RULE_PROTECTED);
+        }
+        for (RuleDraft rule : rules) {
+            if (GLOBAL_DEFAULT.equals(rule.ruleCode())) {
+                continue;
+            }
+            if (rule.protectedRule() || !RoutingRuleScopeMode.SPECIFIED.name().equals(rule.productMode())) {
+                throw exception(ROUTING_RULE_DEFAULT_INVALID);
+            }
+            if (rule.skuCodes().isEmpty()) {
+                throw exception(ROUTING_RULE_PRODUCTS_REQUIRED);
+            }
+        }
+    }
+
+    private static boolean canonicalDefault(RuleDraft rule) {
+        return rule.protectedRule() && "AUTO".equals(rule.routeMode()) && rule.status() == RULE_ENABLED
+                && "ALL".equals(rule.distributorMode()) && rule.distributorCodes().isEmpty()
+                && "ALL".equals(rule.projectMode()) && rule.projectCodes().isEmpty()
+                && "ALL".equals(rule.productTypeMode()) && rule.productTypeCodes().isEmpty()
+                && "ALL".equals(rule.supplierMode()) && rule.supplierCodes().isEmpty()
+                && "ALL".equals(rule.productMode()) && rule.skuCodes().isEmpty()
+                && rule.primarySupplierCode() == null && rule.candidates().isEmpty();
+    }
+
+    /** 数据库草稿重建为同一业务表达，发布复核不再维护第二套判重或完整性规则。 */
+    private List<StoredRule> readRules(Long versionId) {
+        List<StoredRule> result = new ArrayList<>();
         List<StdRoutingRuleDO> rules = ruleMapper.selectByPolicyVersionId(versionId);
-        if (rules.isEmpty()) {
-            throw new IllegalStateException("Published routing version must contain a rule");
-        }
-        Set<String> enabledScopeKeys = new HashSet<>();
+        List<Long> ruleIds = rules.stream().map(StdRoutingRuleDO::getId).toList();
+        Map<Long, List<StdRoutingRuleScopeDO>> scopesByRule = scopeMapper.selectByRuleIds(ruleIds).stream()
+                .collect(java.util.stream.Collectors.groupingBy(StdRoutingRuleScopeDO::getRuleId));
+        Map<Long, List<StdRoutingCandidateDO>> candidatesByRule = candidateMapper.selectByRuleIds(ruleIds).stream()
+                .collect(java.util.stream.Collectors.groupingBy(StdRoutingCandidateDO::getRuleId));
         for (StdRoutingRuleDO rule : rules) {
-            // 发布时再次检查数据库中的草稿形状，拦截旧草稿及创建后变更的范围明细。
-            // 设计见 docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配。
-            if (!RoutingRuleScopeTier.isSupported(
-                    RoutingRuleScopeMode.valueOf(rule.getDistributorMode()),
-                    RoutingRuleScopeMode.valueOf(rule.getProjectMode()),
-                    RoutingRuleScopeMode.valueOf(rule.getProductTypeMode()),
-                    RoutingRuleScopeMode.valueOf(rule.getSupplierMode()))) {
-                throw exception(ROUTING_RULE_SCOPE_UNSUPPORTED);
-            }
-            List<StdRoutingRuleScopeDO> scopes = scopeMapper.selectByRuleIds(List.of(rule.getId()));
-            List<StdRoutingCandidateDO> candidates = candidateMapper.selectByRuleId(rule.getId());
-            // 候选行仅 AUTO+SPECIFIED 必需；FIXED 由主供应商单候选表达（设计 §5.5 候选集构造）。
-            if ("AUTO".equals(rule.getRouteMode())
-                    && "SPECIFIED".equals(rule.getSupplierMode()) && candidates.isEmpty()) {
-                throw new IllegalStateException("Published routing rule must contain ordered candidates: "
-                        + rule.getRuleCode());
-            }
-            if (rule.getStatus() == RULE_ENABLED && !enabledScopeKeys.add(scopeKey(rule, scopes, candidates))) {
-                throw new IllegalStateException("Published routing version contains overlapping enabled rules");
-            }
-            Set<Long> selectedBuyerIds = new HashSet<>();
-            List<BuyerProjectDO> selectedProjects = new ArrayList<>();
-            for (StdRoutingRuleScopeDO scope : scopes) {
-                switch (scope.getScopeKind()) {
-                    case "DISTRIBUTOR" -> selectedBuyerIds.add(requireActiveBuyer(scope.getScopeCode()).getId());
-                    case "PROJECT" -> selectedProjects.add(requireProject(scope.getScopeCode()));
-                    case "PRODUCT_TYPE" -> requireProductType(scope.getScopeCode());
-                    default -> throw new IllegalStateException("Unknown routing scope kind: "
-                            + scope.getScopeKind());
-                }
-            }
-            if (!selectedBuyerIds.isEmpty() && selectedProjects.stream()
-                    .anyMatch(project -> !selectedBuyerIds.contains(project.getBuyerId()))) {
-                throw exception(ROUTING_RULE_PROJECT_BUYER_MISMATCH);
-            }
-            if (rule.getPrimarySupplierId() != null) {
-                requireActiveSupplierById(rule.getPrimarySupplierId());
-            }
+            List<StdRoutingRuleScopeDO> scopes = scopesByRule.getOrDefault(rule.getId(), List.of());
+            List<StdRoutingCandidateDO> candidates = candidatesByRule.getOrDefault(rule.getId(), List.of());
+            List<CandidateDraft> candidateDrafts = new ArrayList<>();
             for (StdRoutingCandidateDO candidate : candidates) {
-                requireActiveSupplierById(candidate.getSupplierId());
+                candidateDrafts.add(new CandidateDraft(supplierCode(candidate.getSupplierId()),
+                        candidate.getCandidatePriority(), candidate.getInventoryCheckMode(),
+                        candidate.getInventoryMaxAgeSeconds(), candidate.getBalanceCheckMode(),
+                        candidate.getBalanceMaxAgeSeconds(), candidate.getHealthCheckMode(),
+                        candidate.getHealthMaxAgeSeconds()));
             }
+            result.add(new StoredRule(rule, new RuleDraft(rule.getRuleCode(), rule.getRuleName(), rule.getRouteMode(),
+                    rule.getPrimarySupplierId() == null ? null : supplierCode(rule.getPrimarySupplierId()),
+                    rule.getDistributorMode(), scopeCodes(scopes, "DISTRIBUTOR"),
+                    rule.getProjectMode(), scopeCodes(scopes, "PROJECT"),
+                    rule.getProductTypeMode(), scopeCodes(scopes, "PRODUCT_TYPE"),
+                    rule.getSupplierMode(), candidateDrafts.stream().map(CandidateDraft::supplierCode).toList(),
+                    rule.getProductMode(), scopeCodes(scopes, SCOPE_KIND_PLATFORM_SKU),
+                    rule.getMaxSupplyPriceCents(), rule.getStrategyPriority1(), rule.getStrategyPriority2(),
+                    rule.getStrategyPriority3(), rule.getRulePriority(), rule.getStatus(),
+                    Boolean.TRUE.equals(rule.getProtectedRule()), candidateDrafts)));
         }
+        return List.copyOf(result);
     }
 
-    private static String scopeKey(StdRoutingRuleDO rule, List<StdRoutingRuleScopeDO> scopes,
-                                   List<StdRoutingCandidateDO> candidates) {
-        return rule.getDistributorMode() + ":" + scopeCodes(scopes, "DISTRIBUTOR")
-                + "|" + rule.getProjectMode() + ":" + scopeCodes(scopes, "PROJECT")
-                + "|" + rule.getProductTypeMode() + ":" + scopeCodes(scopes, "PRODUCT_TYPE")
-                + "|" + rule.getSupplierMode() + ":" + candidates.size();
+    /** 同编码承接可信创建事实；仅规则业务内容变化才产生新的编辑事实。 */
+    private static void inheritRuleMetadata(StdRoutingRuleDO rule, RuleDraft draft, List<StoredRule> trustedRules,
+                                            Long operatorId, LocalDateTime submittedAt) {
+        StoredRule previous = trustedRules.stream().filter(item -> item.draft().ruleCode().equals(draft.ruleCode()))
+                .findFirst().orElse(null);
+        rule.setCreatedBy(previous == null ? operatorId : previous.row().getCreatedBy());
+        rule.setCreatedAt(previous == null ? submittedAt : previous.row().getCreatedAt());
+        boolean unchanged = previous != null && canonicalRule(draft).equals(canonicalRule(previous.draft()));
+        rule.setUpdatedBy(unchanged ? previous.row().getUpdatedBy() : operatorId);
+        rule.setUpdatedAt(unchanged ? previous.row().getUpdatedAt() : submittedAt);
     }
 
-    private static String scopeCodes(List<StdRoutingRuleScopeDO> scopes, String kind) {
-        List<String> codes = scopes.stream()
+    /** 库内业务表达与可信元数据成对读取，不把历史身份暴露到客户端草稿。 */
+    private record StoredRule(StdRoutingRuleDO row, RuleDraft draft) {
+    }
+
+    private String supplierCode(Long supplierId) {
+        SupplierDO supplier = supplierMapper.selectById(supplierId);
+        if (supplier == null) {
+            throw exception(ROUTING_RULE_SCOPE_UNSUPPORTED);
+        }
+        return supplier.getSupplierCode();
+    }
+
+    private static List<String> scopeCodes(List<StdRoutingRuleScopeDO> scopes, String kind) {
+        return scopes.stream()
                 .filter(scope -> kind.equals(scope.getScopeKind()))
-                .map(StdRoutingRuleScopeDO::getScopeCode).sorted().toList();
-        return String.join(",", codes);
-    }
-
-    private BuyerDO requireActiveBuyer(String buyerCode) {
-        BuyerDO buyer = buyerMapper.selectByBuyerCode(buyerCode);
-        if (buyer == null || buyer.getStatus() != BuyerStatus.ACTIVE.getCode()) {
-            throw new IllegalArgumentException("Active buyer does not exist: " + buyerCode);
-        }
-        return buyer;
-    }
-
-    private BuyerProjectDO requireProject(String projectCode) {
-        BuyerProjectDO project = projectMapper.selectByProjectCode(projectCode);
-        if (project == null) {
-            throw new IllegalArgumentException("Project does not exist: " + projectCode);
-        }
-        return project;
-    }
-
-    private void requireProductType(String typeCode) {
-        ProductTypeDO type = productTypeMapper.selectByCode(typeCode);
-        if (type == null) {
-            throw new IllegalArgumentException("Product type does not exist: " + typeCode);
-        }
+                .map(StdRoutingRuleScopeDO::getScopeCode).distinct().sorted().toList();
     }
 
     private SupplierDO requireActiveStandardSupplier(String supplierCode) {
@@ -498,14 +548,6 @@ public class RoutingPolicyPublicationService {
             throw new IllegalArgumentException("Active standard supplier does not exist: " + supplierCode);
         }
         return supplier;
-    }
-
-    private void requireActiveSupplierById(Long supplierId) {
-        SupplierDO supplier = supplierMapper.selectById(supplierId);
-        if (supplier == null || supplier.getStatus() != SupplierStatus.ACTIVE.getCode()
-                || !"STANDARD_SUPPLIER".equals(supplier.getSupplierType())) {
-            throw new IllegalArgumentException("Active standard supplier does not exist: id=" + supplierId);
-        }
     }
 
     private static void requireNoPublishedOverlap(SupplierRoutingPolicyVersionDO draft,
@@ -523,6 +565,7 @@ public class RoutingPolicyPublicationService {
     }
 
     private static void validateDraftCommand(CreateDraftCommand command) {
+        requireWeights(command.stabilityWeight(), command.priceWeight(), command.timelinessWeight());
         if (isBlank(command.policyCode()) || isBlank(command.policyName())
                 || isBlank(command.versionName()) || command.validFrom() == null
                 || (command.validTo() != null && !command.validTo().isAfter(command.validFrom()))
@@ -534,6 +577,7 @@ public class RoutingPolicyPublicationService {
     }
 
     private static void validateSuccessorCommand(SuccessorPublishCommand command) {
+        requireWeights(command.stabilityWeight(), command.priceWeight(), command.timelinessWeight());
         if (command == null || isBlank(command.policyCode()) || isBlank(command.policyName())
                 || command.operatorId() == null || isBlank(command.traceId())
                 || command.rules() == null || command.rules().isEmpty()
@@ -562,50 +606,75 @@ public class RoutingPolicyPublicationService {
     }
 
     private static byte[] digest(CreateDraftCommand command, List<ResolvedRule> resolvedRules) {
-        StringBuilder canonical = new StringBuilder()
-                .append(command.policyCode()).append('\u001f').append(command.versionName()).append('\u001f')
-                .append(command.validFrom()).append('\u001f').append(command.validTo()).append('\u001f')
-                .append(command.stabilityWeight()).append('\u001f').append(command.priceWeight())
-                .append('\u001f').append(command.timelinessWeight()).append('\u001e');
+        Map<String, Object> canonical = new LinkedHashMap<>();
+        canonical.put("digestSchemaVersion", 2);
+        canonical.put("policyCode", command.policyCode());
+        canonical.put("versionName", command.versionName());
+        // 摘要覆盖DATETIME(3)的完整生效边界，不能沿HTTP秒级展示格式丢弃毫秒。
+        var timeFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS");
+        canonical.put("validFrom", command.validFrom().format(timeFormat));
+        canonical.put("validTo", command.validTo() == null ? null : command.validTo().format(timeFormat));
+        Map<String, Object> weights = new LinkedHashMap<>();
+        weights.put("stability", command.stabilityWeight());
+        weights.put("price", command.priceWeight());
+        weights.put("timeliness", command.timelinessWeight());
+        canonical.put("weights", weights);
+        List<Map<String, Object>> rules = new ArrayList<>();
         resolvedRules.stream().sorted(Comparator.comparing(item -> item.draft().ruleCode()))
-                .forEach(rule -> {
-                    RuleDraft draft = rule.draft();
-                    canonical.append(draft.ruleCode()).append('\u001f').append(draft.ruleName()).append('\u001f')
-                            .append(draft.routeMode()).append('\u001f')
-                            .append(draft.primarySupplierCode()).append('\u001f')
-                            .append(draft.distributorMode()).append('\u001f')
-                            .append(String.join(",", draft.distributorCodes())).append('\u001f')
-                            .append(draft.projectMode()).append('\u001f')
-                            .append(String.join(",", draft.projectCodes())).append('\u001f')
-                            .append(draft.productTypeMode()).append('\u001f')
-                            .append(String.join(",", draft.productTypeCodes())).append('\u001f')
-                            .append(draft.supplierMode()).append('\u001f')
-                            .append(String.join(",", draft.supplierCodes())).append('\u001f')
-                            .append(draft.maxSupplyPriceCents()).append('\u001f')
-                            .append(draft.strategy1()).append('\u001f').append(draft.strategy2())
-                            .append('\u001f').append(draft.strategy3()).append('\u001f')
-                            .append(draft.rulePriority()).append('\u001f').append(draft.status())
-                            .append('\u001f').append(draft.protectedRule()).append('\u001e');
-                    rule.candidates().stream()
-                            .sorted(Comparator.comparing(item -> item.supplier().getSupplierCode()))
-                            .forEach(candidate -> appendCandidate(canonical, candidate));
-                });
+                .forEach(rule -> rules.add(canonicalRule(rule.draft())));
+        canonical.put("rules", rules);
         try {
             return MessageDigest.getInstance("SHA-256")
-                    .digest(canonical.toString().getBytes(StandardCharsets.UTF_8));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("SHA-256 is not available", exception);
+                    .digest(DIGEST_JSON.writeValueAsString(canonical).getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException | JsonProcessingException exception) {
+            throw new IllegalStateException("Cannot encode routing configuration digest", exception);
         }
     }
 
-    private static void appendCandidate(StringBuilder canonical, ResolvedCandidate resolved) {
-        CandidateDraft item = resolved.draft();
-        canonical.append(item.supplierCode()).append('\u001f').append(item.candidatePriority())
-                .append('\u001f').append(item.inventoryCheckMode()).append('\u001f')
-                .append(item.inventoryMaxAgeSeconds()).append('\u001f').append(item.balanceCheckMode())
-                .append('\u001f').append(item.balanceMaxAgeSeconds()).append('\u001f')
-                .append(item.healthCheckMode()).append('\u001f').append(item.healthMaxAgeSeconds())
-                .append('\u001d');
+    /** 摘要与D4内容比较共用业务字段口径，不包括版本权重和编辑/发布元数据。 */
+    private static Map<String, Object> canonicalRule(RuleDraft draft) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("ruleCode", draft.ruleCode());
+        item.put("ruleName", draft.ruleName());
+        item.put("routeMode", draft.routeMode());
+        item.put("primarySupplierCode", draft.primarySupplierCode());
+        item.put("distributorMode", draft.distributorMode());
+        item.put("distributorCodes", draft.distributorCodes().stream().sorted().toList());
+        item.put("projectMode", draft.projectMode());
+        item.put("projectCodes", draft.projectCodes().stream().sorted().toList());
+        item.put("productTypeMode", draft.productTypeMode());
+        item.put("productTypeCodes", draft.productTypeCodes().stream().sorted().toList());
+        item.put("supplierMode", draft.supplierMode());
+        item.put("supplierCodes", draft.supplierCodes().stream().sorted().toList());
+        item.put("productMode", draft.productMode());
+        item.put("skuCodes", draft.skuCodes().stream().sorted().toList());
+        item.put("maxSupplyPriceCents", draft.maxSupplyPriceCents());
+        item.put("strategy1", draft.strategy1());
+        item.put("strategy2", draft.strategy2());
+        item.put("strategy3", draft.strategy3());
+        item.put("rulePriority", draft.rulePriority());
+        item.put("status", draft.status());
+        item.put("protectedRule", draft.protectedRule());
+        item.put("candidates", draft.candidates().stream()
+                .sorted(Comparator.comparing(CandidateDraft::supplierCode)).toList());
+        return item;
+    }
+
+    private static void requireVersionWeights(SupplierRoutingPolicyVersionDO version) {
+        if (version.getStabilityWeight() == null || version.getPriceWeight() == null
+                || version.getTimelinessWeight() == null) {
+            throw exception(ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING);
+        }
+        requireWeights(version.getStabilityWeight(), version.getPriceWeight(), version.getTimelinessWeight());
+    }
+
+    private static void requireWeights(int stability, int price, int timeliness) {
+        if (stability < 0 || stability > RoutingRuleSaveSupport.WEIGHT_SUM
+                || price < 0 || price > RoutingRuleSaveSupport.WEIGHT_SUM
+                || timeliness < 0 || timeliness > RoutingRuleSaveSupport.WEIGHT_SUM
+                || stability + price + timeliness != RoutingRuleSaveSupport.WEIGHT_SUM) {
+            throw exception(ROUTING_RULE_WEIGHTS_INVALID);
+        }
     }
 
     private static boolean isBlank(String value) {
@@ -622,6 +691,9 @@ public class RoutingPolicyPublicationService {
                                      int stabilityWeight, int priceWeight, int timelinessWeight) {
         public CreateDraftCommand {
             rules = rules == null ? null : List.copyOf(rules);
+            // 入库与签名共用同一毫秒精度，避免JDBC/数据库对更高精度值的舍入造成重建漂移。
+            validFrom = validFrom == null ? null : validFrom.truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+            validTo = validTo == null ? null : validTo.truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         }
     }
 
@@ -634,17 +706,24 @@ public class RoutingPolicyPublicationService {
                             String projectMode, List<String> projectCodes,
                             String productTypeMode, List<String> productTypeCodes,
                             String supplierMode, List<String> supplierCodes,
+                            String productMode, List<String> skuCodes,
                             Long maxSupplyPriceCents,
                             String strategy1, String strategy2, String strategy3,
                             int rulePriority, short status, boolean protectedRule,
                             List<CandidateDraft> candidates) {
         public RuleDraft {
-            distributorCodes = distributorCodes == null ? List.of() : List.copyOf(distributorCodes);
-            projectCodes = projectCodes == null ? List.of() : List.copyOf(projectCodes);
-            productTypeCodes = productTypeCodes == null ? List.of() : List.copyOf(productTypeCodes);
-            supplierCodes = supplierCodes == null ? List.of() : List.copyOf(supplierCodes);
+            distributorCodes = normalizeCodes(distributorCodes);
+            projectCodes = normalizeCodes(projectCodes);
+            productTypeCodes = normalizeCodes(productTypeCodes);
+            supplierCodes = normalizeCodes(supplierCodes);
+            skuCodes = normalizeCodes(skuCodes);
             candidates = candidates == null ? List.of() : List.copyOf(candidates);
         }
+    }
+
+    private static List<String> normalizeCodes(List<String> codes) {
+        return codes == null ? List.of() : codes.stream().filter(Objects::nonNull)
+                .map(String::trim).filter(code -> !code.isEmpty()).distinct().toList();
     }
 
     public record CandidateDraft(String supplierCode, int candidatePriority,
@@ -671,8 +750,8 @@ public class RoutingPolicyPublicationService {
     }
 
     /**
-     * 后继发布命令：rules 为完整规则集；closeVersionId 为空表示无生效版本可关（引导首发）；
-     * 三权为全局综合权重，随本次保存同步到策略身份行。
+     * 后继发布命令：rules为完整规则集，closeVersionId为可信前驱；缺合法默认不得引导首发。
+     * 三权只冻结到新版本，不回写策略身份行。
      */
     public record SuccessorPublishCommand(String policyCode, String policyName,
                                           Long operatorId, String traceId,
@@ -682,6 +761,7 @@ public class RoutingPolicyPublicationService {
                                           int stabilityWeight, int priceWeight, int timelinessWeight) {
         public SuccessorPublishCommand {
             rules = rules == null ? null : List.copyOf(rules);
+            effectiveAt = effectiveAt == null ? null : effectiveAt.truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         }
     }
 
@@ -690,7 +770,7 @@ public class RoutingPolicyPublicationService {
     }
 
     private record ResolvedRule(RuleDraft draft, SupplierDO primarySupplier,
-                                List<ResolvedCandidate> candidates, List<SupplierDO> scopeSuppliers) {
+                                List<ResolvedCandidate> candidates) {
     }
 
     private record ResolvedCandidate(CandidateDraft draft, SupplierDO supplier) {

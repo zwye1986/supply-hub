@@ -122,6 +122,12 @@ public class FulfillmentAcceptanceLifecycle {
      */
     private static final short FINGERPRINT_FORMAT_NO_USER = 2;
 
+    /** 路由轮次事实版本，与候选检查版本及履约请求指纹分别演进。 */
+    private static final int ROUTING_SNAPSHOT_SCHEMA_VERSION = 2;
+
+    /** 路由输入摘要格式2包含真实命中商品、策略及权重，不改变履约幂等指纹。 */
+    private static final int ROUTING_INPUT_DIGEST_FORMAT_VERSION = 2;
+
     /**
      * 启用「每人每周期限购」但本单无可用手机号（卡券/非手机号账号）时写入订单的内部备注，
      * 不向项目接口返回。文案见设计 §4。
@@ -721,7 +727,8 @@ public class FulfillmentAcceptanceLifecycle {
                 .policyId(routing.policyId()).policyVersionId(routing.policyVersionId())
                 .matchedRuleId(routing.ruleId())
                 .routingInputDigest(routingInputDigest(command, routing, distributionUnitPriceCents))
-                .snapshotSchemaVersion(1).factSnapshotJson(factSnapshotJson(routing, distributionUnitPriceCents))
+                .snapshotSchemaVersion(ROUTING_SNAPSHOT_SCHEMA_VERSION)
+                .factSnapshotJson(factSnapshotJson(routing, distributionUnitPriceCents))
                 .candidateCount(candidates.size()).decisionStatus(RoutingDecisionStatus.SELECTED.getCode())
                 .decisionReasonCode(routing.decision().reasonCode())
                 .decisionReasonMessage("按已发布路由规则选中首个合格供应商")
@@ -1056,15 +1063,23 @@ public class FulfillmentAcceptanceLifecycle {
     private byte[] routingInputDigest(PreparedAcceptance command,
                                       SupplierRoutingApplicationService.RoutingSnapshot routing,
                                       long distributionUnitPriceCents) {
-        String canonical = command.buyerCode() + '|' + command.buyerSkuCode() + '|'
+        var sortConfig = routing.sortConfig();
+        String canonical = ROUTING_INPUT_DIGEST_FORMAT_VERSION + "|"
+                + command.buyerCode() + '|' + command.buyerSkuCode() + '|'
                 + command.quantity() + '|' + routing.policyVersionNo() + '|'
-                + HexFormat.of().formatHex(routing.configDigest()) + '|' + distributionUnitPriceCents;
+                + HexFormat.of().formatHex(routing.configDigest()) + '|' + distributionUnitPriceCents + '|'
+                + routing.skuCode() + '|' + routing.productMode() + '|'
+                + sortConfig.stabilityWeight() + '|' + sortConfig.priceWeight() + '|'
+                + sortConfig.timelinessWeight() + '|' + sortConfig.first().name() + '|'
+                + sortConfig.second().name() + '|' + sortConfig.third().name();
         return sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
      * 防亏损的订单冻结输入与候选决策一同留证，不以最新项目价重建历史诊断。
      * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     * 商品、命中规则及实际策略权重只取本次路由快照，不回查当前配置或补造旧轮次；
+     * 见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#82-快照版本2。
      */
     private String factSnapshotJson(SupplierRoutingApplicationService.RoutingSnapshot routing,
                                     long distributionUnitPriceCents) {
@@ -1077,8 +1092,14 @@ public class FulfillmentAcceptanceLifecycle {
             item.put("rejectionReasons", candidate.rejectionReasons());
             candidates.add(item);
         }
-        return writeJson(Map.of("schemaVersion", 1, "distributionUnitPriceCents", distributionUnitPriceCents,
-                "candidates", candidates));
+        var sortConfig = routing.sortConfig();
+        return writeJson(Map.of("schemaVersion", ROUTING_SNAPSHOT_SCHEMA_VERSION,
+                "skuCode", routing.skuCode(), "matchedRuleCode", routing.ruleCode(),
+                "productMode", routing.productMode(),
+                "strategies", List.of(sortConfig.first().name(), sortConfig.second().name(), sortConfig.third().name()),
+                "weights", Map.of("stability", sortConfig.stabilityWeight(),
+                        "price", sortConfig.priceWeight(), "timeliness", sortConfig.timelinessWeight()),
+                "distributionUnitPriceCents", distributionUnitPriceCents, "candidates", candidates));
     }
 
     private String checkResultJson(RoutingCandidate candidate) {

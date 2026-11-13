@@ -76,7 +76,7 @@ class SupplierRoutingQualificationFailureTest {
         lenient().when(buyerMapper.selectById(1L)).thenReturn(BuyerDO.builder().id(1L)
                 .buyerCode("BUYER").status((short) 10).build());
         lenient().when(skuMapper.selectById(2L)).thenReturn(PlatformSkuDO.builder().id(2L)
-                .spuId(3L).fulfillmentType("DIRECT_RECHARGE").status((short) 10).build());
+                .skuCode("SKU_A").spuId(3L).fulfillmentType("DIRECT_RECHARGE").status((short) 10).build());
         lenient().when(spuMapper.selectById(3L)).thenReturn(PlatformSpuDO.builder().id(3L)
                 .productType("EQUITY_PRODUCT").status((short)10).build());
     }
@@ -186,6 +186,21 @@ class SupplierRoutingQualificationFailureTest {
         dependencies();
         assertThat(routing.route(input).decision().selectedCandidate().availabilityClass())
                 .isEqualTo("CONFIRMED");
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"ALL", "STABILITY", "PRICE", "TIMELINESS"})
+    void missingPublishedWeightSnapshotIsExplicitConfigurationError(String missing) {
+        dependencies();
+        var version = versionMapper.selectEffective(10L, now).getFirst();
+        if (missing.equals("ALL") || missing.equals("STABILITY")) version.setStabilityWeight(null);
+        if (missing.equals("ALL") || missing.equals("PRICE")) version.setPriceWeight(null);
+        if (missing.equals("ALL") || missing.equals("TIMELINESS")) version.setTimelinessWeight(null);
+        assertThatThrownBy(() -> routing.route(input))
+                .isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class)
+                .extracting(error -> ((com.aifuli.framework.common.exception.ServiceException) error).getCode())
+                .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants
+                        .ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING.getCode());
     }
 
     @Test void lossMakingFixedSupplierCannotUseRuleCeilingAsSettlementPrice() {
@@ -353,6 +368,7 @@ class SupplierRoutingQualificationFailureTest {
         policy();
         SupplierRoutingPolicyVersionDO version = SupplierRoutingPolicyVersionDO.builder()
                 .id(11L).policyId(10L).versionNo(1).configDigest(new byte[32])
+                .stabilityWeight(40).priceWeight(30).timelinessWeight(30)
                 .validFrom(now.minusDays(1)).validTo(now.plusDays(1)).build();
         when(versionMapper.selectEffective(10L, now)).thenReturn(List.of(version));
         return version;
@@ -363,7 +379,7 @@ class SupplierRoutingQualificationFailureTest {
         StdRoutingRuleDO rule = StdRoutingRuleDO.builder().id(12L).ruleCode("FIXED")
                 .policyVersionId(11L).status((short) 10).routeMode("FIXED").primarySupplierId(20L)
                 .distributorMode("ALL").projectMode("ALL").productTypeMode("ALL")
-                .supplierMode("ALL").strategyPriority1("STABLE")
+                .supplierMode("ALL").productMode("ALL").strategyPriority1("STABLE")
                 .strategyPriority2("PRICE").strategyPriority3("COMPOSITE").build();
         when(ruleMapper.selectByPolicyVersionId(11L)).thenReturn(List.of(rule));
         return rule;
