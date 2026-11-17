@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.buyer.application;
 
+import com.aifuli.framework.common.exception.ServiceException;
 import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
@@ -26,13 +27,20 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCal
 import com.aifuli.module.supplychain.tradecore.profile.domain.PriceSource;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.util.List;
 
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PROFILE_NOT_FOUND;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /** 项目覆盖统计必须与项目商品列表的通用分销价覆盖口径一致。设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。 */
@@ -154,6 +162,69 @@ class ProjectAdminQueryServiceTest {
                 com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.ProjectSaveReqVO.class))
                 .findProperties().stream().map(p -> p.getName()).toList();
         assertThat(requestProperties).contains("settlementBuyerCode");
+    }
+
+    /** simple 下拉必须与分页共用 buyerCode 过滤口径：trim 精确解析后按 buyer_id 过滤（2026-11-17 修复）。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void listSimpleFiltersByTrimmedBuyerCode() {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(
+                        new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""), BuyerProjectDO.class);
+        BuyerProjectMapper projects = mock(BuyerProjectMapper.class);
+        BuyerMapper buyers = mock(BuyerMapper.class);
+        ProjectAdminQueryService service = new ProjectAdminQueryService(projects, buyers,
+                mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
+                mock(ProjectListingMapper.class), mock(ProjectListingVersionMapper.class),
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+        when(buyers.selectByBuyerCode("BYR_012")).thenReturn(BuyerDO.builder().id(12L).buyerCode("BYR_012").build());
+        when(projects.selectList(any())).thenReturn(List.of(BuyerProjectDO.builder()
+                .projectCode("PRJ_012_001").projectName("万通金券商城").buyerId(12L).build()));
+
+        var items = service.listSimple(null, null, " BYR_012 ");
+
+        assertThat(items).extracting(item -> item.projectCode()).containsExactly("PRJ_012_001");
+        ArgumentCaptor<LambdaQueryWrapper<BuyerProjectDO>> captor = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(projects).selectList(captor.capture());
+        // MP 参数惰性物化：先求值 SQL 片段再断言绑定值。
+        assertThat(captor.getValue().getSqlSegment()).contains("buyer_id");
+        assertThat(captor.getValue().getParamNameValuePairs()).containsValue(12L);
+    }
+
+    /** 不存在的 buyerCode 与分页同样抛 BUYER_PROFILE_NOT_FOUND，不得静默返回全量。 */
+    @Test
+    void listSimpleRejectsUnknownBuyerCode() {
+        BuyerProjectMapper projects = mock(BuyerProjectMapper.class);
+        BuyerMapper buyers = mock(BuyerMapper.class);
+        ProjectAdminQueryService service = new ProjectAdminQueryService(projects, buyers,
+                mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
+                mock(ProjectListingMapper.class), mock(ProjectListingVersionMapper.class),
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+        when(buyers.selectByBuyerCode("BYR_MISSING")).thenReturn(null);
+
+        assertThatThrownBy(() -> service.listSimple(null, null, "BYR_MISSING"))
+                .isInstanceOf(ServiceException.class)
+                .extracting(ex -> ((ServiceException) ex).getCode())
+                .isEqualTo(BUYER_PROFILE_NOT_FOUND.getCode());
+        verify(projects, never()).selectList(any());
+    }
+
+    /** 未传或空白 buyerCode 保持原全量下拉行为，不触发采购商解析。 */
+    @Test
+    void listSimpleWithoutBuyerCodeKeepsAllProjects() {
+        BuyerProjectMapper projects = mock(BuyerProjectMapper.class);
+        BuyerMapper buyers = mock(BuyerMapper.class);
+        ProjectAdminQueryService service = new ProjectAdminQueryService(projects, buyers,
+                mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
+                mock(ProjectListingMapper.class), mock(ProjectListingVersionMapper.class),
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+        when(projects.selectList(any())).thenReturn(List.of(
+                BuyerProjectDO.builder().projectCode("PRJ_A").projectName("项目A").buyerId(1L).build(),
+                BuyerProjectDO.builder().projectCode("PRJ_B").projectName("项目B").buyerId(2L).build()));
+
+        assertThat(service.listSimple(null, null, null)).hasSize(2);
+        assertThat(service.listSimple(null, null, "  ")).hasSize(2);
+        verifyNoInteractions(buyers);
     }
 
     /** 项目详情只取关联分销商的商品类型范围，保持与分销商详情相同的类型名称。 */

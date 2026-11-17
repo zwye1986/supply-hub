@@ -34,6 +34,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 /**
  * 项目管理端 REST：名词资源、无开票/create/page、详情不返回 app 密钥。
@@ -51,6 +53,24 @@ class ProjectAdminRestContractTest {
             assertThat(parameter.getType()).isEqualTo(List.class);
             assertThat(parameter.getAnnotation(RequestParam.class)).isNotNull();
         });
+    }
+
+    /** view=simple 分支必须把 buyerCode 透传给查询服务，不得提前返回时丢参（2026-11-17 修复）。 */
+    @Test
+    void simpleViewPassesBuyerCodeToQueryService() {
+        com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService queries =
+                mock(com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService.class);
+        ProjectAdminController controller = new ProjectAdminController(
+                mock(com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminCommandService.class),
+                queries,
+                mock(com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingCommandService.class),
+                mock(com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingQueryService.class),
+                mock(com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericBatchPricingService.class),
+                mock(com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogAdminCoordinator.class));
+
+        controller.page(null, null, null, "BYR_012", null, null, null, "simple", null, null);
+
+        verify(queries).listSimple(null, null, "BYR_012");
     }
 
     private static final Set<String> FORBIDDEN_FRAGMENTS =
