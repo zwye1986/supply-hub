@@ -587,7 +587,7 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 `GET /supply-chain/projects` 筛选：`projectName`、`projectCode`、`status[]`、`buyerCode`、`projectType[]`、`periodFrom`/`periodTo`。
 
-`GET /supply-chain/projects?view=simple`：名称/编号下拉。
+`GET /supply-chain/projects?view=simple`：名称/编号下拉，支持 `projectName`/`projectCode`/`buyerCode` 过滤（buyerCode 口径与分页一致：trim 精确解析，不存在返回 `BUYER_PROFILE_NOT_FOUND`），忽略其余筛选与分页。（2026-11-17，simple 视图 buyerCode 不生效修复）
 
 原标准商品模型的普通分页列表每行返回只读 `skuCount` 和 `projectPriceSkuCount`，与项目详情采用同一统计口径：只统计该项目 `status=AVAILABLE` 的项目商品；当前通用定价版本显式覆盖分销价才计为专属价，当前继承盖过旧 L3，仅无通用当前版本时兼容旧冻结 L3，同一 SKU 只计一次（取价规则见 §7.2）。列表仅对本页项目批量读取商品、定价身份及当前版本，不逐卡调用详情，也不把缺失字段显示成真实的零。电影服务 SKU 的统计接线及专属模板投影尚待工程合同，不以本条覆盖标记推断其绑定状态。
 

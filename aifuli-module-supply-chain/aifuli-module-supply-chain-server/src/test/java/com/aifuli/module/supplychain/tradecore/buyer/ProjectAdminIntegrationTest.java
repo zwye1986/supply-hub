@@ -378,6 +378,18 @@ class ProjectAdminIntegrationTest {
                     BuyerStatus.ACTIVE)))
                     .extracting(row -> row.buyerCode()).doesNotContain(buyerB).contains(buyerA);
             assertThat(buyerQueries.listSimple(null, null)).extracting(row -> row.buyerCode()).contains(buyerB);
+            // 项目 simple 下拉与分页共用 buyerCode 过滤口径（2026-11-17 修复：simple 视图 buyerCode 不生效）。
+            assertThat(projectQueries.listSimple(null, null, buyerA))
+                    .extracting(row -> row.projectCode()).contains(projectCode, genericOnlyProject);
+            assertThat(projectQueries.listSimple(null, null, " " + buyerA + " "))
+                    .extracting(row -> row.projectCode()).contains(projectCode, genericOnlyProject);
+            assertThat(projectQueries.listSimple(null, null, buyerB)).isEmpty();
+            assertThat(projectQueries.listSimple(null, null, null))
+                    .extracting(row -> row.projectCode()).contains(projectCode, genericOnlyProject);
+            assertThatThrownBy(() -> projectQueries.listSimple(null, null, "BYR_NOT_EXIST"))
+                    .isInstanceOf(ServiceException.class)
+                    .extracting(ex -> ((ServiceException) ex).getCode())
+                    .isEqualTo(SupplyChainErrorCodeConstants.BUYER_PROFILE_NOT_FOUND.getCode());
             assertThat(L2_CENTS).isEqualTo(Math.round(L1_CENTS * (L2_PERCENT / 100.0d)) + L2_AMOUNT_CENTS);
             verifyProjectCatalogOrder(context, buyerA);
             verifyMixedMovieSelectionWithConcurrentStandardBatch(context, buyerA);
