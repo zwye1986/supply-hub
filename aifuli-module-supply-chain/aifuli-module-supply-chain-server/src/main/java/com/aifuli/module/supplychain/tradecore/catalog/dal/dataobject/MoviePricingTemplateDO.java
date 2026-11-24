@@ -11,7 +11,10 @@ import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
 
-/** 电影定价模板身份。设计见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md §7。 */
+/**
+ * 电影定价模板身份。
+ * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#22-五表完整-ddl。
+ */
 @Data @Builder @NoArgsConstructor @AllArgsConstructor
 @TableName("sc_movie_pricing_template")
 public class MoviePricingTemplateDO {
