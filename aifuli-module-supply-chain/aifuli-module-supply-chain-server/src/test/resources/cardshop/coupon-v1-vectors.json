@@ -1,0 +1,83 @@
+{
+  "description": "仅合成契约数据。expected_outcome为独立设计预期，不是线上响应字段或资金验证结果。",
+  "synthetic_aes_key": "0123456789abcdef",
+  "now_seconds": 1800000000,
+  "signed_create": {
+    "canonical": "aesKey=0123456789abcdef,currency=CNY,expected_total_price_fen=10300,expected_unit_price_fen=10300,nonce_str=0123456789abcdef0123456789abcdef,operation=ORDER_CREATE,out_order_sn=BO_Test-1,product_id=STOCK_01,protocol_version=1,quantity=1,timestamp=1800000000",
+    "request": {
+      "protocol_version": "1", "operation": "ORDER_CREATE", "timestamp": "1800000000",
+      "nonce_str": "0123456789abcdef0123456789abcdef", "out_order_sn": "BO_Test-1", "product_id": "STOCK_01",
+      "quantity": 1, "currency": "CNY", "expected_unit_price_fen": "10300", "expected_total_price_fen": "10300",
+      "sign": "LFCaWwTIEl43RMx9I6ZPsOUdAEzPhuEgYdr+esH2XO2lc3eIZka8x/Xs4O5DQ2Lpisb+vj4BEA7HvT2wNbiCQtl6kFtzZc163Ia1QtmXk/VBfVSl+RJSzUb7mgVdkGPjRzqvSHVquWodCOA0MI8BZPQfzsyjfIpMKX31RRsEyoap81KYGqMNJwwQQEBjfugnHga6yBIGQSUxJOOL2Y/rcNyqNnzCZ5BzmHZ8sbgTlSpDIy0wCe1W/+glMGr+rKZObc+q/CLyhmux3m3LFWUBI6dVONeNw7cLRC4iauL0oWEDDUGEL2gcNRiDRp/9a2suoPidBTnSBatSf0HOi66jWupfEmAsBgTTAh94f//JL0k="
+    }
+  },
+  "orders": [
+    {
+      "name": "uncharged_rejection", "expected_outcome": "REJECTED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":null,"total_price_fen":null,"state":"REJECTED","delivery_closed":true,"delivered_quantity":0,
+        "charge_state":"NOT_CHARGED","charged_amount_fen":"0","refunded_amount_fen":"0","payment_record_id":null,"refund_record_id":null,
+        "error_code":"PRICE_CHANGED","version":"1","updated_at":"2026-11-13T21:00:00+08:00","assets":[]}}
+    },
+    {
+      "name": "failure_refund_pending", "expected_outcome": "RESULT_UNKNOWN",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":"10300","total_price_fen":"10300","state":"FAILED_FINAL","delivery_closed":true,"delivered_quantity":0,
+        "charge_state":"REFUND_PENDING","charged_amount_fen":"10300","refunded_amount_fen":"0","payment_record_id":"PAY_SYNTHETIC_1","refund_record_id":null,
+        "error_code":"ALL_CANDIDATES_FAILED","version":"3","updated_at":"2026-11-13T21:00:01+08:00","assets":[]}}
+    },
+    {
+      "name": "partial_refund_conflict", "expected_outcome": "MANUAL_REQUIRED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":"10300","total_price_fen":"10300","state":"FAILED_FINAL","delivery_closed":true,"delivered_quantity":0,
+        "charge_state":"REFUNDED","charged_amount_fen":"10300","refunded_amount_fen":"10299","payment_record_id":"PAY_SYNTHETIC_1","refund_record_id":"REFUND_SYNTHETIC_1",
+        "error_code":"ALL_CANDIDATES_FAILED","version":"4","updated_at":"2026-11-13T21:00:02+08:00","assets":[]}}
+    },
+    {
+      "name": "fully_refunded_failure", "expected_outcome": "REJECTED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":"10300","total_price_fen":"10300","state":"FAILED_FINAL","delivery_closed":true,"delivered_quantity":0,
+        "charge_state":"REFUNDED","charged_amount_fen":"10300","refunded_amount_fen":"10300","payment_record_id":"PAY_SYNTHETIC_1","refund_record_id":"REFUND_SYNTHETIC_1",
+        "error_code":"ALL_CANDIDATES_FAILED","version":"4","updated_at":"2026-11-13T21:00:02+08:00","assets":[]}}
+    },
+    {
+      "name": "refunded_but_not_closed", "expected_outcome": "MANUAL_REQUIRED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":"10300","total_price_fen":"10300","state":"FAILED_FINAL","delivery_closed":false,"delivered_quantity":0,
+        "charge_state":"REFUNDED","charged_amount_fen":"10300","refunded_amount_fen":"10300","payment_record_id":"PAY_SYNTHETIC_1","refund_record_id":"REFUND_SYNTHETIC_1",
+        "error_code":"ALL_CANDIDATES_FAILED","version":"4","updated_at":"2026-11-13T21:00:02+08:00","assets":[]}}
+    },
+    {
+      "name": "complete_success", "expected_outcome": "SUCCEEDED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":"10300","total_price_fen":"10300","state":"SUCCEEDED","delivery_closed":true,"delivered_quantity":1,
+        "charge_state":"CHARGED","charged_amount_fen":"10300","refunded_amount_fen":"0","payment_record_id":"PAY_SYNTHETIC_1","refund_record_id":null,
+        "error_code":null,"version":"3","updated_at":"2026-11-13T21:00:01+08:00","assets":[{
+          "asset_id":"ASSET_SYNTHETIC_1","sequence_no":1,"asset_type":"CARD_CODE_SECRET","delivery_schema_version":"1",
+          "card_code":"  SYNTHETIC-001 ","card_secret":" PASS-002  ","voucher_code":null,"voucher_url":null,
+          "valid_until":"2027-11-13T23:59:59+08:00","validity_unknown":false,"validity_rule":"固定有效期，合成样例"}]}}
+    },
+    {
+      "name": "not_found", "expected_outcome": "RESULT_UNKNOWN",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"NOT_FOUND","order":null}
+    },
+    {
+      "name": "same_identity_different_purchase", "expected_outcome": "MANUAL_REQUIRED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"IDEMPOTENCY_CONFLICT","order":null}
+    },
+    {
+      "name": "failed_final_reconcile_required", "expected_outcome": "MANUAL_REQUIRED",
+      "response": {"protocol_version":"1","out_order_sn":"BO_Test-1","result_code":"OK","order":{
+        "protocol_version":"1","out_order_sn":"BO_Test-1","order_sn":"SC_SYNTHETIC_1","product_id":"STOCK_01","quantity":1,"currency":"CNY",
+        "unit_price_fen":"10300","total_price_fen":"10300","state":"FAILED_FINAL","delivery_closed":true,"delivered_quantity":0,
+        "charge_state":"RECONCILE_REQUIRED","charged_amount_fen":"10300","refunded_amount_fen":"0","payment_record_id":"PAY_SYNTHETIC_1","refund_record_id":null,
+        "error_code":"ALL_CANDIDATES_FAILED","version":"5","updated_at":"2026-11-13T21:00:03+08:00","assets":[]}}
+    }
+  ]
+}

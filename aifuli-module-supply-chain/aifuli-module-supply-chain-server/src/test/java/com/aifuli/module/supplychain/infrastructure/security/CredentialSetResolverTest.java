@@ -40,6 +40,31 @@ class CredentialSetResolverTest {
     private CredentialItemMapper itemMapper;
     private DefaultCredentialSetResolver resolver;
 
+    @Test
+    void frozenCardshopMaterialsNeverFollowChangedItemIdentityProviderOrVersion() {
+        var app = CredentialItemDO.builder().id(11L).credentialSetId(SET_ID).itemKey("appSecret")
+                .providerType("ENV").activeSecretVersion(2).secretRef("env:CARDSHOP_APP").status(CredentialStatus.ACTIVE.getCode()).build();
+        var aes = CredentialItemDO.builder().id(12L).credentialSetId(SET_ID).itemKey("aesKey")
+                .providerType("ENV").activeSecretVersion(3).secretRef("env:CARDSHOP_AES").status(CredentialStatus.ACTIVE.getCode()).build();
+        environment.withProperty("CARDSHOP_APP", "synthetic-app").withProperty("CARDSHOP_AES", "0123456789abcdef");
+        when(setMapper.selectByIdForUpdate(SET_ID)).thenReturn(CredentialSetDO.builder().id(SET_ID).status(CredentialStatus.ACTIVE.getCode()).build());
+        when(itemMapper.selectList(org.mockito.ArgumentMatchers.any(com.baomidou.mybatisplus.core.conditions.Wrapper.class)))
+                .thenReturn(List.of(app,aes));
+        var frozen = new FrozenCredentialSetResolver(setMapper,itemMapper,List.of(new EnvCredentialItemResolver(environment)));
+        var identities = List.of(new com.aifuli.module.supplychain.border.fulfillment.domain.FrozenCredentialItemIdentity(11L,"appSecret","ENV",2),
+                new com.aifuli.module.supplychain.border.fulfillment.domain.FrozenCredentialItemIdentity(12L,"aesKey","ENV",3));
+        var keys = java.util.Set.of("appSecret","aesKey");
+        var values = frozen.resolve(SET_ID,identities,keys);
+        try { assertThat(new String(values.get("aesKey"))).isEqualTo("0123456789abcdef"); }
+        finally { values.values().forEach(chars -> java.util.Arrays.fill(chars,'\0')); }
+        for (var changed : List.of(aes.toBuilder().id(13L).build(),aes.toBuilder().providerType("ENVELOPE").build(),
+                aes.toBuilder().activeSecretVersion(4).build(),aes.toBuilder().status(CredentialStatus.DISABLED.getCode()).build())) {
+            when(itemMapper.selectList(org.mockito.ArgumentMatchers.any(com.baomidou.mybatisplus.core.conditions.Wrapper.class)))
+                    .thenReturn(List.of(app,changed));
+            assertThatThrownBy(() -> frozen.resolve(SET_ID,identities,keys)).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
     @BeforeEach
     void setUp() {
         crypto = new AesGcmEnvelopeCrypto(KEY_VERSION, KEY_32_BYTES, KEY_32_BYTES);

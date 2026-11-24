@@ -87,6 +87,13 @@ public interface AdapterMetadata {
     default void validateCredentialItem(String itemKey, String providerType, Integer activeSecretVersion) {}
 
     /**
+     * 已解析凭据集的协议材料校验；默认不改变旧适配器行为，调用者负责在finally擦除字符数组。
+     * 仅在既有验证解析边界执行，不要求发布或运行时重复解密。
+     * 设计见 docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#61-元数据和冻结执行参数。
+     */
+    default void validateCredentialMaterial(java.util.Map<String, char[]> material) {}
+
+    /**
      * 管理端展示的中文协议说明；不将状态映射误解为任意资金动作配置。
      * 设计见 docs/superpowers/specs/2026-10-12-huasheng-fulfillment-hardening-design.md#3-映射管理契约。
      */

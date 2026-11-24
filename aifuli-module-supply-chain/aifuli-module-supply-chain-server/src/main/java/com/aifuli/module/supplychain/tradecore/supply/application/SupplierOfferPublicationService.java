@@ -247,6 +247,25 @@ public class SupplierOfferPublicationService {
             throw exception(OFFER_CAPABILITY_MISSING, supplier.getSupplierCode(), capability.name());
         }
         AdapterMetadata metadata = metadataRegistry.require(connector.getAdapterType());
+        // 手工发布和自动物化在同一写入边界封闭卡管画像，不能只依赖默认值。
+        // 设计见 docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#61-元数据和冻结执行参数。
+        if (metadata instanceof com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata) {
+            // 发布与执行票据共用同一编码契约；带.等非法编码不得进入供给版本，避免首次执行在领取前失败。
+            if (command.externalSkuCode() == null || !command.externalSkuCode().matches(
+                    com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.EXTERNAL_SKU_CODE_PATTERN)) {
+                throw new IllegalArgumentException("卡管商品编码必须符合执行票据字符集与长度[A-Za-z0-9_-]{1,32}");
+            }
+            ExecutionProfileDefaults profile = metadata.defaultExecutionProfile();
+            if (command.minQuantity() != 1 || command.maxQuantity() != 1 || command.quantityStep() != 1
+                    || capability != Capability.ISSUE_ASSET
+                    || !profile.completionMode().code().equals(command.completionMode())
+                    || !profile.createIdempotencyMode().code().equals(command.createIdempotencyMode())
+                    || !profile.unknownResultPolicy().code().equals(command.unknownResultPolicy())
+                    || !profile.partialDeliveryMode().code().equals(command.partialDeliveryMode())
+                    || !profile.resultMultiplicity().code().equals(command.resultMultiplicity())) {
+                throw new IllegalArgumentException("卡管供给仅允许单张资产与封闭查单画像");
+            }
+        }
         int schemaVersion = metadata.offerSchemaVersion();
         JsonNode config = parse(command.fulfillmentConfigJson());
         schemaValidator.validate(metadata.offerSchemaResource(), config);

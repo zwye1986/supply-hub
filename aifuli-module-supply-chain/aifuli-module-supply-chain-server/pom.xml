@@ -16,6 +16,12 @@
     <description>供应链中台服务实现</description>
 
     <dependencies>
+        <!-- 定价规则使用已验证解析树契约的固定版本，仅供应链进程装载。 -->
+        <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>qlexpress4</artifactId>
+            <version>4.1.4</version>
+        </dependency>
         <dependency>
             <groupId>com.aifuli</groupId>
             <artifactId>aifuli-module-supply-chain-api</artifactId>
