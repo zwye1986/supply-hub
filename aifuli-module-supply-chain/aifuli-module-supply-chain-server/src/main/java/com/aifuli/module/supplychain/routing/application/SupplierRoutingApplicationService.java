@@ -75,14 +75,18 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING;
+import static com.aifuli.module.supplychain.routing.dal.mysql.StdRoutingRuleScopeMapper.SCOPE_KIND_PLATFORM_SKU;
+
 /**
- * 读取已发布配置并构造不可变候选快照，最终选择只委托纯路由内核（PRD 六级范围模型）。
+ * 读取已发布配置并构造不可变候选快照，最终选择只委托纯路由内核。
  *
- * <p>规则匹配按 PRD 六级范围逐级裁决，停用规则跳过；
+ * <p>规则先按SKU特异性、再按PRD七级范围裁决，停用规则跳过；
  * 候选按 FIXED 主供应商 / AUTO+SPECIFIED 保序候选 / AUTO+ALL 动态解析三种来源装配；
  * STABLE/PRICE/COMPOSITE 三策略真实生效，评分（offer 人工录入稳定性/时效性）在本层读取后
  * 经 {@link RoutingCandidate} 快照注入引擎，domain 不依赖评分服务。
- * 设计见 {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配}
+ * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#8-运行匹配与冻结}
  * 与 {@code docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#54-候选解析与三策略排序}。</p>
  */
 @Service
@@ -146,7 +150,7 @@ public class SupplierRoutingApplicationService {
         if (input.quantity() != StandardPricingQuoteService.SUPPORTED_QUANTITY) {
             throw new IllegalArgumentException("M1 standard-product routing only accepts quantity one");
         }
-        requireActiveSubject(input);
+        PlatformSkuDO sku = requireActiveSubject(input);
         SupplierRoutingPolicyDO policy = requireOnly(
                 policyMapper.selectActiveByType(ROUTING_TYPE), "active standard-product routing policy",
                 SupplyQualificationUnavailableException.Reason.NO_ACTIVE_POLICY);
@@ -164,8 +168,14 @@ public class SupplierRoutingApplicationService {
             if (!Objects.equals(version.getPolicyId(), policy.getId())) {
                 throw new IllegalStateException("Published routing version references a foreign policy");
             }
+            // 权重与规则必须来自同一业务时刻的已发布版本；旧空快照显式拒绝，不能读身份行或补默认值。
+            // 见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#72-独立草稿与未来版本。
+            if (version.getStabilityWeight() == null || version.getPriceWeight() == null
+                    || version.getTimelinessWeight() == null) {
+                throw exception(ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING);
+            }
             boundary.include(version.getValidTo());
-            matched = matchRule(version.getId(), input);
+            matched = matchRule(version.getId(), input, sku);
         } catch (SupplyQualificationUnavailableException missing) {
             throw new SupplyQualificationUnavailableException(missing.reason(), missing.getMessage(), boundary.next);
         }
@@ -187,16 +197,11 @@ public class SupplierRoutingApplicationService {
                 strategy(matched.rule().getStrategyPriority1()),
                 strategy(matched.rule().getStrategyPriority2()),
                 strategy(matched.rule().getStrategyPriority3()),
-                policy.getStabilityWeight() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_STABILITY
-                        : policy.getStabilityWeight(),
-                policy.getPriceWeight() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_PRICE
-                        : policy.getPriceWeight(),
-                policy.getTimelinessWeight() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_TIMELINESS
-                        : policy.getTimelinessWeight());
+                version.getStabilityWeight(), version.getPriceWeight(), version.getTimelinessWeight());
         RoutingDecision decision = new SupplierRoutingEngine().decide(input, candidates, sortConfig);
         return new RoutingSnapshot(policy.getId(), version.getId(), version.getVersionNo(),
                 version.getConfigDigest(), matched.rule().getId(), matched.rule().getRuleCode(), decision,
-                boundary.next);
+                boundary.next, sku.getSkuCode(), matched.rule().getProductMode(), sortConfig);
     }
 
     private static RoutingStrategy strategy(String name) {
@@ -204,11 +209,11 @@ public class SupplierRoutingApplicationService {
     }
 
     /**
-     * 在启用规则中按 PRD 六级范围逐级匹配，同层再按配置优先级和编码裁决。
+     * 使用入口已校验的SKU身份，先比较商品特异性，再按七级范围、优先级和编码裁决。
      * 供应商指定范围只限定候选池，不与尚未选定的供应商比较；停用规则不会阻断下一级。
-     * 设计见 {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配}。
+     * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#81-匹配算法}。
      */
-    private MatchedRule matchRule(Long policyVersionId, RoutingInput input) {
+    private MatchedRule matchRule(Long policyVersionId, RoutingInput input, PlatformSkuDO sku) {
         List<StdRoutingRuleDO> rules = ruleMapper.selectByPolicyVersionId(policyVersionId);
         if (rules.isEmpty()) {
             throw new SupplyQualificationUnavailableException(
@@ -221,21 +226,22 @@ public class SupplierRoutingApplicationService {
         BuyerDO buyer = buyerMapper.selectById(input.buyerId());
         String buyerCode = buyer == null ? null : buyer.getBuyerCode();
         String projectCode = resolveProjectCode(input.projectId());
-        String productTypeCode = resolveProductTypeCode(input.platformSkuId());
+        String productTypeCode = resolveProductTypeCode(sku);
 
         List<StdRoutingRuleScopeDO> scopes = scopeMapper.selectByRuleIds(
                 rules.stream().map(StdRoutingRuleDO::getId).toList());
-        return new MatchedRule(selectMatchedRule(rules, scopes, buyerCode, projectCode, productTypeCode));
+        return new MatchedRule(selectMatchedRule(rules, scopes, buyerCode, projectCode,
+                productTypeCode, sku.getSkuCode()));
     }
 
     /**
-     * 无数据库访问的已发布规则裁决核心；停用规则先跳过，再按层级、规则优先级和编码排序。
-     * 设计见 {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配}。
+     * 无数据库访问的裁决核心；SKU命中不能豁免其它维度，商品特异性同时参与排序和冲突判断。
+     * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#81-匹配算法}。
      */
     static StdRoutingRuleDO selectMatchedRule(List<StdRoutingRuleDO> rules,
                                               List<StdRoutingRuleScopeDO> scopeRows,
                                               String buyerCode, String projectCode,
-                                              String productTypeCode) {
+                                              String productTypeCode, String skuCode) {
         Map<Long, List<StdRoutingRuleScopeDO>> scopesByRule = new java.util.HashMap<>();
         for (StdRoutingRuleScopeDO scope : scopeRows) {
             scopesByRule.computeIfAbsent(scope.getRuleId(), ignored -> new ArrayList<>()).add(scope);
@@ -247,6 +253,11 @@ public class SupplierRoutingApplicationService {
                 continue;
             }
             List<StdRoutingRuleScopeDO> scopes = scopesByRule.getOrDefault(rule.getId(), List.of());
+            RoutingRuleScopeMode productMode = RoutingRuleScopeMode.valueOf(rule.getProductMode());
+            if (productMode == RoutingRuleScopeMode.SPECIFIED
+                    && !containsCode(scopes, SCOPE_KIND_PLATFORM_SKU, skuCode)) {
+                continue;
+            }
             RoutingRuleScopeTier tier;
             try {
                 tier = RoutingRuleScopeTier.require(rule.getDistributorMode(), rule.getProjectMode(),
@@ -270,7 +281,7 @@ public class SupplierRoutingApplicationService {
                     continue;
                 }
             }
-            matched.add(new RankedRule(rule, tier));
+            matched.add(new RankedRule(rule, tier, productMode));
         }
         if (matched.isEmpty()) {
             throw new SupplyQualificationUnavailableException(
@@ -278,13 +289,14 @@ public class SupplierRoutingApplicationService {
                     "Routing requires a matched enabled rule or the global default rule");
         }
         matched.sort(Comparator
-                .comparingInt((RankedRule item) -> item.tier().ordinal())
+                .comparing((RankedRule item) -> item.productMode() != RoutingRuleScopeMode.SPECIFIED)
+                .thenComparingInt(item -> item.tier().ordinal())
                 .thenComparingInt(item -> item.rule().getRulePriority() == null ? 0 : item.rule().getRulePriority())
                 .thenComparing(item -> item.rule().getRuleCode()));
         RankedRule best = matched.getFirst();
         if (matched.size() > 1) {
             RankedRule second = matched.get(1);
-            if (best.tier() == second.tier()
+            if (best.productMode() == second.productMode() && best.tier() == second.tier()
                     && Objects.equals(best.rule().getRulePriority(), second.rule().getRulePriority())
                     && best.rule().getRuleCode().compareTo(second.rule().getRuleCode()) == 0) {
                 throw new IllegalStateException("Routing matched conflicting rules: "
@@ -315,9 +327,8 @@ public class SupplierRoutingApplicationService {
     }
 
     /** 商品类型判定键：平台 SKU → SPU → sc_product_type.type_code（设计 §4.6）。 */
-    private String resolveProductTypeCode(Long platformSkuId) {
-        PlatformSkuDO sku = skuMapper.selectById(platformSkuId);
-        if (sku == null || sku.getSpuId() == null) {
+    private String resolveProductTypeCode(PlatformSkuDO sku) {
+        if (sku.getSpuId() == null) {
             throw new IllegalStateException("Routing SKU references a missing SPU identity");
         }
         PlatformSpuDO spu = spuMapper.selectById(sku.getSpuId());
@@ -576,7 +587,7 @@ public class SupplierRoutingApplicationService {
         return new CheckResult(fact.status().name(), factName + "_" + fact.status().name(), false);
     }
 
-    private void requireActiveSubject(RoutingInput input) {
+    private PlatformSkuDO requireActiveSubject(RoutingInput input) {
         BuyerDO buyer = buyerMapper.selectById(input.buyerId());
         PlatformSkuDO sku = skuMapper.selectById(input.platformSkuId());
         if (buyer == null || buyer.getStatus() != BuyerStatus.ACTIVE.getCode()
@@ -597,6 +608,7 @@ public class SupplierRoutingApplicationService {
                         "Routing project is not active");
             }
         }
+        return sku;
     }
 
     private static boolean effectiveAt(LocalDateTime from, LocalDateTime to, LocalDateTime at) {
@@ -623,13 +635,14 @@ public class SupplierRoutingApplicationService {
                 .max(Comparator.naturalOrder()).orElse(null);
     }
 
+    /**
+     * 本次实际选路的不可变事实；履约冻结使用同一排序配置，不回查可变配置。
+     * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#82-快照版本2}。
+     */
     public record RoutingSnapshot(Long policyId, Long policyVersionId, int policyVersionNo,
                                    byte[] configDigest, Long ruleId, String ruleCode,
-                                   RoutingDecision decision, LocalDateTime nextFactBoundary) {
-        public RoutingSnapshot(Long policyId, Long policyVersionId, int policyVersionNo,
-                               byte[] configDigest, Long ruleId, String ruleCode, RoutingDecision decision) {
-            this(policyId, policyVersionId, policyVersionNo, configDigest, ruleId, ruleCode, decision, null);
-        }
+                                   RoutingDecision decision, LocalDateTime nextFactBoundary,
+                                   String skuCode, String productMode, RoutingSortConfig sortConfig) {
         public RoutingSnapshot {
             configDigest = Arrays.copyOf(configDigest, configDigest.length);
         }
@@ -649,7 +662,7 @@ public class SupplierRoutingApplicationService {
     private record MatchedRule(StdRoutingRuleDO rule) {
     }
 
-    private record RankedRule(StdRoutingRuleDO rule, RoutingRuleScopeTier tier) {
+    private record RankedRule(StdRoutingRuleDO rule, RoutingRuleScopeTier tier, RoutingRuleScopeMode productMode) {
     }
 
     private record ResolvedOffer(SupplierOfferDO offer, SupplierOfferVersionDO version) {

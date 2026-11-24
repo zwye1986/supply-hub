@@ -90,10 +90,12 @@ import org.testcontainers.containers.MySQLContainer;
 
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -130,6 +132,173 @@ class FulfillmentAcceptanceIntegrationTest {
     void stopContainer() {
         if (EXTERNAL_JDBC_URL == null && MYSQL.isRunning()) {
             MYSQL.stop();
+        }
+    }
+
+    @Test
+    void freezesRoutingSchemaTwoAndKeepsPreviousRoundAfterConfigurationChanges() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            seed(context);
+            BuyerFulfillmentCommandFacade facade = context.getBean(BuyerFulfillmentCommandFacade.class);
+            JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            ObjectMapper json = context.getBean(ObjectMapper.class);
+            AcceptFulfillmentReqDTO first = request("C-SNAPSHOT-V2");
+            var accepted = facade.acceptFulfillment(first);
+            assertThat(accepted.getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            String frozen = jdbc.queryForObject(
+                    "SELECT fact_snapshot_json FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    String.class, accepted.getOrderNo());
+            Long frozenVersionId = jdbc.queryForObject(
+                    "SELECT policy_version_id FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Long.class, accepted.getOrderNo());
+            Long frozenRuleId = jdbc.queryForObject(
+                    "SELECT matched_rule_id FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Long.class, accepted.getOrderNo());
+            byte[] frozenInputDigest = jdbc.queryForObject(
+                    "SELECT routing_input_digest FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    byte[].class, accepted.getOrderNo());
+            var facts = json.readTree(frozen);
+            assertThat(jdbc.queryForObject(
+                    "SELECT snapshot_schema_version FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Integer.class, accepted.getOrderNo())).isEqualTo(2);
+            assertThat(facts.path("schemaVersion").intValue()).isEqualTo(2);
+            assertThat(facts.path("skuCode").asText()).isEqualTo("SKU_001_100");
+            assertThat(facts.path("matchedRuleCode").asText()).isEqualTo("WS_TELCO");
+            assertThat(facts.path("productMode").asText()).isEqualTo("SPECIFIED");
+            assertThat(facts.path("strategies")).isEqualTo(json.readTree("[\"STABLE\",\"PRICE\",\"COMPOSITE\"]"));
+            assertThat(facts.path("weights")).isEqualTo(json.readTree(
+                    "{\"stability\":40,\"price\":30,\"timeliness\":30}"));
+            assertThat(facts.path("distributionUnitPriceCents").longValue()).isEqualTo(9_800L);
+            assertThat(facts.path("candidates").size()).isEqualTo(1);
+            assertThat(facts.path("candidates").get(0).path("supplierCode").asText()).isEqualTo("QINAMENG");
+            assertThat(facts.path("candidates").get(0).path("eligible").booleanValue()).isTrue();
+
+            // 发布真实后继使权重与策略顺序同时改变，旧轮次仍以首次受理的冻结事实为准。
+            var changedRule = new RoutingPolicyPublicationService.RuleDraft(
+                    "WS_TELCO", "吾盛话费路由", "FIXED", "QINAMENG",
+                    "SPECIFIED", List.of("BYR_001"), "SPECIFIED", List.of(PROJECT_A, PROJECT_B),
+                    "SPECIFIED", List.of("EQUITY_PRODUCT"), "SPECIFIED", List.of(),
+                    "SPECIFIED", List.of("SKU_001_100"), null,
+                    "PRICE", "COMPOSITE", "STABLE", 10, (short) 10, false, List.of());
+            var predecessor = jdbc.queryForMap("""
+                    SELECT p.policy_name,v.id,v.version FROM sc_supplier_routing_policy p
+                    JOIN sc_supplier_routing_policy_version v ON v.policy_id=p.id
+                    WHERE p.policy_code=? AND v.status=10 ORDER BY v.valid_from DESC,v.id DESC LIMIT 1
+                    """, RoutingPolicyPresetFixture.PRESET_POLICY_CODE);
+            context.getBean(RoutingPolicyPublicationService.class).publishSuccessorStandardProductRules(
+                    new RoutingPolicyPublicationService.SuccessorPublishCommand(
+                            RoutingPolicyPresetFixture.PRESET_POLICY_CODE, (String) predecessor.get("policy_name"),
+                            1L, "snapshot-test", RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(changedRule)),
+                            ((Number) predecessor.get("id")).longValue(),
+                            ((Number) predecessor.get("version")).longValue(),
+                            jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class), 15, 70, 15));
+
+            var second = facade.acceptFulfillment(request("C-SNAPSHOT-V2-NEXT"));
+            assertThat(second.getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            var nextFacts = json.readTree(jdbc.queryForObject(
+                    "SELECT fact_snapshot_json FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    String.class, second.getOrderNo()));
+            assertThat(nextFacts.path("skuCode").asText()).isEqualTo("SKU_001_100");
+            assertThat(nextFacts.path("matchedRuleCode").asText()).isEqualTo("WS_TELCO");
+            assertThat(nextFacts.path("productMode").asText()).isEqualTo("SPECIFIED");
+            assertThat(nextFacts.path("strategies")).isEqualTo(json.readTree("[\"PRICE\",\"COMPOSITE\",\"STABLE\"]"));
+            assertThat(nextFacts.path("weights")).isEqualTo(json.readTree(
+                    "{\"stability\":15,\"price\":70,\"timeliness\":15}"));
+            assertThat(jdbc.queryForObject(
+                    "SELECT policy_version_id FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Long.class, second.getOrderNo())).isNotEqualTo(frozenVersionId);
+            assertThat(jdbc.queryForObject(
+                    "SELECT matched_rule_id FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Long.class, second.getOrderNo())).isNotEqualTo(frozenRuleId);
+            assertThat(facade.acceptFulfillment(first).getIdempotentReplay()).isTrue();
+            assertThat(jdbc.queryForObject(
+                    "SELECT fact_snapshot_json FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    String.class, accepted.getOrderNo())).isEqualTo(frozen);
+            assertThat(jdbc.queryForObject(
+                    "SELECT policy_version_id FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Long.class, accepted.getOrderNo())).isEqualTo(frozenVersionId);
+            assertThat(jdbc.queryForObject(
+                    "SELECT matched_rule_id FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Long.class, accepted.getOrderNo())).isEqualTo(frozenRuleId);
+            assertThat(jdbc.queryForObject(
+                    "SELECT routing_input_digest FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    byte[].class, accepted.getOrderNo())).isEqualTo(frozenInputDigest);
+            assertThat(jdbc.queryForList("SELECT check_snapshot_schema_version FROM sc_supplier_routing_record",
+                    Integer.class)).containsExactly(1, 1);
+            assertThat(count(jdbc, "sc_supplier_routing_round")).isEqualTo(2);
+            assertThat(count(jdbc, "sc_b_order")).isEqualTo(2);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='FREEZE'",
+                    Long.class)).isEqualTo(2L);
+
+            List<String> expectedSortInputs = List.of("40|30|30|STABLE|PRICE|COMPOSITE",
+                    "15|70|15|PRICE|COMPOSITE|STABLE");
+            int roundIndex = 0;
+            for (var round : jdbc.queryForList("""
+                    SELECT r.routing_input_digest,v.version_no,v.config_digest
+                    FROM sc_supplier_routing_round r
+                    JOIN sc_supplier_routing_policy_version v ON v.id=r.policy_version_id ORDER BY r.id
+                    """)) {
+                String canonical = "2|BYR_001|WS-TELCO-100|1|" + round.get("version_no") + '|'
+                        + HexFormat.of().formatHex((byte[]) round.get("config_digest"))
+                        + "|9800|SKU_001_100|SPECIFIED|" + expectedSortInputs.get(roundIndex++);
+                assertThat((byte[]) round.get("routing_input_digest")).isEqualTo(
+                        MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+            }
+        }
+    }
+
+    @Test
+    void replaysLegacyRoutingSchemaOneWithoutLookingUpOrBackfillingCurrentConfiguration() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            seed(context);
+            BuyerFulfillmentCommandFacade facade = context.getBean(BuyerFulfillmentCommandFacade.class);
+            JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            ObjectMapper json = context.getBean(ObjectMapper.class);
+            AcceptFulfillmentReqDTO command = request("C-SNAPSHOT-LEGACY");
+            var accepted = facade.acceptFulfillment(command);
+            assertThat(accepted.getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            var current = json.readTree(jdbc.queryForObject(
+                    "SELECT fact_snapshot_json FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    String.class, accepted.getOrderNo()));
+            var legacy = json.createObjectNode().put("schemaVersion", 1)
+                    .put("distributionUnitPriceCents", 9_800L);
+            legacy.set("candidates", current.path("candidates"));
+            var version = jdbc.queryForMap("""
+                    SELECT v.version_no,v.config_digest FROM sc_supplier_routing_round r
+                    JOIN sc_supplier_routing_policy_version v ON v.id=r.policy_version_id
+                    WHERE r.routing_subject_key=?
+                    """, accepted.getOrderNo());
+            String legacyInput = "BYR_001|WS-TELCO-100|1|" + version.get("version_no") + '|'
+                    + HexFormat.of().formatHex((byte[]) version.get("config_digest")) + "|9800";
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(legacyInput.getBytes(StandardCharsets.UTF_8));
+            // 仅独占 Testcontainers 库构造已存在的旧轮次，不迁移或补造旧运行证据。
+            jdbc.update("UPDATE sc_supplier_routing_round SET snapshot_schema_version=1,fact_snapshot_json=?,"
+                    + "routing_input_digest=? WHERE routing_subject_key=?",
+                    json.writeValueAsString(legacy), digest, accepted.getOrderNo());
+            String frozen = jdbc.queryForObject(
+                    "SELECT fact_snapshot_json FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    String.class, accepted.getOrderNo());
+            RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
+            assertThat(facade.acceptFulfillment(command).getIdempotentReplay()).isTrue();
+            Long receiptId = jdbc.queryForObject(
+                    "SELECT id FROM sc_fulfillment_acceptance_receipt WHERE buyer_order_no=?", Long.class,
+                    command.getBuyerOrderNo());
+            assertThat(context.getBean(FulfillmentAcceptanceLifecycle.class).replay(receiptId).orderNo())
+                    .isEqualTo(accepted.getOrderNo());
+            assertThat(jdbc.queryForObject(
+                    "SELECT snapshot_schema_version FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    Integer.class, accepted.getOrderNo())).isEqualTo(1);
+            assertThat(jdbc.queryForObject(
+                    "SELECT fact_snapshot_json FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    String.class, accepted.getOrderNo())).isEqualTo(frozen);
+            assertThat(jdbc.queryForObject(
+                    "SELECT routing_input_digest FROM sc_supplier_routing_round WHERE routing_subject_key=?",
+                    byte[].class, accepted.getOrderNo())).isEqualTo(digest);
+            assertThat(json.readTree(frozen).has("weights")).isFalse();
+            assertThat(json.readTree(frozen).has("skuCode")).isFalse();
+            assertThat(jdbc.queryForObject("SELECT check_snapshot_schema_version FROM sc_supplier_routing_record",
+                    Integer.class)).isEqualTo(1);
+            assertThat(count(jdbc, "sc_supplier_routing_round")).isEqualTo(1);
         }
     }
 
@@ -437,7 +606,7 @@ class FulfillmentAcceptanceIntegrationTest {
     /** 两个不同买家LST共用SKU，后一事务确实等待SKU而非LST；普通读只能在锁后建立RR，见桥接设计§3.1/§13.2。 */
     private void verifyQuotaVisibility(boolean useBpd) throws Exception {
         try (var context = applicationContext(SelectionConfiguration.class)) {
-            Fixture fixture = seed(context, true);
+            Fixture fixture = seed(context);
             var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
             var sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_100");
             var now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
@@ -459,6 +628,22 @@ class FulfillmentAcceptanceIntegrationTest {
             var selection = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductCommandService.class);
             String bpd = selection.addProducts(buyerCode, List.of(new com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductCommandService.ProductLine(
                     "SKU_001_100", null, null, null, null, null)), 1L).getFirst();
+            RoutingPolicyPresetFixture.includeInProjectCatalog(jdbc, List.of("PRJ_NEXT"), List.of("SKU_001_100"));
+            // 第二买家也使用真实四维 FIXED 规则，避免靠全局自动规则改变配额竞争的供给语义。
+            RoutingPolicyPresetFixture.publishSuccessor(jdbc, context.getBean(RoutingPolicyPublicationService.class),
+                    List.of(new RoutingPolicyPublicationService.RuleDraft(
+                                    "WS_TELCO", "吾盛话费路由", "FIXED", "QINAMENG",
+                                    "SPECIFIED", List.of("BYR_001"), "SPECIFIED", List.of(PROJECT_A, PROJECT_B),
+                                    "SPECIFIED", List.of("EQUITY_PRODUCT"), "SPECIFIED", List.of(),
+                                    "SPECIFIED", List.of("SKU_001_100"), null, "STABLE", "PRICE", "COMPOSITE",
+                                    10, (short) 10, false, List.of()),
+                            new RoutingPolicyPublicationService.RuleDraft(
+                                    "NEXT_TELCO", "第二买家话费路由", "FIXED", "QINAMENG",
+                                    "SPECIFIED", List.of(buyerCode), "SPECIFIED", List.of("PRJ_NEXT"),
+                                    "SPECIFIED", List.of("EQUITY_PRODUCT"), "SPECIFIED", List.of(),
+                                    "SPECIFIED", List.of("SKU_001_100"), null, "STABLE", "PRICE", "COMPOSITE",
+                                    10, (short) 10, false, List.of())),
+                    jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
 
             var reached = new CountDownLatch(1); var release = new CountDownLatch(1); var secondAtSku = new CountDownLatch(1);
             var interceptor = new com.aifuli.module.supplychain.testsupport.DeterministicSqlInterceptor();
@@ -517,13 +702,17 @@ class FulfillmentAcceptanceIntegrationTest {
             com.aifuli.module.supplychain.tradecore.catalog.application.BuyerAcceptanceCatalogIdentityProbe.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.SettlementPriceResolver.class})
     static class SelectionConfiguration {
+        /**
+         * 选品构造新增电影定价服务，但本用例仅选标准商品，不调用税率字典。
+         * 见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#102-存量发布门禁。
+         */
+        @Bean
+        com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter taxRateDictionaryAdapter() {
+            return mock(com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter.class);
+        }
     }
 
     Fixture seed(ConfigurableApplicationContext context) {
-        return seed(context, false);
-    }
-
-    private Fixture seed(ConfigurableApplicationContext context, boolean allBuyers) {
         // 普通流程fixture明确建立已核验READY（测试密钥端口仅返回测试专用32字节key），不改变生产初始CLOSED。
         // 真实离线覆盖验收由RechargeFrequencyMigrationIntegrationTest独立执行。
         var gateJdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
@@ -572,26 +761,22 @@ class FulfillmentAcceptanceIntegrationTest {
 
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_100");
         SupplierDO supplier = createQnmOffer(context, sku, now);
-        // 044 预置引导策略占用同类型唯一 active 位；受理链路种子发布自有 CARD_PRIMARY 策略，先停用预置。
-        RoutingPolicyPresetFixture.deactivatePresetPolicy(new JdbcTemplate(
-                context.getBean("supplyChainDataSource", DataSource.class)));
+        var routingJdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+        RoutingPolicyPresetFixture.includeInProjectCatalog(routingJdbc,
+                List.of(PROJECT_A, PROJECT_B), List.of("SKU_001_100"));
         RoutingPolicyPublicationService routing = context.getBean(RoutingPolicyPublicationService.class);
-        // PRD 分销商+商品类型层级：两个项目共用 FIXED 主供应商 QINAMENG。
-        RoutingPolicyPublicationService.DraftResult draft = routing.createDraft(
-                new RoutingPolicyPublicationService.CreateDraftCommand(
-                        "CARD_PRIMARY", "卡券与直充主路由", "M1 受理路由",
-                        now.minusHours(1), now.plusDays(1), List.of(
+        // 固定供应商遵守四维全指定契约，两个项目仍共用 QINAMENG。
+        RoutingPolicyPresetFixture.publishSuccessor(routingJdbc, routing, List.of(
                         new RoutingPolicyPublicationService.RuleDraft(
                                 "WS_TELCO", "吾盛话费路由", "FIXED", "QINAMENG",
-                                allBuyers ? "ALL" : "SPECIFIED", allBuyers ? List.of() : List.of("BYR_001"),
-                                "ALL", List.of(),
+                                "SPECIFIED", List.of("BYR_001"),
+                                "SPECIFIED", List.of(PROJECT_A, PROJECT_B),
                                 "SPECIFIED", List.of("EQUITY_PRODUCT"),
-                                "ALL", List.of(),
+                                "SPECIFIED", List.of(),
+                                "SPECIFIED", List.of("SKU_001_100"),
                                 null, "STABLE", "PRICE", "COMPOSITE",
-                                10, (short) 10, false, List.of())), 1L, 40, 30, 30));
-        routing.publish(new RoutingPolicyPublicationService.PublishCommand(
-                draft.policyVersionId(), 0L, "M1 受理主路由", 1L,
-                "trace-routing", null, null));
+                                10, (short) 10, false, List.of())),
+                routingJdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
         return new Fixture(buyerId, listingNo, supplier);
     }
 
@@ -887,6 +1072,7 @@ class FulfillmentAcceptanceIntegrationTest {
             OutboxEventRepository.class, BuyerCommandService.class, BuyerResolver.class,
             BuyerProjectAccessResolver.class,
             ProductCatalogCommandService.class, ProductCenterTestConfiguration.class, BuyerListingPublicationService.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class,
             BuyerAccountOpeningService.class, FundReservationService.class, AccountLedgerWriter.class,
             RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader.class,

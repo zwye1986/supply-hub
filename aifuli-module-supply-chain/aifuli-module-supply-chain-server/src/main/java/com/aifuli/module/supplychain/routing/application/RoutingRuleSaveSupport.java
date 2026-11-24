@@ -14,6 +14,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_SCOPE_DUPLICATED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_SCOPE_UNSUPPORTED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_WEIGHTS_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PRODUCTS_REQUIRED;
 
 /**
  * 路由规则页保存请求的无库校验与归一化（PRD 四级范围模型）。
@@ -90,12 +91,18 @@ public final class RoutingRuleSaveSupport {
             orderedSuppliers = List.of(primarySupplierCode);
         }
         String ruleCode = resolveRuleCode(operation, pathRuleCode, request.ruleCode());
+        List<String> skuCodes = trimNonBlank(request.skuCodes()).stream().distinct().toList();
+        // 更新是否为可信默认由 Command 读取已发布记录判定，不能根据客户端编码豁免。
+        // 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#52-请求和跨时间校验边界。
+        if (operation == Operation.CREATE && skuCodes.isEmpty()) {
+            throw exception(ROUTING_RULE_PRODUCTS_REQUIRED);
+        }
 
         return new NormalizedRulePatch(ruleCode, name, routeMode, status,
                 distributorMode, distributorCodes, projectMode, projectCodes,
                 productTypeMode, productTypeCodes, supplierMode, orderedSuppliers,
                 primarySupplierCode, strategies, weights,
-                request.maxSupplyPriceCents());
+                request.maxSupplyPriceCents(), skuCodes);
     }
 
     private static String requireName(String raw) {
@@ -178,6 +185,7 @@ public final class RoutingRuleSaveSupport {
         }
         if (weights.stability() == null || weights.price() == null || weights.timeliness() == null
                 || weights.stability() < 0 || weights.price() < 0 || weights.timeliness() < 0
+                || weights.stability() > WEIGHT_SUM || weights.price() > WEIGHT_SUM || weights.timeliness() > WEIGHT_SUM
                 || weights.stability() + weights.price() + weights.timeliness() != WEIGHT_SUM) {
             throw exception(ROUTING_RULE_WEIGHTS_INVALID);
         }
@@ -280,7 +288,8 @@ public final class RoutingRuleSaveSupport {
             String primarySupplierCode,
             List<PriorityInput> priorities,
             WeightInput weights,
-            Long maxSupplyPriceCents) {
+            Long maxSupplyPriceCents,
+            List<String> skuCodes) {
     }
 
     public record PriorityInput(String id, RoutingRuleStrategy strategy) {
@@ -308,7 +317,8 @@ public final class RoutingRuleSaveSupport {
             String primarySupplierCode,
             List<RoutingRuleStrategy> strategies,
             WeightInput weights,
-            Long maxSupplyPriceCents) {
+            Long maxSupplyPriceCents,
+            List<String> skuCodes) {
 
         public NormalizedRulePatch {
             distributorCodes = List.copyOf(distributorCodes == null ? List.of() : distributorCodes);
@@ -316,14 +326,15 @@ public final class RoutingRuleSaveSupport {
             productTypeCodes = List.copyOf(productTypeCodes == null ? List.of() : productTypeCodes);
             orderedSupplierCodes = List.copyOf(orderedSupplierCodes == null ? List.of() : orderedSupplierCodes);
             strategies = List.copyOf(strategies == null ? List.of() : strategies);
+            skuCodes = List.copyOf(skuCodes == null ? List.of() : skuCodes);
         }
 
-        /** 四级范围规范化键：同范围唯一性校验用（mode+有序codes）。 */
-        public String scopeKey() {
-            return distributorMode + ":" + String.join(",", distributorCodes)
-                    + "|" + projectMode + ":" + String.join(",", projectCodes)
-                    + "|" + productTypeMode + ":" + String.join(",", productTypeCodes)
-                    + "|" + supplierMode + ":" + String.join(",", orderedSupplierCodes);
+        /** 五维范围按集合比较；候选执行顺序不参与判重。 */
+        public RoutingRuleScopeKey scopeKey() {
+            return RoutingRuleScopeKey.of(distributorMode.name(), distributorCodes,
+                    projectMode.name(), projectCodes, productTypeMode.name(), productTypeCodes,
+                    "SPECIFIED", skuCodes, routeMode.name(), supplierMode.name(),
+                    orderedSupplierCodes, primarySupplierCode);
         }
     }
 }

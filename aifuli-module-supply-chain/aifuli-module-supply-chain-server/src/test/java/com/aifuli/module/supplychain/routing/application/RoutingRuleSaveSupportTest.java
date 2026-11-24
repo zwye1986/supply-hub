@@ -25,6 +25,36 @@ class RoutingRuleSaveSupportTest {
     private final RoutingRuleSaveSupport support = new RoutingRuleSaveSupport();
 
     @Test
+    void createRequiresSelectedProducts() {
+        assertThatThrownBy(() -> support.validateAndNormalize(request().skuCodes(List.of()).build(), null, Operation.CREATE))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("必须选择至少一个商品");
+    }
+
+    @Test
+    void normalizesCompleteSkuSelectionByTrimmingAndDeduplicating() {
+        NormalizedRulePatch patch = support.validateAndNormalize(
+                request().skuCodes(java.util.Arrays.asList(" SKU_B ", "SKU_A", "SKU_B", " ", null)).build(),
+                null, Operation.CREATE);
+        assertThat(patch.skuCodes()).containsExactly("SKU_B", "SKU_A");
+    }
+
+    @Test
+    void updateDefersEmptySkuTrustDecisionToCommand() {
+        NormalizedRulePatch patch = support.validateAndNormalize(
+                request().skuCodes(List.of()).build(), "RR_ORDINARY", Operation.UPDATE);
+        assertThat(patch.skuCodes()).isEmpty();
+        assertThat(patch.ruleCode()).isEqualTo("RR_ORDINARY");
+    }
+
+    @Test
+    void defaultNameDoesNotExemptCreateFromProductSelection() {
+        assertThatThrownBy(() -> support.validateAndNormalize(
+                request().name("全局默认").ruleCode("GLOBAL_DEFAULT").skuCodes(List.of()).build(),
+                null, Operation.CREATE))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("必须选择至少一个商品");
+    }
+
+    @Test
     void normalizesValidAutoRuleWithSpecifiedScopes() {
         NormalizedRulePatch patch = support.validateAndNormalize(request().build(), null, Operation.CREATE);
 
@@ -138,6 +168,13 @@ class RoutingRuleSaveSupportTest {
     }
 
     @Test
+    void rejectsWeightsOutsidePercentageRangeEvenWhenIntegerSumWrapsTo100() {
+        SaveRequest request = request().weights(new WeightInput(Integer.MAX_VALUE, Integer.MAX_VALUE, 102)).build();
+        assertThatThrownBy(() -> support.validateAndNormalize(request, null, Operation.CREATE))
+                .isInstanceOf(ServiceException.class).hasMessageContaining("权重");
+    }
+
+    @Test
     void rejectsWeightsNotSummingTo100() {
         SaveRequest request = request().weights(new WeightInput(40, 40, 30)).build();
         assertThatThrownBy(() -> support.validateAndNormalize(request, null, Operation.CREATE))
@@ -240,15 +277,30 @@ class RoutingRuleSaveSupportTest {
     }
 
     @Test
-    void scopeKeyIgnoresNameButCoversAllFourLevels() {
+    void scopeKeyIgnoresNameAndCandidateOrderButIncludesSkuSet() {
         NormalizedRulePatch one = support.validateAndNormalize(request().build(), null, Operation.CREATE);
         NormalizedRulePatch sameScopeDifferentName = support.validateAndNormalize(
                 request().name("另一名称").build(), null, Operation.CREATE);
         NormalizedRulePatch differentSupplierOrder = support.validateAndNormalize(
                 request().supplierCodes(List.of("S002", "S001")).build(), null, Operation.CREATE);
+        NormalizedRulePatch differentSku = support.validateAndNormalize(
+                request().skuCodes(List.of("SKU_OTHER")).build(), null, Operation.CREATE);
         assertThat(one.scopeKey()).isEqualTo(sameScopeDifferentName.scopeKey());
-        // 候选顺序参与范围键：顺序不同视为不同配置
-        assertThat(one.scopeKey()).isNotEqualTo(differentSupplierOrder.scopeKey());
+        assertThat(one.scopeKey()).isEqualTo(differentSupplierOrder.scopeKey());
+        assertThat(differentSupplierOrder.orderedSupplierCodes()).containsExactly("S002", "S001");
+        assertThat(one.scopeKey()).isNotEqualTo(differentSku.scopeKey());
+    }
+
+    @Test
+    void scopeKeyComparesStructuredSkuSetsWithoutDelimiterCollisions() {
+        NormalizedRulePatch one = support.validateAndNormalize(
+                request().skuCodes(List.of("SKU_A", "SKU_B")).build(), null, Operation.CREATE);
+        NormalizedRulePatch reordered = support.validateAndNormalize(
+                request().skuCodes(List.of("SKU_B", "SKU_A")).build(), null, Operation.CREATE);
+        NormalizedRulePatch delimiterCode = support.validateAndNormalize(
+                request().skuCodes(List.of("SKU_A,SKU_B")).build(), null, Operation.CREATE);
+        assertThat(one.scopeKey()).isEqualTo(reordered.scopeKey());
+        assertThat(one.scopeKey()).isNotEqualTo(delimiterCode.scopeKey());
     }
 
     /** 测试用可变请求构造器，build() 产出应用层 {@link SaveRequest} record；默认值即一条合法 AUTO 规则。 */
@@ -277,6 +329,12 @@ class RoutingRuleSaveSupportTest {
                 new PriorityInput("3", RoutingRuleStrategy.COMPOSITE));
         private WeightInput weights = new WeightInput(40, 30, 30);
         private Long maxSupplyPriceCents = 9_900L;
+        private List<String> skuCodes = List.of("SKU_A");
+
+        TestRequest skuCodes(List<String> value) {
+            this.skuCodes = value;
+            return this;
+        }
 
         TestRequest name(String value) {
             this.name = value;
@@ -354,7 +412,7 @@ class RoutingRuleSaveSupportTest {
                     projectMode, projectCodes,
                     productTypeMode, productTypeCodes,
                     supplierMode, supplierCodes,
-                    primarySupplierCode, priorities, weights, maxSupplyPriceCents);
+                    primarySupplierCode, priorities, weights, maxSupplyPriceCents, skuCodes);
         }
     }
 }

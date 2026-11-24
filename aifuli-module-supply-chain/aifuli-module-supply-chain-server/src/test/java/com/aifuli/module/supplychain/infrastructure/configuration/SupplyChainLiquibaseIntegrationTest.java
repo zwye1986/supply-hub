@@ -72,9 +72,13 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supplier_invoice", "sc_buyer_invoice", "sc_product_type",
                         "sc_std_routing_rule", "sc_std_routing_rule_scope", "sc_std_routing_candidate",
                         "sc_supplier_sku_daily_quota", "sc_recharge_frequency_queue",
-                        "sc_recharge_frequency_entry", "sc_recharge_frequency_action_audit")
+                        "sc_recharge_frequency_entry", "sc_recharge_frequency_action_audit",
+                        "sc_movie_pricing_template", "sc_movie_pricing_template_version",
+                        "sc_movie_pricing_expression_rule", "sc_movie_project_pricing",
+                        "sc_movie_project_pricing_version")
                 .doesNotContain("sc_inventory_asset", "sc_supply_reservation",
-                        "sc_standard_product_routing_rule", "sc_standard_product_routing_candidate");
+                        "sc_standard_product_routing_rule", "sc_standard_product_routing_candidate",
+                        "sc_movie_pricing_rule");
         assertThat(firstStartup.columnNames())
                 .contains("sc_sensitive_access_audit.project_id",
                         "sc_sensitive_access_audit.order_no",
@@ -124,6 +128,10 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supplier_routing_policy.stability_weight",
                         "sc_supplier_routing_policy.price_weight",
                         "sc_supplier_routing_policy.timeliness_weight",
+                        "sc_supplier_routing_policy_version.stability_weight",
+                        "sc_supplier_routing_policy_version.price_weight",
+                        "sc_supplier_routing_policy_version.timeliness_weight",
+                        "sc_std_routing_rule.product_mode",
                         "sc_supply_chain_order.project_code_snapshot",
                         "sc_supply_chain_order.project_name_snapshot",
                         "sc_std_routing_rule.rule_code",
@@ -184,8 +192,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 001～071及两个历史追加变更；071扩展Case取卡命令与证据，不新增表。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(73L);
+        // 001～073（含电影定价五表）、两个历史追加及路由SKU变更；完整清单共76项。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(76L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -208,7 +216,14 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_fulfillment_acceptance_receipt.uk_sc_fulfillment_receipt_project",
                         "sc_fulfillment_acceptance_receipt.uk_sc_fulfillment_receipt_legacy",
                         "sc_supply_chain_order.uk_sc_order_project_key",
-                        "sc_supply_chain_order.uk_sc_order_legacy_key");
+                        "sc_supply_chain_order.uk_sc_order_legacy_key",
+                        "sc_movie_pricing_template.uk_sc_movie_pricing_template_code",
+                        "sc_movie_pricing_template.uk_sc_movie_pricing_template_scope",
+                        "sc_movie_pricing_template_version.uk_sc_movie_pricing_version_no",
+                        "sc_movie_pricing_expression_rule.uk_sc_movie_expr_rule_code",
+                        "sc_movie_pricing_expression_rule.uk_sc_movie_expr_rule_priority",
+                        "sc_movie_project_pricing.uk_sc_movie_project_pricing_listing",
+                        "sc_movie_project_pricing_version.uk_sc_movie_project_pricing_version_no");
         assertThat(firstStartup.indexes())
                 .contains("sc_buyer.idx_sc_buyer_parent_created",
                         "sc_product_category.idx_sc_category_product_type",
@@ -218,7 +233,8 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_recharge_frequency_entry.idx_sc_recharge_frequency_entry_head",
                         "sc_recharge_frequency_entry.idx_sc_recharge_frequency_entry_owner_time",
                         "sc_recharge_frequency_entry.idx_sc_recharge_frequency_entry_time",
-                        "sc_recharge_frequency_action_audit.idx_sc_recharge_frequency_action_queue_time");
+                        "sc_recharge_frequency_action_audit.idx_sc_recharge_frequency_action_queue_time",
+                        "sc_movie_project_pricing.idx_sc_movie_project_pricing_project_sku");
         assertThat(firstStartup.collations()).containsOnly("utf8mb4_0900_ai_ci");
         assertThat(firstStartup.importedKeys()).isEmpty();
         assertThat(firstStartup.duplicateChangeSets()).isEmpty();
@@ -257,15 +273,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(130L);
-                // 066追加四列时间、068追加三列时间；071只补Case时间注释，不改变时间列数量。
+                        """)).isEqualTo(135L);
+                // 073电影定价五表共九列时间；072路由仅新增权重与商品范围字段。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(314L);
+                        """)).isEqualTo(323L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

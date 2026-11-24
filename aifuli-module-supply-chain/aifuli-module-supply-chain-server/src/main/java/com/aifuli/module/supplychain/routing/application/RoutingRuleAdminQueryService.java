@@ -1,6 +1,10 @@
 package com.aifuli.module.supplychain.routing.application;
 
 import com.aifuli.framework.common.pojo.PageResult;
+import com.aifuli.framework.common.pojo.PageParam;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.RoutingProductView;
+import jakarta.annotation.Resource;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.routing.dal.dataobject.StdRoutingCandidateDO;
 import com.aifuli.module.supplychain.routing.dal.dataobject.StdRoutingRuleDO;
@@ -22,6 +26,7 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProductTypeMapp
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -42,10 +47,12 @@ import java.util.stream.Collectors;
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ORDER_QUERY_TIME_RANGE_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING;
+import static com.aifuli.module.supplychain.routing.dal.mysql.StdRoutingRuleScopeMapper.SCOPE_KIND_PLATFORM_SKU;
 
 /**
- * 管理端路由规则只读投影（PRD 四级范围模型）。只读当前启用标准策略的生效已发布版本；
- * 全局综合权重读策略身份行，三优先级策略读规则行。
+ * 管理端路由规则只读投影。列表/详情只读当前启用标准策略的生效已发布版本；
+ * 商品关联查询可固定显式已发布版本。权重只读当前版本快照，详情返回完整 SKU 身份。
  *
  * <p>设计见 {@code docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#56-rest-契约}。</p>
  */
@@ -74,6 +81,57 @@ public class RoutingRuleAdminQueryService {
     private final ProductTypeMapper productTypeMapper;
     private final SupplierMapper supplierMapper;
 
+    @Resource
+    private ProductCatalogQueryService catalogQueryService;
+
+    /**
+     * 固定已发布版本的SKU身份集合，展示信息由catalog按当前事实批量投影。
+     * 显式版本不受当前有效区间限制，也绝不退回当前版本；ALL不枚举全库。
+     * 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#43-get-routing-rulesrulecodeproducts。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true)
+    public RoutingRuleProductsView products(String ruleCode, Long policyVersionId, Integer pageNo, Integer pageSize) {
+        Long versionId = policyVersionId;
+        if (versionId == null) {
+            EffectiveScope scope = loadEffectiveScope();
+            if (scope == null) throw exception(ROUTING_RULE_NOT_FOUND);
+            versionId = scope.version().getId();
+        } else {
+            SupplierRoutingPolicyVersionDO version = versionMapper.selectById(versionId);
+            if (version == null || !Short.valueOf(SupplierRoutingPolicyVersionMapper.VERSION_PUBLISHED)
+                    .equals(version.getStatus())) {
+                throw exception(ROUTING_RULE_NOT_FOUND);
+            }
+            SupplierRoutingPolicyDO policy = policyMapper.selectById(version.getPolicyId());
+            if (policy == null || !RoutingType.STANDARD_PRODUCT.code().equals(policy.getRoutingType())) {
+                throw exception(ROUTING_RULE_NOT_FOUND);
+            }
+        }
+        StdRoutingRuleDO rule = ruleMapper.selectOne(new LambdaQueryWrapper<StdRoutingRuleDO>()
+                .eq(StdRoutingRuleDO::getPolicyVersionId, versionId)
+                .eq(StdRoutingRuleDO::getRuleCode, ruleCode));
+        if (rule == null) throw exception(ROUTING_RULE_NOT_FOUND);
+        RoutingRuleScopeMode mode = RoutingRuleScopeMode.valueOf(rule.getProductMode());
+        if (mode == RoutingRuleScopeMode.ALL) {
+            return new RoutingRuleProductsView(ruleCode, versionId, mode, null, List.of());
+        }
+        PageParam page = new PageParam();
+        page.setPageNo(pageNo == null ? DEFAULT_PAGE_NO : pageNo);
+        page.setPageSize(pageSize == null ? DEFAULT_PAGE_SIZE : pageSize);
+        PageResult<StdRoutingRuleScopeDO> configured = scopeMapper.selectSkuPage(rule.getId(), page);
+        List<RoutingProductView> items = catalogQueryService.routingProducts(configured.getList().stream()
+                .map(StdRoutingRuleScopeDO::getScopeCode).toList());
+        return new RoutingRuleProductsView(ruleCode, versionId, mode, configured.getTotal(), items);
+    }
+
+    public record RoutingRuleProductsView(
+            @Schema(description = "策略版本内稳定规则编码") String ruleCode,
+            @Schema(description = "固定关联集合的已发布版本ID；商品展示信息为当前投影") Long policyVersionId,
+            @Schema(description = "适用商品模式：ALL全部、SPECIFIED指定平台SKU") RoutingRuleScopeMode productMode,
+            @Schema(description = "配置SKU总数，包含缺失项；ALL为null") Long total,
+            @Schema(description = "按SKU编码排序的一页当前商品投影，缺失项保留占位") List<RoutingProductView> list) {
+    }
+
     @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true)
     public PageResult<RoutingRuleView> page(RoutingRulePageQuery query) {
         validateTimeRange(query.updateFrom(), query.updateTo());
@@ -86,7 +144,7 @@ public class RoutingRuleAdminQueryService {
         if (scope == null) {
             return emptyPage();
         }
-        List<RoutingRuleView> views = loadViews(scope);
+        List<RoutingRuleView> views = loadViews(scope, false);
         List<RoutingRuleView> matched = views.stream()
                 .filter(view -> matches(view, query))
                 .toList();
@@ -105,13 +163,13 @@ public class RoutingRuleAdminQueryService {
         if (scope == null) {
             throw exception(ROUTING_RULE_NOT_FOUND);
         }
-        return loadViews(scope).stream()
+        return loadViews(scope, true).stream()
                 .filter(view -> ruleCode.equals(view.ruleCode()))
                 .findFirst()
                 .orElseThrow(() -> exception(ROUTING_RULE_NOT_FOUND));
     }
 
-    private List<RoutingRuleView> loadViews(EffectiveScope scope) {
+    private List<RoutingRuleView> loadViews(EffectiveScope scope, boolean includeSkuCodes) {
         List<StdRoutingRuleDO> rules = new ArrayList<>(
                 ruleMapper.selectByPolicyVersionId(scope.version().getId()));
         rules.sort(Comparator.comparing(StdRoutingRuleDO::getUpdatedAt,
@@ -150,19 +208,19 @@ public class RoutingRuleAdminQueryService {
             }
         }
 
-        WeightView weights = new WeightView(
-                scope.policy().getStabilityWeight() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_STABILITY
-                        : scope.policy().getStabilityWeight(),
-                scope.policy().getPriceWeight() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_PRICE
-                        : scope.policy().getPriceWeight(),
-                scope.policy().getTimelinessWeight() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_TIMELINESS
-                        : scope.policy().getTimelinessWeight());
+        SupplierRoutingPolicyVersionDO version = scope.version();
+        if (version.getStabilityWeight() == null || version.getPriceWeight() == null
+                || version.getTimelinessWeight() == null) {
+            throw exception(ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING);
+        }
+        WeightView weights = new WeightView(version.getStabilityWeight(), version.getPriceWeight(),
+                version.getTimelinessWeight());
 
         List<RoutingRuleView> views = new ArrayList<>(rules.size());
         for (StdRoutingRuleDO rule : rules) {
             views.add(toView(rule, scopesByRule.getOrDefault(rule.getId(), List.of()),
                     candidatesByRule.getOrDefault(rule.getId(), List.of()),
-                    buyerNames, projectNames, productTypeNames, suppliers, weights));
+                    buyerNames, projectNames, productTypeNames, suppliers, weights, includeSkuCodes));
         }
         return views;
     }
@@ -238,13 +296,15 @@ public class RoutingRuleAdminQueryService {
                                           Map<String, String> projectNames,
                                           Map<String, String> productTypeNames,
                                           Map<Long, SupplierDO> suppliers,
-                                          WeightView weights) {
+                                          WeightView weights, boolean includeSkuCodes) {
         List<StdRoutingRuleScopeDO> distributorScopes = scopes.stream()
                 .filter(scope -> SCOPE_KIND_DISTRIBUTOR.equals(scope.getScopeKind())).toList();
         List<StdRoutingRuleScopeDO> projectScopes = scopes.stream()
                 .filter(scope -> SCOPE_KIND_PROJECT.equals(scope.getScopeKind())).toList();
         List<StdRoutingRuleScopeDO> productTypeScopes = scopes.stream()
                 .filter(scope -> SCOPE_KIND_PRODUCT_TYPE.equals(scope.getScopeKind())).toList();
+        List<String> skuCodes = scopes.stream().filter(scope -> SCOPE_KIND_PLATFORM_SKU.equals(scope.getScopeKind()))
+                .map(StdRoutingRuleScopeDO::getScopeCode).distinct().sorted().toList();
 
         List<String> supplierCodes = new ArrayList<>();
         List<String> supplierNames = new ArrayList<>();
@@ -284,7 +344,9 @@ public class RoutingRuleAdminQueryService {
                 rule.getStatus() != null && rule.getStatus() == RULE_ENABLED
                         ? RoutingRuleStatus.ENABLED : RoutingRuleStatus.DISABLED,
                 rule.getUpdatedBy() == null ? null : Long.toString(rule.getUpdatedBy()),
-                rule.getUpdatedAt());
+                rule.getUpdatedAt(), scopeMode(rule.getProductMode()),
+                includeSkuCodes ? skuCodes : null, rule.getPolicyVersionId(),
+                SCOPE_ALL.equals(rule.getProductMode()) ? null : (long) skuCodes.size());
     }
 
     private static List<String> codesOf(List<StdRoutingRuleScopeDO> scopes) {
@@ -317,6 +379,9 @@ public class RoutingRuleAdminQueryService {
     }
 
     private static boolean matches(RoutingRuleView view, RoutingRulePageQuery query) {
+        if (query.routeMode() != null && view.routeMode() != query.routeMode()) {
+            return false;
+        }
         if (StringUtils.hasText(query.name())
                 && (view.name() == null || !view.name().contains(query.name().trim()))) {
             return false;
@@ -410,7 +475,17 @@ public class RoutingRuleAdminQueryService {
                                        List<String> productTypeCodes, List<String> supplierCodes,
                                        RoutingRuleStatus status, List<String> updaters,
                                        LocalDateTime updateFrom, LocalDateTime updateTo,
-                                       Integer pageNo, Integer pageSize) {
+                                       Integer pageNo, Integer pageSize, RoutingRuleRouteMode routeMode) {
+
+        /** 保留旧查询调用方式，未指定路由模式时不限制。 */
+        public RoutingRulePageQuery(String name, List<String> distributorCodes, List<String> projectCodes,
+                                    List<String> productTypeCodes, List<String> supplierCodes,
+                                    RoutingRuleStatus status, List<String> updaters,
+                                    LocalDateTime updateFrom, LocalDateTime updateTo,
+                                    Integer pageNo, Integer pageSize) {
+            this(name, distributorCodes, projectCodes, productTypeCodes, supplierCodes, status, updaters,
+                    updateFrom, updateTo, pageNo, pageSize, null);
+        }
     }
 
     public record PriorityView(
@@ -448,6 +523,11 @@ public class RoutingRuleAdminQueryService {
             @Schema(description = "全局综合权重，所有规则共享") WeightView weights,
             @Schema(description = "规则状态：ENABLED启用/DISABLED停用") RoutingRuleStatus status,
             @Schema(description = "updated_by的十进制字符串，本仓不查用户名") String updater,
-            @Schema(description = "规则最后修改时间") LocalDateTime updateTime) {
+            @Schema(description = "规则最后修改时间") LocalDateTime updateTime,
+            @Schema(description = "适用商品模式：ALL全部/SPECIFIED指定平台SKU") RoutingRuleScopeMode productMode,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description = "详情完整SKU身份集合；列表不返回此字段，ALL为空列表") List<String> skuCodes,
+            @Schema(description = "该行关联的已发布版本ID") Long policyVersionId,
+            @Schema(description = "指定SKU去重数量；ALL为null") Long productCount) {
     }
 }

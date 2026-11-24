@@ -22,7 +22,7 @@ class OrderNoPropertiesTest {
     assertThatThrownBy(p::validate).isInstanceOf(IllegalArgumentException.class);
     p.setSegmentSize(10001);
     assertThatThrownBy(p::validate).isInstanceOf(IllegalArgumentException.class);
-    p.setSegmentSize(2);
+    p.setSegmentSize(3);
     p.setScope("bad:{scope}");
     assertThatThrownBy(p::validate).isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new OrderNoProperties().validate())
@@ -39,5 +39,14 @@ class OrderNoPropertiesTest {
     p.setCommandTimeout(Duration.ofMillis(100));
     p.setLockWait(Duration.ofSeconds(31));
     assertThatThrownBy(p::validate).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void segmentMustFitTheStandardThreeNumberBatch() {
+    var p = valid();
+    p.setSegmentSize(2);
+    assertThatThrownBy(p::validate).isInstanceOf(IllegalArgumentException.class);
+    p.setSegmentSize(3);
+    p.validate();
   }
 }

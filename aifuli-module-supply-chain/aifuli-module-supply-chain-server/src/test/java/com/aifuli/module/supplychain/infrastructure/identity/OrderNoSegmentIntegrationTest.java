@@ -85,9 +85,9 @@ class OrderNoSegmentIntegrationTest {
     @Test
     void partialFinalRangeMustFitWholeBatch() {
         var first = db.store.reserve(DATE, owner(), 1000, 2, TIMEOUT);
-        db.jdbc.update("UPDATE sc_order_no_sequence SET last_reserved_value=99999997");
-        var last = db.store.reserve(DATE, owner(), 1000, 2, TIMEOUT);
-        assertThat(last.startValue()).isEqualTo(99999998);
+        db.jdbc.update("UPDATE sc_order_no_sequence SET last_reserved_value=99999996");
+        var last = db.store.reserve(DATE, owner(), 1000, 3, TIMEOUT);
+        assertThat(last.startValue()).isEqualTo(99999997);
         assertThat(last.endValue()).isEqualTo(99999999);
         assertThatThrownBy(() -> db.store.reserve(DATE, owner(), 1000, 1, TIMEOUT))
                 .isInstanceOf(ServiceException.class);
@@ -98,16 +98,16 @@ class OrderNoSegmentIntegrationTest {
     }
 
     @Test
-    void insufficientPairCapacityDoesNotAdvanceHighwater() {
+    void insufficientTripleCapacityDoesNotAdvanceHighwater() {
         db.store.reserve(DATE, owner(), 1000, 1, TIMEOUT);
-        db.jdbc.update("UPDATE sc_order_no_sequence SET last_reserved_value=99999998");
-        assertThatThrownBy(() -> db.store.reserve(DATE, owner(), 1000, 2, TIMEOUT))
+        db.jdbc.update("UPDATE sc_order_no_sequence SET last_reserved_value=99999997");
+        assertThatThrownBy(() -> db.store.reserve(DATE, owner(), 1000, 3, TIMEOUT))
                 .isInstanceOf(ServiceException.class);
         assertThat(
                         db.jdbc.queryForObject(
                                 "SELECT last_reserved_value FROM sc_order_no_sequence",
                                 Integer.class))
-                .isEqualTo(99999998);
+                .isEqualTo(99999997);
     }
 
     @Test

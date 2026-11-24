@@ -55,6 +55,8 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     private PlatformSkuDO sku;
     private BuyerProductDO product;
     private BuyerProjectDO autoProject;
+    private Long publishedVersionId;
+    private Long defaultProjectId;
     private long sequence;
 
     @BeforeAll void start() {
@@ -80,11 +82,8 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
 
     @BeforeEach void fixture() {
         // 仅清理本类独占测试库的路由夹具，不访问已有业务库。
-        jdbc.update("DELETE FROM sc_std_routing_rule_scope");
-        jdbc.update("DELETE FROM sc_std_routing_candidate");
-        jdbc.update("DELETE FROM sc_std_routing_rule");
-        jdbc.update("DELETE FROM sc_supplier_routing_policy_version");
-        jdbc.update("DELETE FROM sc_supplier_routing_policy");
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.resetPresetTimeline(jdbc);
+        defaultProjectId = null;
         now = context.getBean(SupplyChainDatabaseClock.class).now();
         String suffix = Long.toString(++sequence);
         context.getBean(BuyerCommandService.class).createBuyer(new BuyerCommandService.CreateBuyerCommand(
@@ -210,7 +209,10 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         SupplierDO supplier = supply("A", 90);
         BuyerProjectDO allowed = project("YES"), blocked = project("NO");
         listing(allowed); listing(blocked);
-        publish(List.of(fixed("YES", supplier.getSupplierCode(), allowed.getProjectCode())));
+        publish(List.of(fixed("YES", supplier.getSupplierCode(), allowed.getProjectCode()),
+                fixed("NO", supplier.getSupplierCode(), blocked.getProjectCode())));
+        // 保留合法系统默认，项目不可供给由其自身普通规则的价格门槛表达。
+        jdbc.update("UPDATE sc_std_routing_rule SET max_supply_price_cents=1 WHERE policy_version_id=? AND rule_code='NO'", publishedVersionId);
         Object result = readBuyer();
         assertThat(property(result, "qualification").toString()).isEqualTo("CONFIRMED");
         assertThat(property(result, "projects", List.class)).hasSize(2);
@@ -274,7 +276,8 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         BuyerProjectDO removed = project("OLD");
         ProjectListingDO listing = listing(removed);
         jdbc.update("UPDATE sc_project_listing SET status=90 WHERE id=?", listing.getId());
-        publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
+        // 无可用项目必须走真实系统默认，不为已移除目录伪造 FIXED 范围。
+        publish(List.of());
         Object result = readBuyer();
         List<?> projects = property(result, "projects", List.class);
         assertThat(projects).hasSize(1);
@@ -283,9 +286,12 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     }
 
     @Test void missingPolicyIsUnavailableNotUnknownAndBrokenOfferPropagates() {
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
         Object missing = readProject(null, Map.of());
         assertThat(property(missing, "qualification").toString()).isEqualTo("UNAVAILABLE");
         assertThat(property(missing, "reasonCodes", List.class)).containsExactly("NO_ACTIVE_POLICY");
+        jdbc.update("UPDATE sc_supplier_routing_policy SET status=10,active_flag=1 WHERE policy_code=?",
+                com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.PRESET_POLICY_CODE);
         SupplierDO supplier = supply("A", 90);
         publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
         jdbc.update("UPDATE sc_supplier_offer SET current_version_id=999999 WHERE supplier_id=?", supplier.getId());
@@ -315,9 +321,9 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
                 now.plusSeconds(10), high.getId());
         assertThat(property(readProject(autoProject.getId(), Map.of()), "nextFactBoundary")).isEqualTo(now.plusSeconds(10));
         jdbc.update("UPDATE sc_supplier_offer_version SET valid_to=NULL WHERE offer_id IN (SELECT id FROM sc_supplier_offer WHERE supplier_id=?)", high.getId());
-        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=?", now.plusSeconds(15));
+        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=? WHERE id=?", now.plusSeconds(15), publishedVersionId);
         assertThat(property(readProject(autoProject.getId(), Map.of()), "nextFactBoundary")).isEqualTo(now.plusSeconds(15));
-        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=NULL");
+        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=NULL WHERE id=?", publishedVersionId);
         jdbc.update("INSERT INTO sc_supplier_sku_daily_quota (supplier_id,platform_sku_id,daily_limit,created_at,updated_at) VALUES (?,?,100,?,?)",
                 high.getId(), sku.getId(), now, now);
         assertThat(property(readProject(autoProject.getId(), Map.of()), "nextFactBoundary")).isEqualTo(now.toLocalDate().plusDays(1).atStartOfDay());
@@ -326,7 +332,7 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     @Test void scheduledPolicyMissingNowStillReturnsItsNextStartBoundary() {
         SupplierDO supplier = supply("A", 90);
         publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
-        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_from=?", now.plusMinutes(1));
+        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_from=? WHERE id=?", now.plusMinutes(1), publishedVersionId);
         Object result = readProject(null, Map.of());
         assertThat(property(result, "qualification").toString()).isEqualTo("UNAVAILABLE");
         assertThat(property(result, "reasonCodes", List.class)).containsExactly("NO_EFFECTIVE_POLICY_VERSION");
@@ -336,9 +342,9 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     @Test void emptyDynamicPoolStillReturnsPolicyEndBoundary() {
         SupplierDO supplier = supply("A", 90);
         publish(List.of(fixed("GLOBAL", supplier.getSupplierCode(), null)));
-        jdbc.update("UPDATE sc_std_routing_rule SET route_mode='AUTO',primary_supplier_id=NULL");
+        jdbc.update("UPDATE sc_std_routing_rule SET route_mode='AUTO',primary_supplier_id=NULL,supplier_mode='ALL' WHERE policy_version_id=? AND rule_code='GLOBAL'", publishedVersionId);
         jdbc.update("UPDATE sc_supplier_offer SET status=20 WHERE supplier_id=?", supplier.getId());
-        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=?", now.plusMinutes(1));
+        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=? WHERE id=?", now.plusMinutes(1), publishedVersionId);
         Object result = readProject(null, Map.of());
         assertThat(property(result, "reasonCodes", List.class)).containsExactly("NO_DYNAMIC_CANDIDATE");
         assertThat(property(result, "nextFactBoundary")).isEqualTo(now.plusMinutes(1));
@@ -376,10 +382,12 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         SupplierDO supplier = supply("A", 90);
         var rules = List.of(fixed("GLOBAL", supplier.getSupplierCode(), null));
         publish(rules);
-        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=?", now.plusHours(1));
+        jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=? WHERE id=?", now.plusHours(1), publishedVersionId);
         RoutingPolicyPublicationService publication = context.getBean(RoutingPolicyPublicationService.class);
         var second = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
-                "ELIGIBILITY" + sequence, "资格策略", "V2", now.plusHours(1), null, rules, 1L, 40, 30, 30));
+                com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.PRESET_POLICY_CODE,
+                "标准商品供给路由", "V2", now.plusHours(1), null,
+                com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.withPublishedDefault(jdbc, rules), 1L, 40, 30, 30));
         publication.publish(new RoutingPolicyPublicationService.PublishCommand(second.policyVersionId(), 0L,
                 "资格夹具", 1L, "fixture", null, null));
         jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_from=? WHERE id=?",
@@ -417,7 +425,7 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     }
 
     private Object readProject(Long projectId, Map<String, RoutingInput.CandidateFacts> facts) {
-        return call(reader(), "readProject", RoutingInput.class, new RoutingInput(buyer.getId(), projectId,
+        return call(reader(), "readProject", RoutingInput.class, new RoutingInput(buyer.getId(), projectId == null ? defaultProjectId : projectId,
                 sku.getId(), "DIRECT_RECHARGE", 1, now.minusYears(1), facts, null, 100L));
     }
 
@@ -558,17 +566,30 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
         return supplier;
     }
     private RoutingPolicyPublicationService.RuleDraft fixed(String code, String supplier, String project) {
+        List<String> projects = project == null
+                ? jdbc.queryForList("SELECT project_code FROM sc_buyer_project WHERE buyer_id=? ORDER BY id", String.class, buyer.getId())
+                : List.of(project);
+        if (projects.isEmpty()) {
+            var defaultProject = project("DEFAULT");
+            listing(defaultProject);
+            projects = List.of(defaultProject.getProjectCode());
+        }
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.includeInProjectCatalog(jdbc, projects, List.of(sku.getSkuCode()));
+        if (project == null) {
+            defaultProjectId = context.getBean(BuyerProjectMapper.class).selectByProjectCode(projects.getFirst()).getId();
+        }
         return new RoutingPolicyPublicationService.RuleDraft(code, code, "FIXED", supplier,
-                "ALL", List.of(), project == null ? "ALL" : "SPECIFIED", project == null ? List.of() : List.of(project),
-                project == null ? "ALL" : "SPECIFIED", project == null ? List.of() : List.of("EQUITY_PRODUCT"),
-                "ALL", List.of(), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of());
+                "SPECIFIED", List.of(buyer.getBuyerCode()), "SPECIFIED", projects,
+                "SPECIFIED", List.of("EQUITY_PRODUCT"),
+                "SPECIFIED", List.of(), "SPECIFIED", List.of(sku.getSkuCode()), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of());
     }
     private RoutingPolicyPublicationService.RuleDraft auto(String code, SupplierDO high, SupplierDO low, String mode, String project) {
         autoProject = project("AUTO");
+        listing(autoProject);
         return new RoutingPolicyPublicationService.RuleDraft(code, code, "AUTO", null,
                 "SPECIFIED", List.of(buyer.getBuyerCode()), "SPECIFIED", List.of(autoProject.getProjectCode()),
                 "SPECIFIED", List.of("EQUITY_PRODUCT"), "SPECIFIED", List.of(high.getSupplierCode(), low.getSupplierCode()),
-                null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false,
+                "SPECIFIED", List.of(sku.getSkuCode()), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false,
                 List.of(new RoutingPolicyPublicationService.CandidateDraft(high.getSupplierCode(), 0,
                         "UNSUPPORTED", null, "UNSUPPORTED", null, mode, 60),
                         new RoutingPolicyPublicationService.CandidateDraft(low.getSupplierCode(), 1,
@@ -576,10 +597,8 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     }
     private void publish(List<RoutingPolicyPublicationService.RuleDraft> rules) {
         RoutingPolicyPublicationService publication = context.getBean(RoutingPolicyPublicationService.class);
-        var draft = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
-                "ELIGIBILITY" + sequence, "资格策略", "V1", now.minusMinutes(1), null, rules, 1L, 40, 30, 30));
-        publication.publish(new RoutingPolicyPublicationService.PublishCommand(draft.policyVersionId(), 0L,
-                "资格夹具", 1L, "fixture", null, null));
+        publishedVersionId = com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.publishSuccessor(
+                jdbc, publication, rules, jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class)).policyVersionId();
         context.getBean(QueryObservation.class).sql.clear();
     }
 
@@ -622,6 +641,7 @@ class CurrentSupplyEligibilityReaderIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class, ProductCatalogCommandService.class,
+            ProductCatalogQueryService.class,
             ProductCenterTestConfiguration.class, RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class})
     @ComponentScan(basePackages = "com.aifuli.module.supplychain.tradecore.catalog.application",
             useDefaultFilters = false, includeFilters = @ComponentScan.Filter(type = FilterType.REGEX, pattern = ".*CurrentSupplyEligibilityReader"))
