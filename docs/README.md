@@ -96,7 +96,7 @@ docs/
   - **全系统日志规范**：`2026-10-04-logging-standardization-spec.md`（全仓 8 独立进程统一日志标准）
   - **订单与履约路由**：`2026-09-24-standard-order-routing-execution-design.md`、`2026-09-30-project-signed-standard-order-http-design.md` 等
   - **商品与目录**：`2026-09-11-supply-chain-product-center-design.md`、`2026-10-04-buyer-selection-acceptance-catalog-bridge-design.md` 等
-  - **电影商品与定价**：[电影快慢票 SPU 与分销商、项目定价模板设计](superpowers/specs/2026-11-10-movie-pricing-template-design.md)（三表模板、采购商默认与项目专属、空绑定继承、全国/城市规则、管理端试算；后端代码已实现，真实场次成交价与前端联调不在本轮）
+  - **电影商品与定价**：[电影可选定价模板、项目实时公式与 QLExpress 设计](superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md)（快慢票独立 SPU/SKU、五表模型、项目商品实时基础公式、可选多优先级 QLExpress 规则与分区算价；[任务清单](superpowers/plans/2026-11-23-movie-pricing-template-refactor.md)）
   - **供应商适配**：`2026-10-02-huasheng-fulfillment-adapter-design.md` 等
 - **任务开发计划 (`docs/superpowers/plans/`)**：
   - 包含按 TDD 拆分的细粒度研发切片与自动化验证计划。

@@ -5,7 +5,7 @@
 > **关联文档**：
 > - 业务实现方案：[电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md)
 > - 重构任务清单：[2026-11-23-movie-pricing-template-refactor.md](../plans/2026-11-23-movie-pricing-template-refactor.md)
-> - V1 历史基线：[2026-11-10-movie-pricing-template-design.md](./2026-11-10-movie-pricing-template-design.md)（其中强制上级模板、全国规则必填、行内改价隐式发模板已被本文废止）
+> - 早期参考：[2026-11-10-movie-pricing-template-design.md](./2026-11-10-movie-pricing-template-design.md)（其中强制上级模板、全国规则必填、行内改价隐式发模板已被本文取代）
 > - 电影只读查询：[2026-11-06-movie-toc-query-design.md](./2026-11-06-movie-toc-query-design.md)
 > - 通用批量定价：[2026-09-15-generic-batch-pricing-design.md](./2026-09-15-generic-batch-pricing-design.md)
 > - 电影订单设计：[2026-09-17-movie-order-storage-design.md](./2026-09-17-movie-order-storage-design.md)
@@ -13,18 +13,18 @@
 
 ---
 
-## 1. 重构目标、已拍板核心口径与架构边界
+## 1. 设计目标、已拍板核心口径与架构边界
 
-### 1.1 V1 到 V2 的核心定位变化
+### 1.1 核心定位与能力边界
 
-电影快票与电影慢票继续作为两个独立平台服务 SPU（`sc_platform_spu.product_type = 'MOVIE'`）及其各自独立真实 SKU 存在，动态场次与物理座位不物化为静态 SKU，也不走 CARD 标品定价/报价链。V2 重构将电影定价由“强制采购商全国模板 + 固定城市覆盖”升级为“**项目商品独立基础公式 + 可选多优先级 QLExpress 规则模板 + 实时分区算价**”：
+电影快票与电影慢票继续作为两个独立平台服务 SPU（`sc_platform_spu.product_type = 'MOVIE'`）及其各自独立真实 SKU 存在，动态场次与物理座位不物化为静态 SKU，也不走 CARD 标品定价/报价链。电影定价采用“**项目商品独立基础公式 + 可选多优先级 QLExpress 规则模板 + 实时分区算价**”模型：
 
-| 维度 | V1 历史实现（废止） | V2 目标实现（本文定稿） |
-| --- | --- | --- |
-| 选品准入 | 选电影商品前必须先存在采购商已发布全国模板；行内改价自动隐式发全国模板 | **无模板即可选品**；删除所有行内隐式发模板逻辑；项目按快/慢票 `listing` 独立维护实时基础公式 |
-| 规则形态 | 固定 `NATIONAL / CITY` 区域表（`sc_movie_pricing_rule`），无法支持影院、影片、张数等组合 | 模板改为可选；支持按 `priority` 排序的多条 `QLExpress 4` 规则（`PRESET` 预设表单 + `EXPRESSION` 手写表达式），允许空规则集、全国 `true` 规则非必填 |
-| 场次起价 | 场次浏览只展示供应商最低原价 `standardSalePriceYuan`（`netPrice`） | 保留 `standardSalePriceYuan` 原义，补传 `platformSkuCode` 并实时按唯一规则逐区算价与利润隐藏，输出脱敏项目最低可售单票起价 `projectSalePriceYuan` |
-| 内核复用 | 定价逻辑与电影强耦合 | 规则计算内核（`tradecore.catalog.pricing.rule`）按多场景纯域设计，预留点餐（`DINING`）、景区门票（`SCENIC_TICKET`）扩展口；物理表本期只建电影专用表 |
+| 维度 | 当前设计定位 |
+| --- | --- |
+| 选品准入 | **无模板即可选品**；不依赖采购商上级模板，不存在行内改价隐式发模板；项目按快/慢票 `listing` 独立维护实时基础公式 |
+| 规则形态 | 模板为可选能力；支持按 `priority` 排序的多条 `QLExpress 4` 规则（`PRESET` 预设表单 + `EXPRESSION` 手写表达式），允许空规则集、全国 `true` 规则非必填 |
+| 场次起价 | 保留 `standardSalePriceYuan` 原义，补传 `platformSkuCode` 并实时按唯一规则逐区算价与利润隐藏，输出脱敏项目最低可售单票起价 `projectSalePriceYuan` |
+| 内核复用 | 规则计算内核（`tradecore.catalog.pricing.rule`）按多场景纯域设计，预留点餐（`DINING`）、景区门票（`SCENIC_TICKET`）扩展口；物理表本期只建电影专用表 |
 
 ### 1.2 四条已拍板核心业务口径
 
@@ -42,8 +42,8 @@
    - 有 `schedule_area`（落 Mongo `areas` 数组）时，按 `seat.area == area` 匹配对应分区的 `original_price`（市场价）和含税 `price`（供应成本）；`schedule_area` 为空时，取场次顶层 `netPrice`（原 `original_price`）和含税 `minSettlementPrice`（原 `price`），分区标识规范化为 `"DEFAULT"`。
    - 当 `schedule_area` 非空但选座指定的 `area` 在其中找不到时，明确按数据异常 / 不可售（`SCHEDULE_AREA_NOT_FOUND`）处理，**绝不回退场次顶层价猜价**。
    - 本期真实价格事实仅取影乐星（LX）快票。管理端继续按快、慢票各自的商品选品、配置和模拟试算；慢票暂无真实可售供给。JC、JY 即使在售也不参与本期项目起价和选座验价。LX 多账号时每个候选独立配对市场价与成本。
-4. **未上线系统不做 V1 存量迁移与双跑兼容**：
-   - 不编写 V1 → V2 规则迁移脚本，不做存量对账与 V1 回退演练；旧 `PUT .../national` 接口、选品隐式发模板逻辑、旧区域规则表读写（`sc_movie_pricing_rule`）在本次重构中直接删除或替换。
+4. **开发期直接落地当前唯一模型**：
+   - 系统尚在开发阶段，直接以五表结构、可选表达式模板与项目基础公式作为唯一现行实现，不编写历史规则迁移脚本、不做双跑兼容；开发期遗留的 `PUT .../national` 接口、选品隐式发模板逻辑与旧区域规则读写在任务实施中直接删除或替换。
 
 ### 1.3 进程边界、模块边界与 ArchUnit 约束
 
@@ -53,23 +53,62 @@
 
 ---
 
-## 2. 持久化数据模型与前向迁移（`074-movie-pricing-v2.sql`）
+## 2. 持久化数据模型（`073-movie-pricing-template.sql`）
 
-所有表位于供应链独立数据源 `supplyChainDataSource`，统一使用 `sc_*` 前缀、逻辑引用无物理外键、`DATETIME(3)` 存储 `Asia/Shanghai` 时间、业务编码列使用 `COLLATE utf8mb4_bin`。不修改已发布的 `073-movie-pricing-template.sql`，新增前向迁移 `aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/resources/db/changelog/releases/1.0.0/074-movie-pricing-v2.sql` 并在 `db.changelog-1.0.0.yaml` 末尾登记。
+所有表位于供应链独立数据源 `supplyChainDataSource`，统一使用 `sc_*` 前缀、逻辑引用无物理外键、`DATETIME(3)` 存储 `Asia/Shanghai` 时间、业务编码列使用 `COLLATE utf8mb4_bin`。开发期直接将 `aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/resources/db/changelog/releases/1.0.0/073-movie-pricing-template.sql` 维护为最新五张电影定价表，并在 `db.changelog-1.0.0.yaml` 中保留 `id: 073-movie-pricing-template` 登记（不另建补丁迁移文件）。
 
-### 2.1 复用表与废弃表
+### 2.1 五表职责概览
 
-| 表名 | 状态 | V2 约定 |
-| --- | --- | --- |
-| `sc_movie_pricing_template` | **复用（不变更结构）** | 继续保存模板身份（`template_code` 前缀 `MPT_`）、`scope_type`（`BUYER`/`PROJECT`）、`buyer_id`、`project_id`、生成列 `owner_id`、`platform_spu_id`、`current_version_id`、乐观锁 `version`。唯一键 `uk_sc_movie_pricing_template_scope(scope_type, owner_id, platform_spu_id)` 保持不变。 |
-| `sc_movie_pricing_template_version` | **复用（不变更结构）** | 继续保存模板版本（`version_no`、`status`=`DRAFT`/`PUBLISHED`、`published_by`、`published_at`）。**V2 版本固定写入 `schema_version = 2`**；V2 应用层拒绝读取 `schema_version != 2` 的历史记录（抛出 `MOVIE_PRICING_VERSION_INVALID`）。 |
-| `sc_movie_pricing_rule` | **废弃（不删历史迁移）** | 仅存在于 `073` 迁移文件中以保持 Liquibase checksum 完整；V2 应用层直接删除 `MoviePricingRuleDO` 与 `MoviePricingRuleMapper`，不再写入或读取。 |
+| 表名 | 职责与核心约束 |
+| --- | --- |
+| `sc_movie_pricing_template` | 模板身份（`template_code` 前缀 `MPT_`）、`scope_type`（`BUYER`/`PROJECT`）、`buyer_id`、`project_id`、生成列 `owner_id`、`platform_spu_id`、`current_version_id`、乐观锁 `version`。唯一键 `uk_sc_movie_pricing_template_scope(scope_type, owner_id, platform_spu_id)`。 |
+| `sc_movie_pricing_template_version` | 模板不可变版本（`version_no`、`status`=`DRAFT`/`PUBLISHED`、`published_by`、`published_at`）。**`schema_version` 固定写入 `1`**；应用层拒绝读取 `schema_version != 1` 的损坏记录（抛出 `MOVIE_PRICING_VERSION_INVALID`）。 |
+| `sc_movie_pricing_expression_rule` | 模板版本内的表达式规则列表（`rule_code`、`priority`、`rule_mode`=`PRESET`/`EXPRESSION`、预设编码/版本/参数 JSON、条件/分销/销售三条表达式及附属配置 JSON）。同版本内 `rule_code` 与 `priority` 分别唯一。 |
+| `sc_movie_project_pricing` | 项目电影商品基础公式身份，按 `listing_id` 唯一绑定（快慢票 `listing` 各自独立），记录 `current_version_id` 与乐观锁 `version`。 |
+| `sc_movie_project_pricing_version` | 项目电影商品基础公式不可变版本，按 `project_pricing_id + version_no` 唯一，保存完整五组基础定价配置 `pricing_config_json`（`schema_version = 1`）。 |
 
-### 2.2 新增三张表完整 DDL
+### 2.2 五表完整 DDL
 
 ```sql
--- 电影定价 V2：表达式规则与项目商品实时基础公式，设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#22-新增三张表完整-ddl。
--- 说明：073 中的 sc_movie_pricing_rule 已废弃，V2 不再写入或兼容读取；所有引用均为逻辑引用，无物理外键，时间使用 Asia/Shanghai。
+-- 电影定价模板、表达式规则及项目商品实时基础公式，设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#22-五表完整-ddl。
+-- 所有引用均为逻辑引用，不建立物理外键；时间使用 Asia/Shanghai。
+
+CREATE TABLE sc_movie_pricing_template (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '电影定价模板主键',
+    template_code VARCHAR(64) COLLATE utf8mb4_bin NOT NULL COMMENT '模板业务编码',
+    template_name VARCHAR(255) NOT NULL COMMENT '模板名称',
+    scope_type VARCHAR(16) NOT NULL COMMENT '作用域：BUYER采购商，PROJECT项目',
+    buyer_id BIGINT NOT NULL COMMENT '采购商主键，逻辑引用采购商',
+    project_id BIGINT NULL COMMENT '项目主键，采购商模板为空',
+    owner_id BIGINT GENERATED ALWAYS AS (CASE WHEN scope_type = 'BUYER' THEN buyer_id ELSE project_id END) STORED COMMENT '作用域归属主键，采购商或项目主键',
+    platform_spu_id BIGINT NOT NULL COMMENT '平台SPU主键，逻辑引用sc_platform_spu.id',
+    current_version_id BIGINT NULL COMMENT '当前已发布版本主键，空表示尚未发布',
+    version BIGINT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
+    created_at DATETIME(3) NOT NULL COMMENT '创建时间，Asia/Shanghai',
+    updated_at DATETIME(3) NOT NULL COMMENT '最后修改时间，Asia/Shanghai',
+    created_by BIGINT NULL COMMENT '创建人用户ID',
+    updated_by BIGINT NULL COMMENT '最后修改人用户ID',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_sc_movie_pricing_template_code (template_code),
+    UNIQUE KEY uk_sc_movie_pricing_template_scope (scope_type, owner_id, platform_spu_id),
+    CONSTRAINT ck_sc_movie_pricing_template_scope CHECK ((scope_type = 'BUYER' AND project_id IS NULL) OR (scope_type = 'PROJECT' AND project_id IS NOT NULL)),
+    CONSTRAINT ck_sc_movie_pricing_template_version CHECK (version >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='电影定价模板身份';
+
+CREATE TABLE sc_movie_pricing_template_version (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '电影定价模板版本主键',
+    template_id BIGINT NOT NULL COMMENT '模板主键，逻辑引用sc_movie_pricing_template.id',
+    version_no INT NOT NULL COMMENT '模板内版本号，从1递增',
+    status VARCHAR(16) NOT NULL COMMENT '版本状态：DRAFT草稿，PUBLISHED已发布',
+    schema_version INT NOT NULL COMMENT '定价配置结构版本号，当前固定为1',
+    published_by BIGINT NULL COMMENT '发布人用户ID，草稿为空',
+    published_at DATETIME(3) NULL COMMENT '发布时间，Asia/Shanghai，草稿为空',
+    created_at DATETIME(3) NOT NULL COMMENT '创建时间，Asia/Shanghai',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_sc_movie_pricing_version_no (template_id, version_no),
+    CONSTRAINT ck_sc_movie_pricing_version_status CHECK ((status = 'DRAFT' AND published_by IS NULL AND published_at IS NULL) OR (status = 'PUBLISHED' AND published_by IS NOT NULL AND published_at IS NOT NULL)),
+    CONSTRAINT ck_sc_movie_pricing_version_numbers CHECK (version_no >= 1 AND schema_version >= 1)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='电影定价模板版本';
 
 CREATE TABLE sc_movie_pricing_expression_rule (
     id BIGINT NOT NULL AUTO_INCREMENT COMMENT '电影定价表达式规则主键',
@@ -269,7 +308,7 @@ flowchart LR
    - `PROJECT`（含公开列表与下单）：按可信项目定位 `AVAILABLE` 的 listing，核验其所属采购商、有效分销商品（`ACTIVE`）、电影 SPU 和真实 SKU；请求携带的项目、SPU、SKU 必须与归属一致。
    - `BUYER` 仅用于管理端单独试算：校验操作者对采购商的访问权限、`buyerId` 下有效分销商品以及 `platformSkuCode` 所属的 `MOVIE` SPU 与 `platformSpuId` 一致。`projectId`、`listingCode` 均为空，此路径只读取该采购商同 SPU 的模板。未选该商品返回 `MOVIE_PRICING_PRODUCT_NOT_SELECTED`，归属不符返回 `MOVIE_PRICING_SCOPE_INVALID`。
 2. **固定一次选模板快照**：
-   - `PROJECT` 优先查项目同 SPU 专属模板（`scope = PROJECT`）的 `current_version_id`（仅草稿不算生效；若 `current_version_id != null` 但指向损坏/非 `PUBLISHED`/非 `schema_version=2`/归属不符，**直接抛 `MOVIE_PRICING_VERSION_INVALID` 终止，绝不伪装无模板**）；
+   - `PROJECT` 优先查项目同 SPU 专属模板（`scope = PROJECT`）的 `current_version_id`（仅草稿不算生效；若 `current_version_id != null` 但指向损坏/非 `PUBLISHED`/非 `schema_version=1`/归属不符，**直接抛 `MOVIE_PRICING_VERSION_INVALID` 终止，绝不伪装无模板**）；
    - 项目无已发布专属模板时，查所属采购商同 SPU 模板（`scope = BUYER`）的 `current_version_id`（同样严格校验版本完整性）。
    - `BUYER` 只解析本采购商模板。管理端显式传 `templateVersionId` 时，先校验模板归属和版本结构，再以指定草稿或已发布版本试算；仅有草稿且未指定版本时按无生效模板处理。项目显式试算同样校验对应作用域、商品与版本归属，显式指定无效版本返回版本或归属错误。
 3. **场次/订单级唯一规则匹配与兜底**：
@@ -304,7 +343,7 @@ flowchart LR
 | 常量名 | 错误码 | 处置 | 语义与文案 |
 | --- | --- | --- | --- |
 | `MOVIE_PRICING_TEMPLATE_NOT_FOUND` | `1_050_001_182` | 沿用 | 电影定价模板不存在 |
-| `MOVIE_PRICING_PARENT_REQUIRED` | `1_050_001_183` | **废弃删除** | V1 采购商强制前置已取消，不再使用 |
+| `MOVIE_PRICING_PARENT_REQUIRED` | `1_050_001_183` | **废弃删除** | 采购商强制前置已取消，不再使用 |
 | `MOVIE_PRICING_SCOPE_INVALID` | `1_050_001_184` | 沿用 | 电影定价模板归属或服务商品不匹配 |
 | `MOVIE_PRICING_VERSION_CONFLICT` | `1_050_001_185` | 沿用 | 电影定价模板或基础公式已变化，请刷新后重试 |
 | `MOVIE_PRICING_RULE_INVALID` | `1_050_001_186` | 沿用 | 电影定价规则不合法：`{}`（语法错误、条件写价格变量、未知变量、预设参数非法、优先级/编码重复、`true` 非末位、税率非法等） |
@@ -312,10 +351,10 @@ flowchart LR
 | `MOVIE_PRICING_VERSION_INVALID` | `1_050_001_188` | 沿用 | 电影模板或基础公式版本缺失、未发布、结构版本不兼容或内容损坏 |
 | `MOVIE_PRICING_PRODUCT_NOT_SELECTED` | `1_050_001_189` | 沿用 | 采购商或项目尚未开通该电影服务商品 |
 | `MOVIE_PRICING_TYPE_CHANGE_BLOCKED` | `1_050_001_190` | 沿用 | 商品已有供给或选品引用，不能在电影与非电影类型之间切换 |
-| `MOVIE_PRICING_BASE_FORMULA_NOT_FOUND` | `1_050_001_195` | **V2 新增** | 项目电影商品尚未配置基础公式 |
-| `MOVIE_PRICING_EXECUTION_FAILED` | `1_050_001_196` | **V2 新增** | 电影定价规则执行失败：`{}`（条件非布尔、返回类型非法、舍入前负值、除零、金额溢出、超时） |
-| `MOVIE_PRICING_UNAVAILABLE` | `1_050_001_197` | **V2 新增** | 电影商品当前定价不可用：`{}`（用于强要求可售的下单验价边界） |
-| `MOVIE_PRICING_AREA_NOT_FOUND` | `1_050_001_198` | **V2 新增** | 所选座位价格区在排期分区中不存在 |
+| `MOVIE_PRICING_BASE_FORMULA_NOT_FOUND` | `1_050_001_195` | **新增** | 项目电影商品尚未配置基础公式 |
+| `MOVIE_PRICING_EXECUTION_FAILED` | `1_050_001_196` | **新增** | 电影定价规则执行失败：`{}`（条件非布尔、返回类型非法、舍入前负值、除零、金额溢出、超时） |
+| `MOVIE_PRICING_UNAVAILABLE` | `1_050_001_197` | **新增** | 电影商品当前定价不可用：`{}`（用于强要求可售的下单验价边界） |
+| `MOVIE_PRICING_AREA_NOT_FOUND` | `1_050_001_198` | **新增** | 所选座位价格区在排期分区中不存在 |
 
 所有上述新增错误码在 `RETRY_DIRECTIVES` 中登记为 `RetryDirective.DO_NOT_RETRY`。
 
@@ -400,7 +439,7 @@ flowchart LR
 
 | 情形 | 正确处理 | 严禁行为 |
 | --- | --- | --- |
-| 模板指针损坏、版本非 `PUBLISHED`、`schema_version != 2` 或归属不符 | 抛 `MOVIE_PRICING_VERSION_INVALID` / `MOVIE_PRICING_SCOPE_INVALID` | 伪装为无模板走基础公式 |
+| 模板指针损坏、版本非 `PUBLISHED`、`schema_version != 1` 或归属不符 | 抛 `MOVIE_PRICING_VERSION_INVALID` / `MOVIE_PRICING_SCOPE_INVALID` | 伪装为无模板走基础公式 |
 | 条件非布尔、价格非数值或 `< 0`、运行时除零、溢出或超时 | `/preview` 由现有业务异常处理器返回 HTTP 200、`CommonResult.code=1050001196`、`data=null`；`LIVE_ORDER` 抛 `MOVIE_PRICING_EXECUTION_FAILED`，终止验价；公开列表将受影响场次投影为 `UNAVAILABLE`、起价 `null`，继续处理其余场次 | 以成功响应携带失败产物、转用基础公式或继续匹配下一条规则 |
 | `schedule_area` 非空但座位 `area` 不存在 | 返回 `DEPENDENCY_MISSING` / `SCHEDULE_AREA_NOT_FOUND`（下单边界抛 `MOVIE_PRICING_AREA_NOT_FOUND`） | 回退场次顶层价猜价 |
 | 无模板且项目未配置基础公式 | 返回 `UNPRICED` / `PROJECT_BASE_FORMULA_MISSING`（列表投影为 `UNAVAILABLE`） | 返回 `0.00` 或隐含默认折扣 |
@@ -443,18 +482,18 @@ flowchart LR
 
 | 方法与路径 | 权限表达式 | 变更类型 | 说明 |
 | --- | --- | --- | --- |
-| `GET /presets` | `MOVIE_PRICING_QUERY_EXPRESSION` | **V2 新增** | 返回后端注册的电影预设目录（含参数元数据与只读表达式模板） |
-| `GET /templates` | `MOVIE_PRICING_QUERY_EXPRESSION` | V2 升级 | 按 `buyerId`（必填）、`projectId`（可选）、`platformSpuId`（可选）查模板及 V2 规则；取消项目必须有上级模板的前置 |
-| `GET /templates/{templateCode}` | `MOVIE_PRICING_QUERY_EXPRESSION` | V2 升级 | 返回模板身份、`currentVersion`（可空）、`drafts` 与已发布版本索引 `publishedVersions` |
-| `GET /templates/{templateCode}/versions/{versionId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | **V2 新增** | 完整还原指定历史已发布版本或草稿的表达式规则、预设参数与附属配置 |
-| `POST /templates/drafts` | `MOVIE_PRICING_UPDATE_EXPRESSION` | V2 升级 | 保存 V2 表达式规则草稿（`PRESET` 或 `EXPRESSION`）；`rules` 允许空数组 `[]`；不再要求全国规则或采购商模板 |
-| `POST /templates/{templateCode}/publish` | `MOVIE_PRICING_UPDATE_EXPRESSION` | V2 升级 | 按 `draftVersionId + expectedVersion` 校验并原子发布 `schema_version = 2` 不可变版本 |
-| `GET /projects/{projectCode}/spus/{spuId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | V2 升级 | 查询项目专属模板、采购商模板、实际生效模板来源及该 SPU 下各 `listing` 的基础公式状态；无模板时正常返回 `NONE` |
-| `GET /projects/{projectCode}/products/{listingCode}/pricing` | `MOVIE_PRICING_QUERY_EXPRESSION` | **V2 新增** | 查询该项目电影 `listing` 的当前基础公式与版本；未配置返回 `configured=false` |
-| `PUT /projects/{projectCode}/products/{listingCode}/pricing` | `MOVIE_PRICING_UPDATE_EXPRESSION` | **V2 新增** | 按 `expectedVersion` 保存/升级该项目电影 `listing` 的基础公式（仅写 `sc_movie_project_pricing*`，不碰模板） |
-| `POST /preview` | `MOVIE_PRICING_QUERY_EXPRESSION` | V2 升级 | 多分区试算（`ExplainMode.TRACE`），校验模拟输入并转元进入三域引擎，成功返回 `artifact` + `explanation`，执行失败返回 §6.1 业务错误；不写库 |
-| ~~`PUT /buyers/{buyerCode}/spus/{spuId}/national`~~ | — | **直接删除** | V1 旧全国快捷入口，已废止 |
-| ~~`PUT /projects/{projectCode}/spus/{spuId}/national`~~ | — | **直接删除** | V1 旧全国快捷入口，已废止 |
+| `GET /presets` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 返回后端注册的电影预设目录（含参数元数据与只读表达式模板） |
+| `GET /templates` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 按 `buyerId`（必填）、`projectId`（可选）、`platformSpuId`（可选）查模板及表达式规则；取消项目必须有上级模板的前置 |
+| `GET /templates/{templateCode}` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 返回模板身份、`currentVersion`（可空）、`drafts` 与已发布版本索引 `publishedVersions` |
+| `GET /templates/{templateCode}/versions/{versionId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 完整还原指定历史已发布版本或草稿的表达式规则、预设参数与附属配置 |
+| `POST /templates/drafts` | `MOVIE_PRICING_UPDATE_EXPRESSION` | 调整 | 保存表达式规则草稿（`PRESET` 或 `EXPRESSION`）；`rules` 允许空数组 `[]`；不再要求全国规则或采购商模板 |
+| `POST /templates/{templateCode}/publish` | `MOVIE_PRICING_UPDATE_EXPRESSION` | 调整 | 按 `draftVersionId + expectedVersion` 校验并原子发布 `schema_version = 1` 不可变版本 |
+| `GET /projects/{projectCode}/spus/{spuId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 查询项目专属模板、采购商模板、实际生效模板来源及该 SPU 下各 `listing` 的基础公式状态；无模板时正常返回 `NONE` |
+| `GET /projects/{projectCode}/products/{listingCode}/pricing` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 查询该项目电影 `listing` 的当前基础公式与版本；未配置返回 `configured=false` |
+| `PUT /projects/{projectCode}/products/{listingCode}/pricing` | `MOVIE_PRICING_UPDATE_EXPRESSION` | **新增** | 按 `expectedVersion` 保存/升级该项目电影 `listing` 的基础公式（仅写 `sc_movie_project_pricing*`，不碰模板） |
+| `POST /preview` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 多分区试算（`ExplainMode.TRACE`），校验模拟输入并转元进入三域引擎，成功返回 `artifact` + `explanation`，执行失败返回 §6.1 业务错误；不写库 |
+| ~~`PUT /buyers/{buyerCode}/spus/{spuId}/national`~~ | — | **直接删除** | 旧全国快捷入口，已废止 |
+| ~~`PUT /projects/{projectCode}/spus/{spuId}/national`~~ | — | **直接删除** | 旧全国快捷入口，已废止 |
 
 **预设目录 `GET /presets`** 无请求体及查询参数，返回 `CommonResult<List<PresetView>>`。每项以 `(presetCode, presetVersion)` 标识 §3.4 的一个已注册版本；`presetName` 用作表单标题，三条表达式只读。`parameters` 按表单展示顺序排列，每项的 `key` 对应草稿 `params` 的键，`label` 为显示名，`type` 为 `STRING / LONG / DECIMAL`，`required` 为布尔值。`unit` 取 `CODE / TICKET / FACTOR / CNY_YUAN`；`minimum` 为数值下限，`exclusiveMinimum` 表示是否排除下限，`maxScale` 为允许的小数位数。无适用数值约束时相应字段为 `null`。必填编码为非空字符串，张数为正整数，十进制参数按数值提交。
 
@@ -483,7 +522,7 @@ flowchart LR
 }
 ```
 
-**`POST /preview` 请求体核心字段（`V2PreviewRequest`）**：
+**`POST /preview` 请求体核心字段（`PreviewRequest`）**：
 - `scope`（`BUYER` / `PROJECT`，必填）、`buyerId`（必填）、`projectId`（`PROJECT` 必填，`BUYER` 为 `null`）
 - `listingCode`（`PROJECT` 必填，`BUYER` 为 `null`）、`platformSpuId`（`BUYER` 必填，`PROJECT` 可选且若传须匹配 `listing`）、`platformSkuCode`（`BUYER` 必填，`PROJECT` 可选且若传须匹配 `listing`）
 - `templateVersionId`（可选；支持显式指定本作用域草稿或历史版本模拟，不影响线上生效版本）
@@ -719,7 +758,7 @@ flowchart LR
 }
 ```
 
-发布响应（核心片段，`template.version` 推进为 `2`，`currentVersion.versionNo = 1`，`schemaVersion = 2`）：
+发布响应（核心片段，`template.version` 推进为 `2`，`currentVersion.versionNo = 1`，`schemaVersion = 1`）：
 
 ```json
 {
@@ -742,7 +781,7 @@ flowchart LR
       "templateId": 4001,
       "versionNo": 1,
       "status": "PUBLISHED",
-      "schemaVersion": 2,
+      "schemaVersion": 1,
       "rules": [
         {
           "ruleCode": "BJ_MULTI_TICKET",
@@ -1323,19 +1362,19 @@ flowchart LR
 
 ---
 
-## 9. 待清理 V1 旧代码清单
+## 9. 待清理遗留代码清单
 
-系统未上线生产，以下旧入口、旧表读写与旧约束在 `T02` / `T05` / `T08` / `T10` / `T12` 中直接删除或替换，不做双写与向后兼容：
+系统尚在开发阶段，以下旧入口、旧区域规则读写与旧约束在 `T02` / `T05` / `T08` / `T10` / `T12` 中直接删除或替换，不做双写与向后兼容：
 
 ### 9.1 直接删除的文件、接口与方法
 
 | 所属文件 | 待删除项 | 对应清理任务 |
 | --- | --- | --- |
 | `interfaceapi/admin/MoviePricingAdminController.java` | `saveBuyerNational`（`PUT /buyers/{buyerCode}/spus/{spuId}/national`）、`saveProjectNational`（`PUT /projects/{projectCode}/spus/{spuId}/national`）、`NationalRequest`、旧区域版 `RuleRequest` | `T10` |
-| `tradecore/catalog/movie/MoviePricingService.java` | `onBuyerProductSelected`、`onProjectProductSelected`、`requireBuyerTemplate`、`requireParent`、`publishNational`、`publishNationalLocked`、`publishBuyerNational`、`publishProjectNational`、首次项目草稿自动复制采购商城市逻辑、`national()`、V1 `CONFIG_SCHEMA_VERSION=1` 区域规则读写 | `T05` / `T08` |
+| `tradecore/catalog/movie/MoviePricingService.java` | `onBuyerProductSelected`、`onProjectProductSelected`、`requireBuyerTemplate`、`requireParent`、`publishNational`、`publishNationalLocked`、`publishBuyerNational`、`publishProjectNational`、首次项目草稿自动复制采购商城市逻辑、`national()`、旧区域规则读写 | `T05` / `T08` |
 | `tradecore/catalog/movie/MoviePricingModels.java` | `RegionType`、`RegionRule`、`NationalCommand`、旧强绑定全国配置的 `ResolvedPricing` 与单区 `PreviewCommand/PreviewResult` | `T05` / `T10` |
-| `tradecore/catalog/dal/dataobject/MoviePricingRuleDO.java` | 整个文件删除（对应废弃表 `sc_movie_pricing_rule`） | `T02` |
-| `tradecore/catalog/dal/mysql/MoviePricingRuleMapper.java` | 整个文件删除（对应废弃表 `sc_movie_pricing_rule`） | `T02` |
+| `tradecore/catalog/dal/dataobject/MoviePricingRuleDO.java` | 标废弃后整文件删除（旧区域规则已从 `073` 移除，因 `MoviePricingService` 在 `T05` 切换前仍依赖，先标 `@Deprecated(forRemoval = true)`） | `T02 标废弃 / T05 物理删除` |
+| `tradecore/catalog/dal/mysql/MoviePricingRuleMapper.java` | 标废弃后整文件删除（旧区域规则已从 `073` 移除，因 `MoviePricingService` 在 `T05` 切换前仍依赖，先标 `@Deprecated(forRemoval = true)`） | `T02 标废弃 / T05 物理删除` |
 | `error/SupplyChainErrorCodeConstants.java` | 删除不再触发的 `MOVIE_PRICING_PARENT_REQUIRED`（`1_050_001_183`）及其 `RETRY_DIRECTIVES` 条目 | `T08` |
 
 ### 9.2 需改造替换的供应链与电影后端代码
@@ -1363,7 +1402,7 @@ flowchart LR
 
 按仓内规范与任务清单 `T13` 要求，后续实现须通过供应链四类自动化门禁（仅跳过供应链以外模块单测）：
 1. **`*Test`（纯逻辑单测）**：QLExpress 4 沙箱/AST 白名单/条件禁止价格变量/`divideMoney`/并发与缓存上限、`MoviePricingAmountBoundaryTest`（含 `10.005 × 3 = 30.03`、`-0.001` 舍入前拒、跨区 3 张 `190.89`、阈值边界与溢出）、`GenericPricingCalculatorTest` 标品回归。
-2. **`*IntegrationTest`（Maven profile `supply-chain-integration`）**：真实 MySQL 从 `073` 升级到 `074`、`MoviePricingSchemaIntegrationTest`、`MoviePricingServiceIntegrationTest`（选品解耦、并发发布冲突、版本隔离、基础公式独立升级与混合选品回滚）。
+2. **`*IntegrationTest`（Maven profile `supply-chain-integration`）**：真实 MySQL 完整 Liquibase（含 `073` 五表）、`MoviePricingSchemaIntegrationTest`、`MoviePricingServiceIntegrationTest`（选品解耦、并发发布冲突、版本隔离、基础公式独立升级与混合选品回滚）。
 3. **`*ContractTest`**：`MoviePricingAdminContractTest`（权限拦截、元/分转换、`/preview` `TRACE` 响应、旧 `/national` 已 404/移除）、`ProjectMovieBrowseHttpContractTest`（`platformSkuCode` 校验、脱敏断言零成本/零脚本泄露）。
 4. **`SupplyChainModuleArchitectureTest`**：验证 `tradecore.catalog.pricing.rule` 纯域无 Spring/MyBatis/DAL/RPC 依赖、管理端所有 HTTP 映射具备 `@PreAuthorize`、供应链不依赖 `movie-server` 实现包。
 5. **性能与联调留证**：实测冷解析、热执行、多规则匹配及当前页多区批算 P95/P99 与内存（对比 `NONE` 与 `TRACE`），联调与验收结果按配置检查、自动化测试、实机供给、前端联调分开记入 `docs/集成测试.md`。

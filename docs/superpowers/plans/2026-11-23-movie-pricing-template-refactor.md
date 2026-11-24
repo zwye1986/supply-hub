@@ -1,22 +1,22 @@
-# 电影定价模板 V2 重构任务清单
+# 电影定价模板与实时公式开发任务清单
 
 > **本期交付目标**：分两块独立验收——① **管理端**：运营可以给项目的电影快票、慢票单独配基础公式和可选的差异化规则模板，还能在线试算并看清价格是怎么算出来的；② **消费端**：本期场次列表仅用影乐星（LX）快票事实展示项目起价，慢票无真实可售价。选座复算和下单存快照单列为 `H01`，交给交易侧独立排期。
 >
-> **勾选规则**：所有 `- [ ]` 表示待办；只有**代码/文档交付完成且验收通过**才能勾选，并把自动化测试、实机联调和前端联调结果分开记到 [集成测试.md](../../集成测试.md) 的“电影可选模板与 QLExpress 重构方案验收”章节。
+> **勾选规则**：所有 `- [ ]` 表示待办；只有**代码/文档交付完成且验收通过**才能勾选，并把自动化测试、实机联调和前端联调结果分开记到 [集成测试.md](../../集成测试.md) 的“电影可选模板与 QLExpress 方案验收”章节。
 
 **参考文档**：
 - 业务方案：[电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md)（完整业务规则、算价样例与底层结构说明）
-- V1 原设计：[2026-11-10-movie-pricing-template-design.md](../specs/2026-11-10-movie-pricing-template-design.md)（现有模板表结构参考）
+- 早期参考：[2026-11-10-movie-pricing-template-design.md](../specs/2026-11-10-movie-pricing-template-design.md)（早期模板身份与基础边界说明）
 - 电影订单设计：[2026-09-17-movie-order-storage-design.md](../specs/2026-09-17-movie-order-storage-design.md)（交易侧接入下单快照的字段依据）
-- V2 详细设计：[2026-11-17-movie-optional-pricing-qlexpress-design.md](../specs/2026-11-17-movie-optional-pricing-qlexpress-design.md)（已于 2026-11-24 按 `T01` 补齐定稿，涵盖表结构 DDL、三域内核、两级白名单、三套接口契约、样例 A/B 完整 JSON 及待清理 V1 代码清单）。
+- 详细设计：[2026-11-17-movie-optional-pricing-qlexpress-design.md](../specs/2026-11-17-movie-optional-pricing-qlexpress-design.md)（已于 2026-11-24 按 `T01` 补齐定稿，涵盖五表结构 DDL、三域内核、两级白名单、三套接口契约、样例 A/B 完整 JSON 及待清理遗留代码清单）。
 
 ---
 
-## 一、改造背景与核心规则
+## 一、方案背景与核心规则
 
-### 1.1 改前 vs 改后
+### 1.1 改造前 vs 当前目标方案
 
-| 对比项 | 现在（V1） | 改造后（V2） |
+| 对比项 | 改造前 | 当前目标方案 |
 | --- | --- | --- |
 | **选品与基础定价** | 选电影商品前必须先建好采购商全国模板；改基础价会自动生成模板 | 允许没有模板直接选品；项目下每个电影商品（快票、慢票分开）各自维护一套**基础公式**（市场价 × 系数 ± 固定金额） |
 | **差异化规则** | 只支持“全国 + 城市”固定结构，做不了按影院、影片、购票张数设不同折扣 | 模板改成**可选配置**；支持按优先级排多条 **QLExpress 规则**（运营可以选预设填参数，也可以直接写表达式） |
@@ -37,8 +37,8 @@
    - LX 座位图（`getPlanSeat`）只有 `area`（分区 ID），没有单座价格；价格在排期接口（`getPlanList` / `getPlanInfo`）里。
    - 有 `schedule_area` 分区数组时，按 `seat.area` 匹配对应分区的 `original_price`（市场价）和含税 `price`（供应成本）；`schedule_area` 为空时，用场次顶层的 `original_price` 和 `price`。
    - 如果 `schedule_area` 非空却找不到某座位的 `area`，直接按数据异常 / 不可售处理（不猜价防卖亏）。本期价格事实只接受 LX 快票，同一 LX 候选的市场价和成本成对取用；JC、JY 不参与本期出价。慢票可配置和模拟试算，真实列表为 `UNAVAILABLE` 且项目起价为空。
-4. **系统尚未上线，不做 V1 老业务兼容与存量迁移**：
-   - 不需要写 V1 → V2 迁移脚本、不做存量金额对账、不盘点旧“建议价”规则、不搞生产停写切换与 V1 回退演练；旧 `/national` 接口和选品隐式发模板逻辑在本次改造中直接删除或替换。
+4. **开发期直接采用当前唯一版本**：
+   - 系统尚在开发阶段，直接以最新五表结构与表达式方案作为当前唯一版本，不需要写历史规则迁移脚本、不做存量金额对账与回退演练；旧 `/national` 接口和选品隐式发模板逻辑在实施中直接删除或替换。
 
 ### 1.3 取价优先级与系统约定
 
@@ -74,8 +74,8 @@
 
 | 编号 | 任务名称 | 负责方 | 前置任务 | 所属节点 | 这一步要交付什么 |
 | --- | --- | --- | --- | --- | --- |
-| **T01** | 补齐详细设计并拍板接口与字段 | 架构 / 设计 | 无 | 节点 1 | 定稿 V2 设计文档、表/字段约定、3 套接口样例及待删旧入口清单 |
-| **T02** | 新增 V2 配置表结构与数据层 | 供应链后端 | `T01` | 节点 1 | 新增表达式规则和项目基础公式 3 张表及 DO/Mapper（不做 V1 兼容） |
+| **T01** | 补齐详细设计并拍板接口与字段 | 架构 / 设计 | 无 | 节点 1 | 定稿详细设计文档、表/字段约定、3 套接口样例及待删旧入口清单 |
+| **T02** | 更新电影定价五表结构与数据层 | 供应链后端 | `T01` | 节点 1 | 原地更新 `073` 为最新五表并补齐表达式规则与项目基础公式 DO/Mapper |
 | **T03** | 实现多场景通用的表达式计算内核 | 供应链后端 | `T01` | 节点 1 | 封装 `QLExpress 4` 纯计算引擎、条件/价格两级变量白名单与多场景扩展口 |
 | **T04** | 统一金额计算与利润隐藏判断 | 供应链后端 | `T01` | 节点 1 | 收口单票舍入、单区/跨区小计汇总、整单一次服务费和逐区利润隐藏 |
 | **T05** | 实现模板草稿、发布与版本查询 | 供应链后端 | `T02`–`T04` | 节点 1 | 支持预设填参和手写表达式的草稿/发布、防并发覆盖和版本还原 |
@@ -136,18 +136,20 @@ flowchart LR
 
 ---
 
-#### T02：新增 V2 配置表结构与数据层 `[供应链后端]` `前置：T01 表结构定义` `节点 1`
+#### T02：更新电影定价五表结构与数据层 `[供应链后端]` `前置：T01 表结构定义` `节点 1`
 
-- **目标**：在供应链独立库新增保存“表达式规则”和“项目基础公式”的表与 DAO，复用原有模板主表和版本表，不做 V1 兼容写入或双读。
-- **涉及范围**：供应链库升级 SQL（接在 [073-movie-pricing-template.sql](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/resources/db/changelog/releases/1.0.0/073-movie-pricing-template.sql) 之后）、对应 DO 与 Mapper；详见业务方案 §7.1。
+- **目标**：在供应链独立库原地更新 `073-movie-pricing-template.sql` 为最新五张电影定价表，并补齐表达式规则与项目基础公式的 DO/Mapper。
+- **涉及范围**：供应链库迁移 [073-movie-pricing-template.sql](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/resources/db/changelog/releases/1.0.0/073-movie-pricing-template.sql)、对应 DO 与 Mapper；详见详细设计 §2 与业务方案 §7.1。
 - **具体工作**：
-  - [ ] **复用原有模板表**：继续用 `sc_movie_pricing_template`（模板主体）和 `sc_movie_pricing_template_version`（模板版本，V2 标 `schema_version=2`）；废弃旧区域表 `sc_movie_pricing_rule`，不再写入或兼容读取。
-  - [ ] **新增表达式规则表 `sc_movie_pricing_expression_rule`**：存规则编码 `rule_code`、优先级 `priority`、预设信息（`preset_code`、`preset_version`、`params_json`）、条件/分销/销售三条表达式，以及附属配置 `ancillary_config_json`（服务费、利润隐藏、税务）。建“模板版本 + 规则编码”和“模板版本 + 优先级”两个唯一索引。
-  - [ ] **新增项目基础公式主表与版本表**：新增 `sc_movie_project_pricing`（按 `listing` 唯一关联、记录当前生效公式版本和乐观锁）和 `sc_movie_project_pricing_version`（存版本号、完整 `PricingConfig` 和发布人/时间）。
-  - [ ] **守住建表规范**：不建物理外键，DTO 字段注释和表 `COMMENT` 含义一致；物理表本期只建电影专用表，不提前为点餐或景区强行合表。
+  - [x] **直接更新 `073-movie-pricing-template.sql` 为最新五表**：保留 `sc_movie_pricing_template`（模板主体）和 `sc_movie_pricing_template_version`（模板版本，`schema_version=1`），移除旧区域表 `sc_movie_pricing_rule`，不再另建增量补丁。
+  - [x] **建表并实现表达式规则数据层 `sc_movie_pricing_expression_rule`**：存规则编码 `rule_code`、优先级 `priority`、预设信息（`preset_code`、`preset_version`、`params_json`）、条件/分销/销售三条表达式，以及附属配置 `ancillary_config_json`（服务费、利润隐藏、税务）。建“模板版本 + 规则编码”和“模板版本 + 优先级”两个唯一索引，并新增对应 DO/Mapper。
+  - [x] **建表并实现项目基础公式主表与版本表数据层**：新增 `sc_movie_project_pricing`（按 `listing` 唯一关联、记录当前生效公式版本和乐观锁）和 `sc_movie_project_pricing_version`（存版本号、完整 `PricingConfig` 和发布人/时间）及对应 DO/Mapper。
+  - [x] **守住建表与数据层规范**：不建物理外键，DO 字段注释和 DDL `COMMENT` 含义一致，Mapper 继承 `BaseMapperX` 并使用 Lambda 写法；物理表本期只建电影专用表；旧 `MoviePricingRuleDO`/`MoviePricingRuleMapper` 标 `@Deprecated(forRemoval = true)` 暂留以维持 `MoviePricingService` 编译，待 `T05` 物理删除。
 - **怎么算完成**：
-  - 在真实 MySQL 里从 `073` 正常升级上去，数据库唯一索引能拦住：同版本重复规则编码、同版本重复优先级、同一个 `listing` 重复建两条基础公式。 同时验证 PRESET 缺少 `preset_version` 时 CHECK 拒绝，合法手写规则的三个预设列均可为空。
-  - 跑通 `MoviePricingSchemaIntegrationTest`，核对完字段注释、归属关系和金额单位。
+  - 在真实 MySQL 跑通完整 Liquibase（含 `073` 五表），数据库唯一索引能拦住：同版本重复规则编码、同版本重复优先级、同一个 `listing` 重复建两条基础公式。同时验证 PRESET 缺少 `preset_version` 或 `preset_version=0` 时 CHECK 拒绝、合法手写规则的三个预设列均可为空，以及真实 MyBatis-Plus Mapper 读写、行锁与乐观锁。
+  - 跑通 `MoviePricingLiquibaseTest`、`MoviePricingSchemaIntegrationTest` 与 `SupplyChainLiquibaseIntegrationTest`，核对完字段注释、归属关系和金额单位。
+
+**2026-11-24 T02 验收通过。** `MoviePricingLiquibaseTest`（5/5）、`MoviePricingAmountBoundaryTest`（7/7）、`SupplyChainModuleArchitectureTest`（32/32）与真实 MySQL 8.0.46 集成测试 `MoviePricingSchemaIntegrationTest`（12/12）、`SupplyChainLiquibaseIntegrationTest`（3/3）全部通过，失败/错误/跳过均为 0。[T02 验收记录](../../集成测试.md#movie-pricing-t02-verify)
 
 ---
 
@@ -269,7 +271,7 @@ flowchart LR
 - **目标**：把模板管理、项目基础公式和后台试算接口开放给管理端前端，直接删除旧版 `/national` 写接口，运营配完规则马上就能在线试算看过程。
 - **涉及范围**：[MoviePricingAdminController.java](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/java/com/aifuli/module/supplychain/interfaceapi/admin/MoviePricingAdminController.java)、[MoviePricingModels.java](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/java/com/aifuli/module/supplychain/tradecore/catalog/movie/MoviePricingModels.java)、新增 `MoviePreviewFactLoader`；详见业务方案 §2.3、§8。
 - **具体工作**：
-  - [ ] **升级模板接口并直接删除旧 `/national` 接口**：沿用 `/supply-chain/movie/pricing` 前缀，升级模板列表、详情、草稿保存、发布接口以支持 V2 表达式和预设参数；补上按项目与 SPU 查生效模板状态的接口；系统未上线，直接删除旧 `/national` 写入口。
+  - [ ] **升级模板接口并直接删除旧 `/national` 接口**：沿用 `/supply-chain/movie/pricing` 前缀，升级模板列表、详情、草稿保存、发布接口以支持表达式和预设参数；补上按项目与 SPU 查生效模板状态的接口；开发阶段直接删除旧 `/national` 写入口。
   - [ ] **新增项目基础公式接口**：新增 `GET/PUT /supply-chain/movie/pricing/projects/{projectCode}/products/{listingCode}/pricing`，按项目和 `listing` 读写基础公式。
   - [ ] **升级 `/preview` 试算接口**：通过 `MoviePreviewFactLoader` 校验运营填的模拟数据（支持单区及跨区多座位模拟）后调 `T07`（使用 `ExplainMode.TRACE`），返回最终来源、版本号、每条规则的跳过/命中过程、实际参数、原始单价、金额明细和逐区利润判断原因。
   - [ ] **补全权限控制**：所有新增和改动接口都配上对应的 `@PreAuthorize` 权限注解。
@@ -296,7 +298,7 @@ flowchart LR
 
 #### T12：管理端页面与消费端调用改造 `[前端 / 消费方]` `前置：接口约定 T01；联调 T08/T10/T11` `节点 3`
 
-- **目标**：把管理端后台页面和真实消费端调用方一步到位切到 V2 新接口，删掉旧 `/national` 和行内写模板调用，让运营走顺整套选品、配价、试算流程。
+- **目标**：把管理端后台页面和真实消费端调用方一步到位切到新接口，删掉旧 `/national` 和行内写模板调用，让运营走顺整套选品、配价、试算流程。
 - **涉及范围**：管理端前端实际仓库 `/Users/mac/codespace/supplychainhubweb`（旧路径已停用；写本清单时当前环境未能直接核查该目录，开工前先在该仓核对实际路由、组件和请求封装）。
 - **具体工作**：
   - [ ] **改采购商选品页**：去掉“必须先建电影模板”的拦截提示，删掉行内定价偷偷发模板的调用。
@@ -313,7 +315,7 @@ flowchart LR
 
 #### T13：全链路验收、自动化门禁与性能测试 `[研发 / 测试]` `前置：T08、T10–T12` `节点 3`
 
-- **目标**：把核心业务场景、供应链 4 类自动化测试和真实分页压测全部跑绿留证，确认功能准、性能稳、无泄密，即可直接交付上线（未上线系统不做 V1 存量迁移与回退演练）。
+- **目标**：把核心业务场景、供应链 4 类自动化测试和真实分页压测全部跑绿留证，确认功能准、性能稳、无泄密，即可直接交付上线（开发阶段直接交付当前唯一版本，不做历史存量迁移与回退演练）。
 - **涉及范围**：[集成测试.md](../../集成测试.md) 及供应链模块测试套件；详见业务方案 §9.3、§10。
 - **具体工作**：
   - [ ] **跑通核心业务情景**：用 §四“样例 A（北京快票 151.50 → 157.56 元）”和“样例 B（列表起价 59.00 元 & 跨区 3 张 190.89 元）”端到端验证，同时覆盖并发发布冲突、算价过程版本隔离、条件禁止价格变量校验、公开字段脱敏、浏览与试算不写成交记录。
