@@ -14,6 +14,9 @@ public final class FulfillmentTimerTaskTypes {
 
     public static final String OPERATION_EXECUTE = "FULFILLMENT_OPERATION_EXECUTE";
 
+    /** 卡管原单查询及租约到期恢复，绝不重发create。 */
+    public static final String CARDSHOP_ORDER_RECOVER = "CARDSHOP_ORDER_RECOVER";
+
     /** 华昇唯一下一步与首次执行 Timer 任务类型。 */
     public static final String HUASHENG_EXECUTE = "HS_FULFILLMENT_EXECUTE";
 

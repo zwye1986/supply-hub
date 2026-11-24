@@ -29,8 +29,18 @@ public record OperationAssetFact(
         String cardSecret,
         LocalDateTime validFrom,
         LocalDateTime validUntil,
-        byte[] protectedPayload
+        byte[] protectedPayload,
+        ProtectedPayloadType protectedPayloadType
 ) {
+    /** 明确分派供应商封闭载荷；历史八参数入口维持华昇语义。设计：卡管接入设计 §8。 */
+    public enum ProtectedPayloadType { HUASHENG, CARDSHOP }
+
+    public OperationAssetFact(int sequenceNo, String assetType, String externalAssetId, String cardNo,
+            String cardSecret, LocalDateTime validFrom, LocalDateTime validUntil, byte[] protectedPayload) {
+        this(sequenceNo, assetType, externalAssetId, cardNo, cardSecret, validFrom, validUntil,
+                protectedPayload, protectedPayload == null ? null : ProtectedPayloadType.HUASHENG);
+    }
+
     /** 保留旧构造入口与原trim规则。设计见 docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#71-task2桥接与持久基础边界。 */
     public OperationAssetFact(int sequenceNo, String assetType, String externalAssetId, String cardNo,
             String cardSecret, LocalDateTime validFrom, LocalDateTime validUntil) {
@@ -41,7 +51,9 @@ public record OperationAssetFact(
         if (protectedPayload != null) {
             // 只有封闭payload路径保留原值；schema/标准字段一致性在持久入口再核验，不赋予终结资格。
             protectedPayload = protectedPayload.clone();
+            if (protectedPayloadType == null) protectedPayloadType = ProtectedPayloadType.HUASHENG;
         } else {
+            if (protectedPayloadType != null) throw new IllegalArgumentException("缺少受保护资产载荷");
             if (sequenceNo < 1) {
                 sequenceNo = 1;
             }

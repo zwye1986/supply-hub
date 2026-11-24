@@ -31,9 +31,24 @@ public class PublishedConnectorConfigurationResolver {
     private final com.aifuli.module.supplychain.tradecore.supply.application.ConnectorCredentialBindingValidator credentialBindingValidator;
 
     public PublishedConnectorConfiguration resolve(Long connectorVersionId) {
-        log.debug("[resolvePublishedConnector] connectorVersionId={}",connectorVersionId);
+        return resolve(connectorVersionId, false);
+    }
+
+    /**
+     * 在途恢复与人工核实只读原冻结版本快照：连接器退役不得切断原单查询与资金核对。
+     * 接受PUBLISHED与RETIRED，退役置90的映射不再作为完整性门禁；凭据/schema/身份校验不放宽。
+     * 首次FULFILL仍须使用{@link #resolve(Long)}，退役连接器不得接收新单。
+     * 设计见 docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#62-原单查询和崩溃恢复。
+     */
+    public PublishedConnectorConfiguration resolveFrozenSnapshot(Long connectorVersionId) {
+        return resolve(connectorVersionId, true);
+    }
+
+    private PublishedConnectorConfiguration resolve(Long connectorVersionId, boolean allowRetired) {
+        log.debug("[resolveConnector][解析运行时配置] connectorVersionId={}, allowRetired={}",connectorVersionId,allowRetired);
         SupplierConnectorVersionDO version = versionMapper.selectById(connectorVersionId);
-        if (version == null || version.getStatus() != ConnectorVersionStatus.PUBLISHED.getCode()) {
+        boolean retired = version != null && version.getStatus() == ConnectorVersionStatus.RETIRED.getCode();
+        if (version == null || (version.getStatus() != ConnectorVersionStatus.PUBLISHED.getCode() && !(allowRetired && retired))) {
             throw new IllegalStateException("Connector version is not published");
         }
         SupplierConnectorDO connector = connectorMapper.selectById(version.getConnectorId());
@@ -58,8 +73,9 @@ public class PublishedConnectorConfigurationResolver {
         var statuses = statusMappingMapper.selectByConnectorVersionId(version.getId());
         // 空能力仅对显式声明空能力的采集适配器有效，不能放宽交易协议的执行能力门禁。
         // 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+        // 退役会把状态/错误映射批量置90；只读快照接受该退役终态，其余非启用状态仍拒绝。
         if ((capabilities.isEmpty() && !metadata.capabilities().isEmpty())
-                || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 10)) {
+                || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 10 && !(retired && mapping.getStatus() == 90))) {
             throw new IllegalStateException("Published connector metadata is incomplete");
         }
         if (!metadata.requiresOrderMappings() || metadata instanceof HuashengOrderV1Metadata) {

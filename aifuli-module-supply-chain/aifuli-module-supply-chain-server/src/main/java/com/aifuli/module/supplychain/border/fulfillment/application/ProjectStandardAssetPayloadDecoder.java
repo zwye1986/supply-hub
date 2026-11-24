@@ -3,12 +3,14 @@ package com.aifuli.module.supplychain.border.fulfillment.application;
 import static com.aifuli.module.supplychain.border.fulfillment.domain.ProjectStandardAssetAuditReason.*;
 
 import com.aifuli.module.supplychain.api.fulfillment.dto.ProjectStandardOrderAssetRespDTO;
+import com.aifuli.module.supplychain.api.fulfillment.dto.SupplierValidTimeState;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopAssetCodec;
+import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengType201AssetCodec;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentAssetDO;
 import com.aifuli.module.supplychain.border.fulfillment.domain.*;
 import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
-import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengType201AssetCodec;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -75,50 +77,83 @@ public class ProjectStandardAssetPayloadDecoder {
                             .readTree(plaintext);
             if (payload == null || !payload.isObject())
                 throw new IllegalArgumentException("资产载荷须为对象");
-            // 已知字段即使不属于当前类型也须先验类型；缺省允许，显式null不得视作缺省。
-            // 设计见
-            // docs/superpowers/specs/2026-10-02-project-standard-query-asset-design.md#4-资产结果与封闭载荷。
-            for (String field :
-                    new String[] {
-                        "assetType", "cardCode", "cardSecret", "voucherCode", "voucherUrl"
-                    }) {
-                string(payload, field);
-            }
-            String declared = string(payload, "assetType");
-            if (declared != null && !declared.equals(asset.getAssetType()))
-                throw new IllegalArgumentException("资产类型不一致");
             var dto = new ProjectStandardOrderAssetRespDTO();
-            switch (FulfillmentType.valueOf(asset.getAssetType())) {
-                case CARD_CODE_SECRET -> {
-                    String code = string(payload, "cardCode"),
-                            secret = string(payload, "cardSecret");
-                    if (blank(code) && blank(secret)) throw new IllegalArgumentException("缺少交付值");
-                    dto.setCardCode(code);
-                    dto.setCardSecret(secret);
+            boolean cardshop =
+                    payload.has("cardshopPayloadVersion") || payload.has("cardshopAsset");
+            if (cardshop) {
+                var value =
+                        new CardshopAssetCodec()
+                                .readStoredPayload(
+                                        plaintext,
+                                        asset.getSequenceNo(),
+                                        asset.getAssetType(),
+                                        asset.getExternalAssetId(),
+                                        asset.getValidFrom(),
+                                        asset.getValidUntil());
+                switch (FulfillmentType.valueOf(value.type())) {
+                    case CARD_CODE_SECRET -> {
+                        dto.setCardCode(value.primary());
+                        dto.setCardSecret(value.secret());
+                    }
+                    case VOUCHER_CODE -> dto.setVoucherCode(value.primary());
+                    case VOUCHER_URL -> dto.setVoucherUrl(value.primary());
+                    default -> throw new IllegalArgumentException("不支持资产类型");
                 }
-                case VOUCHER_CODE -> dto.setVoucherCode(alias(payload, "voucherCode"));
-                case VOUCHER_URL -> dto.setVoucherUrl(alias(payload, "voucherUrl"));
-                default -> throw new IllegalArgumentException("不支持资产类型");
-            }
-            // 任一新schema标记出现均严格验证，禁止坏新载荷降级为旧资产。
-            // 设计：docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#72-task7授权查询与有效期展示契约。
-            if (payload.has("payloadSchemaVersion") || payload.has("supplierPayload")) {
-                var card = new HuashengType201AssetCodec().readStoredPayload(plaintext,
-                        asset.getSequenceNo(), asset.getAssetType(), asset.getExternalAssetId(),
-                        asset.getValidFrom(), asset.getValidUntil());
-                dto.setValidTimeRaw(card.validTimeRaw());
-                dto.setValidTimeState(card.validTimeState());
-                // 附加凭证只来自严格验证的受保护原字段；设计：2026-10-29-huasheng-seven-card-delivery-design.md §5。
-                dto.setSupplierCardType(card.supplierCardType());
-                dto.setCheckCode(card.checkCode());
-                dto.setUrlPass(card.urlPass());
+                dto.setValidTimeRaw(value.validityRule());
+                dto.setValidTimeState(SupplierValidTimeState.VALUE);
+                dto.setValidUntil(value.validUntil());
+            } else {
+                // 已知字段即使不属于当前类型也须先验类型；缺省允许，显式null不得视作缺省。
+                // 设计见
+                // docs/superpowers/specs/2026-10-02-project-standard-query-asset-design.md#4-资产结果与封闭载荷。
+                for (String field :
+                        new String[] {
+                            "assetType", "cardCode", "cardSecret", "voucherCode", "voucherUrl"
+                        }) {
+                    string(payload, field);
+                }
+                String declared = string(payload, "assetType");
+                if (declared != null && !declared.equals(asset.getAssetType()))
+                    throw new IllegalArgumentException("资产类型不一致");
+                switch (FulfillmentType.valueOf(asset.getAssetType())) {
+                    case CARD_CODE_SECRET -> {
+                        String code = string(payload, "cardCode"),
+                                secret = string(payload, "cardSecret");
+                        if (blank(code) && blank(secret))
+                            throw new IllegalArgumentException("缺少交付值");
+                        dto.setCardCode(code);
+                        dto.setCardSecret(secret);
+                    }
+                    case VOUCHER_CODE -> dto.setVoucherCode(alias(payload, "voucherCode"));
+                    case VOUCHER_URL -> dto.setVoucherUrl(alias(payload, "voucherUrl"));
+                    default -> throw new IllegalArgumentException("不支持资产类型");
+                }
+                // 任一新schema标记出现均严格验证，禁止坏新载荷降级为旧资产。
+                // 设计：docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#72-task7授权查询与有效期展示契约。
+                if (payload.has("payloadSchemaVersion") || payload.has("supplierPayload")) {
+                    var card =
+                            new HuashengType201AssetCodec()
+                                    .readStoredPayload(
+                                            plaintext,
+                                            asset.getSequenceNo(),
+                                            asset.getAssetType(),
+                                            asset.getExternalAssetId(),
+                                            asset.getValidFrom(),
+                                            asset.getValidUntil());
+                    dto.setValidTimeRaw(card.validTimeRaw());
+                    dto.setValidTimeState(card.validTimeState());
+                    // 附加凭证只来自严格验证的受保护原字段；设计：2026-10-29-huasheng-seven-card-delivery-design.md §5。
+                    dto.setSupplierCardType(card.supplierCardType());
+                    dto.setCheckCode(card.checkCode());
+                    dto.setUrlPass(card.urlPass());
+                }
             }
             dto.setAssetNo(asset.getAssetNo());
             dto.setSequenceNo(asset.getSequenceNo());
             dto.setAssetType(asset.getAssetType());
             dto.setMaskedValue(asset.getMaskedValue());
             dto.setValidFrom(offset(asset.getValidFrom()));
-            dto.setValidUntil(offset(asset.getValidUntil()));
+            if (!cardshop) dto.setValidUntil(offset(asset.getValidUntil()));
             dto.setLifecycleStatus(
                     FulfillmentAssetStatus.fromCode(asset.getLifecycleStatus()).name());
             log.debug(

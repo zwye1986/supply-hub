@@ -93,6 +93,7 @@ public class ConnectorValidationService {
                         .anyMatch(chars -> chars == null || chars.length == 0)) {
                     throw new IllegalStateException("Credential material is incomplete");
                 }
+                metadata.validateCredentialMaterial(values);
             } finally {
                 values.values().forEach(chars -> { if (chars != null) java.util.Arrays.fill(chars, '\0'); });
             }

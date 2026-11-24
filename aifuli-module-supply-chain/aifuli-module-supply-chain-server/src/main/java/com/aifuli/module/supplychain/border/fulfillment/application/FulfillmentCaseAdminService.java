@@ -6,6 +6,8 @@ import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengExecutionPermit;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengFlowTrigger;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengStableFailureReason;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCaseService;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.BOrderDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentCaseActionDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentExceptionCaseDO;
@@ -137,6 +139,8 @@ public class FulfillmentCaseAdminService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<FulfillmentCaseRetakeExecutionService> retakeService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<CardshopCaseService> cardshopCases;
 
     // ==================== 查询（只读，不外呼） ====================
 
@@ -153,7 +157,8 @@ public class FulfillmentCaseAdminService {
                                  String orderNo, Short orderStatus, String businessStage,
                                  FundDispositionSummary fundDisposition,
                                  String latestActionNo, String latestActionStatus, String latestVerifyConclusion,
-                                 boolean canVerify, boolean canConfirmFailure) {
+                                 boolean canVerify, boolean canConfirmFailure,
+                                 @com.fasterxml.jackson.annotation.JsonUnwrapped CardshopCaseService.SupplierStatus cardshop) {
     }
 
     public CaseDetailView getCaseDetail(String caseNo) {
@@ -190,7 +195,8 @@ public class FulfillmentCaseAdminService {
                 latestAction != null ? latestAction.getActionNo() : null,
                 latestAction != null ? latestAction.getExecutionStatus() : null,
                 latestAction != null ? latestAction.getVerifyConclusion() : null,
-                canVerify, canConfirmFailure);
+                canVerify, !isCardshop(ctx) && canConfirmFailure,
+                isCardshop(ctx) ? cardshopCases.getObject().status(ctx.latestOperation(), ctx.bOrder(), canVerify) : null);
     }
 
     private static String fundStatusName(short status) {
@@ -207,7 +213,8 @@ public class FulfillmentCaseAdminService {
                                  String verifyConclusion, String externalSupplierStatus,
                                  Integer validNotCreatedCount, LocalDateTime freshUntil,
                                  Long actualCaseVersion, Long actualGeneration,
-                                 String completionSummary, LocalDateTime createdAt, LocalDateTime updatedAt) {
+                                 String completionSummary, LocalDateTime createdAt, LocalDateTime updatedAt,
+                                 @com.fasterxml.jackson.annotation.JsonUnwrapped CardshopCaseService.SupplierStatus cardshop) {
     }
 
     public CaseActionView getAction(String caseNo, String actionNo) {
@@ -216,14 +223,18 @@ public class FulfillmentCaseAdminService {
         if (action == null || !Objects.equals(action.getCaseId(), ctx.caseDo().getId())) {
             throw new IllegalArgumentException("Case action does not exist: " + actionNo);
         }
-        return toActionView(action);
+        return isCardshop(ctx) ? toActionView(action, cardshopCases.getObject().actionStatus(action)) : toActionView(action);
     }
 
     static CaseActionView toActionView(FulfillmentCaseActionDO action) {
+        return toActionView(action, null);
+    }
+
+    public static CaseActionView toActionView(FulfillmentCaseActionDO action, CardshopCaseService.SupplierStatus cardshop) {
         return new CaseActionView(action.getActionNo(), action.getCommandType(), action.getExecutionStatus(),
                 action.getVerifyConclusion(), action.getExternalSupplierStatus(), action.getValidNotCreatedCount(),
                 action.getFreshUntil(), action.getActualCaseVersion(), action.getActualGeneration(),
-                action.getCompletionSummary(), action.getCreatedAt(), action.getUpdatedAt());
+                action.getCompletionSummary(), action.getCreatedAt(), action.getUpdatedAt(), cardshop);
     }
 
     // ==================== 核实受理（HTTP 成功只表示命令已受理） ====================
@@ -236,6 +247,7 @@ public class FulfillmentCaseAdminService {
     public CaseActionView submitVerify(VerifySubmitCommand command) {
         Objects.requireNonNull(command, "command is required");
         var ctx = loadCaseContext(command.caseNo());
+        if (isCardshop(ctx)) return cardshopCases.getObject().submit(command);
         requireHuashengCard(ctx, "verify");
         byte[] fingerprint = fingerprint(command.actorId(), VERIFY_ORIGIN, command.caseNo(),
                 ctx.bOrder().getBOrderNo(), ctx.latestOperation().getOperationNo(),
@@ -679,6 +691,10 @@ public class FulfillmentCaseAdminService {
         if (!com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderType.CARD.name().equals(ctx.order().getOrderType())) throw new IllegalArgumentException("仅支持 CARD 原单");
     }
 
+    private static boolean isCardshop(CaseContext ctx) {
+        return Objects.equals(ctx.latestOperation().getCheckpointSchemaVersion(), CardshopCheckpointCodec.STORED_SCHEMA_VERSION);
+    }
+
     private HuashengCheckpoint decryptCheckpoint(CaseContext ctx) {
         var operation = ctx.latestOperation();
         var binding = new HuashengCheckpoint.Binding(ctx.bOrder().getId(), ctx.bOrder().getBOrderNo(),
@@ -699,7 +715,7 @@ public class FulfillmentCaseAdminService {
     }
 
     /** 命令指纹：绑定真实 actor、命令类型、Case／原单身份及全部业务参数（设计 §6.3）。 */
-    static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
+    public static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
                                       String operationNo, Long expectedCaseVersion, Long expectedGeneration,
                                       String verifyActionNo, String reason) {
         String canonical;
