@@ -1,7 +1,7 @@
 # 电影可选定价模板、项目实时公式与 QLExpress 重构设计
 
-> **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径）
-> **状态**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
+> **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径；2026-11-24 边界修订：确立「标准定价/卡券零侵入」红线）
+> **状态**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并约定双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
 > **关联文档**：
 > - 业务实现方案：[电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md)
 > - 重构任务清单：[2026-11-23-movie-pricing-template-refactor.md](../plans/2026-11-23-movie-pricing-template-refactor.md)
@@ -24,7 +24,7 @@
 | 选品准入 | **无模板即可选品**；不依赖采购商上级模板，不存在行内改价隐式发模板；项目按快/慢票 `listing` 独立维护实时基础公式 |
 | 规则形态 | 模板为可选能力；支持按 `priority` 排序的多条 `QLExpress 4` 规则（`PRESET` 预设表单 + `EXPRESSION` 手写表达式），允许空规则集、全国 `true` 规则非必填 |
 | 场次起价 | 保留 `standardSalePriceYuan` 原义，补传 `platformSkuCode` 并实时按唯一规则逐区算价与利润隐藏，输出脱敏项目最低可售单票起价 `projectSalePriceYuan` |
-| 内核复用 | 规则计算内核（`tradecore.catalog.pricing.rule`）按多场景纯域设计，预留点餐（`DINING`）、景区门票（`SCENIC_TICKET`）扩展口；物理表本期只建电影专用表 |
+| 内核复用 | 规则计算内核与动态场景金额计算器均收口于 `tradecore.catalog.pricing.rule` 纯域，预留点餐（`DINING`）、景区门票（`SCENIC_TICKET`）扩展口；**严禁修改标准定价 `GenericPricingCalculator` 及卡券标品主流程**；物理表本期只建电影专用表 |
 
 ### 1.2 四条已拍板核心业务口径
 
@@ -48,7 +48,10 @@
 ### 1.3 进程边界、模块边界与 ArchUnit 约束
 
 - **双进程隔离**：`aifuli-module-supply-chain-server` 独立维护商品目录、项目基础公式、电影模板与规则计算；`aifuli-module-movie-server` 独立维护城市/影院/影片/排期与供应商原始价格事实。两进程严禁跨库访问，仅通过 `aifuli-module-movie-api` 的显式注册 Feign 通信（供应链 `RpcConfiguration` 显式注册 `MovieBrowseApi` 与新增的 `MoviePricingFactApi`）。
-- **纯计算内核隔离**：新增包 `com.aifuli.module.supplychain.tradecore.catalog.pricing.rule` 为多场景纯领域计算内核，在 `SupplyChainModuleArchitectureTest` 中新增门禁规则 `pricing_rule_kernel_is_pure`：禁止依赖 `org.springframework..`、`org.apache.ibatis..`、`com.baomidou..`、`..dal..`、`..integration..`、`..interfaceapi..`、`com.aifuli.module.movie..`、`feign..`、`jakarta.servlet..`。
+- **标准定价零侵入与双向纯域隔离**：
+  - 规则内核包 `com.aifuli.module.supplychain.tradecore.catalog.pricing.rule` 同时承载 `T03` QLExpress 规则执行器与 `T04` 动态场景纯金额后处理器（`DynamicPricingAmountCalculator` 及包内独立值对象），受 `SupplyChainModuleArchitectureTest.pricingRuleKernelIsPure` 约束，仅允许依赖 `java.lang..`、`java.math..`、`java.util..`、`com.alibaba.qlexpress4..` 与自身包（天然禁止反向依赖标准定价 `GenericPricingCalculator`、`org.springframework..`、`org.apache.ibatis..`、`com.baomidou..`、`..dal..`、`..integration..`、`..interfaceapi..`、`com.aifuli.module.movie..`、`feign..`、`jakarta.servlet..`）。
+  - 新增门禁 `SupplyChainModuleArchitectureTest.standardPricingDoesNotDependOnRuleKernel`：标准定价包 `..tradecore.catalog.pricing`（卡券/标品，不含 `pricing.rule` 子包）严禁依赖 `..tradecore.catalog.pricing.rule..` 或 `com.alibaba.qlexpress4..`。
+  - **零侵入红线**：本次重构**严禁修改 `GenericPricingCalculator.java`、`GenericBatchPricingService.java`、`StandardPricingQuoteService.java`** 等标准定价代码；`T08` 触及全品类选品入口时仅允许调整既有的电影隔离分支（`isMovieSku`），严禁修改卡券/标品选品、定价与锁序逻辑。
 - **管理端权限门禁**：`MoviePricingAdminController` 及所有管理端 HTTP 映射保持方法级 `@PreAuthorize`，继续复用已有功能权限 `supply-chain:movie-pricing:query` 与 `supply-chain:movie-pricing:update`（对应 `SupplyChainAdminPermissions.MOVIE_PRICING_QUERY_EXPRESSION` / `MOVIE_PRICING_UPDATE_EXPRESSION`），不新增表级数据权限，不跨库写 `system_*`。
 
 ---
@@ -182,7 +185,7 @@ CREATE TABLE sc_movie_project_pricing_version (
    ```
    - 序列化/反序列化使用严格独立 `ObjectMapper`（禁用未知字段、禁止重复键、禁止枚举数字与标量隐式强转）。
 2. **`params_json`（仅 `PRESET` 模式非空）**：保存校验归一化后的扁平 `cfg*` 参数对象；读取时按 `presetCode + presetVersion` 声明的精确类型解码为 `String` / `Long` / `BigDecimal`（绝不转成 `Double`）。
-3. **`pricing_config_json`（`sc_movie_project_pricing_version`，`schema_version = 1`）**：保存完整五组 `GenericPricingCalculator.PricingConfig`。电影基础公式约束：`distributionRule` 与 `salesRule` 仅允许 `mode = DIRECT_MARKET_PRICE` 或 `mode = CUSTOM` 且 `base = MARKET_PRICE`（禁止 `SUGGESTED_SALE_PRICE` 与 `SUPPLY_PRICE`，成本加价规则统一通过模板表达）。
+3. **`pricing_config_json`（`sc_movie_project_pricing_version`，`schema_version = 1`）**：保存完整五组动态基础定价配置 JSON（字段结构与 §8 管理端 JSON 契约同构，由 `tradecore.catalog.pricing.rule` 动态定价组件独立校验与求值，不修改 `GenericPricingCalculator`）。电影基础公式约束：`distributionRule` 与 `salesRule` 仅允许 `mode = DIRECT_MARKET_PRICE` 或 `mode = CUSTOM` 且 `base = MARKET_PRICE`（禁止 `SUGGESTED_SALE_PRICE` 与 `SUPPLY_PRICE`，成本加价规则统一通过模板表达）。
 4. **严格不污染标品表**：基础公式不写入 `sc_project_listing.current_version_id`、`sc_project_listing_version`、`sc_project_sku_pricing`，也不落盘任何场次计算结果或临时报价。
 5. **多场景持久化策略**：代码内核通用化、物理表本期仅建电影专用表，不为尚未定版的点餐或景区强行合表。
 
@@ -192,7 +195,7 @@ CREATE TABLE sc_movie_project_pricing_version (
 
 ### 3.1 `request / input / output` 三域上下文与多场景扩展点
 
-公共规则计算内核位于 `com.aifuli.module.supplychain.tradecore.catalog.pricing.rule`，不依赖 Spring/MyBatis/DAL/RPC，服务单一规则用途 `PRICING`：
+公共规则计算内核位于 `com.aifuli.module.supplychain.tradecore.catalog.pricing.rule`，同时承接 `T03` QLExpress 规则求值与 `T04` Java 统一动态金额后处理（`DynamicPricingAmountCalculator` 及独立值对象），整体不依赖 `GenericPricingCalculator`、Spring、MyBatis、DAL 或 RPC，服务单一规则用途 `PRICING`：
 
 ```mermaid
 flowchart LR
@@ -370,6 +373,7 @@ flowchart LR
 - **分销/项目商品列表回显**：
   - `BuyerProductQueryService`：`moviePricing` 改为返回可选的采购商模板摘要（未发布模板时 `effectiveTemplate = null`，正常返回不报错）。
   - `ProjectListingQueryService`：`moviePricing` 改为返回 `ProjectListingMoviePricingView`（明确列出 `baseFormulaConfigured`、`baseFormulaVersionNo`、`baseFormulaConfig`、`effectiveTemplateSource`、`projectTemplate`、`effectiveTemplate`，无模板无基础公式时均正常展示）。
+- **标准商品零侵入边界**：采购商/项目选品入口（`T08`）仅调整已有电影 `isMovieSku` 隔离分支及电影专属可选字段 `movieBasePricing`，严禁修改卡券/标品选品、定价与并发锁序逻辑。
 
 ### 4.4 本地事务与并发防死锁锁序规范
 
@@ -390,11 +394,12 @@ flowchart LR
 
 1. **两种单票原始值来源（均产出 `BigDecimal` 人民币元）**：
    - **模板规则来源**：`QLExpress 4`（`precise(true)`）分别执行 `distributionPriceExpression` 和 `salesPriceExpression`，仅接受数值结果转为 `BigDecimal`（拒绝字符串/布尔/`null`/`NaN`/`Infinity`）。
-   - **项目基础公式来源**：Java 按 `PricingConfig.distributionRule` / `salesRule` 实时计算：
+   - **项目基础公式来源**：Java 按动态五组配置 `DynamicPricingConfig`（JSON 字段结构与 §8 管理端契约同构）的 `distributionRule` / `salesRule` 实时计算：
      - `DIRECT_MARKET_PRICE`：直接返回 `marketPrice`（元）；
      - `CUSTOM`（`base = MARKET_PRICE`）：`baseYuan.multiply(percentage).divide(100)` 后按 `operator` 与 `operand` 运算（`DIVIDE` 固定 12 位小数 `HALF_UP`）。`percentage`（如 `95`）只除以一次 `100`，绝不重复换算。
-2. **舍入前负值强制拦截（修补 `GenericPricingCalculator.toCents`）**：
-   - **必须先检查原始元值 `rawYuan.signum() < 0`**，若严格小于 0（例如 `-0.001` 元）直接抛出非法金额异常（映射为 `MOVIE_PRICING_EXECUTION_FAILED` / 标品 `IllegalArgumentException`），**严禁先 `HALF_UP` 舍入成 `0` 分后放行**。
+2. **动态场景独立纯金额计算器与舍入前负值强制拦截（不修改 `GenericPricingCalculator`）**：
+   - 在纯领域包 `tradecore.catalog.pricing.rule` 新增独立纯金额计算器 `DynamicPricingAmountCalculator` 及包内独立不可变值对象（`DynamicFormulaRule`、`DynamicServiceFeeRule`、`DynamicHideRule`、`DynamicTaxMetadata`、`DynamicPricingConfig` 等，JSON 字段与 §8 管理端契约完全同构），供电影及后续点餐/景区门票复用；**标准定价 `GenericPricingCalculator.java` 保持原封不动、一行不改**（卡券标品不受影响）；`T05`/`T10` 切换旧 `MoviePricingService` / `MoviePricingAdminController` 时，同步将电影侧算价与配置校验迁移至动态金额计算器。
+   - **必须先检查原始元值 `rawYuan.signum() < 0`**，若严格小于 0（例如 `-0.001` 元）直接抛出非法金额异常（映射为 `MOVIE_PRICING_EXECUTION_FAILED`），**严禁先 `HALF_UP` 舍入成 `0` 分后放行**。
    - 非负原始元值按 `rawYuan.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact()` 转为精确 `long` 人民币分（防止超 `Long.MAX_VALUE` 静默溢出）。
    - 合法算出的 `0.00` 元（`0` 分）仍必须继续走供应成本依赖校验与利润隐藏判定。
 
@@ -1381,11 +1386,11 @@ flowchart LR
 
 | 文件 | 改造要点 | 对应任务 |
 | --- | --- | --- |
-| `tradecore/catalog/pricing/GenericPricingCalculator.java` | 在 `toCents(BigDecimal)` 中补齐**舍入前负值校验**（先判 `yuan.signum() < 0` 再 `setScale(0, HALF_UP)`），抽出电影与标品共用的纯金额/利润/服务费组件 | `T04` |
-| `tradecore/catalog/application/BuyerProductSelectionBatchTransactionalWorker.java` | 删除 `moviePricingService.onBuyerProductSelected(...)`；电影行若传 `pricingOverrides` 直接拒绝 `MOVIE_PRICING_USE_TEMPLATE`，纯选品直接落 `BuyerProductDO` | `T08` |
-| `tradecore/catalog/application/ProjectListingCommandService.java` | 删除 `requireBuyerTemplate` 强制循环与 `onProjectProductSelected`；`ListingLine` 新增可选 `movieBasePricing` 同事务落库基础公式；拒绝电影行传旧 `pricingOverrides` | `T08` |
+| `tradecore/catalog/pricing/rule/`（新增 `DynamicPricingAmountCalculator` 及配套纯值对象） | **零修改 `GenericPricingCalculator.java`**；在纯领域包独立实现两种单价来源、舍入前负值校验、单区/跨区汇总防溢出、整单一次服务费与逐区利润隐藏，供电影及后续点餐/景区复用 | `T04` |
+| `tradecore/catalog/application/BuyerProductSelectionBatchTransactionalWorker.java` | 仅调整既有电影 `isMovieSku` 隔离分支，严禁修改卡券/标品分支：删除 `moviePricingService.onBuyerProductSelected(...)`；电影行若传 `pricingOverrides` 直接拒绝 `MOVIE_PRICING_USE_TEMPLATE`，纯选品直接落 `BuyerProductDO` | `T08` |
+| `tradecore/catalog/application/ProjectListingCommandService.java` | 仅调整既有电影 `isMovieSku` 隔离分支，严禁修改卡券/标品分支：删除 `requireBuyerTemplate` 强制循环与 `onProjectProductSelected`；`ListingLine` 新增可选 `movieBasePricing` 同事务落库基础公式；拒绝电影行传旧 `pricingOverrides` | `T08` |
 | `interfaceapi/admin/BuyerAdminController.java`、`ProjectAdminController.java` | 清理旧注释中“选品生成采购商模板/复制上级模板”表述；`ProjectProductItemReqVO` 新增可选 `movieBasePricing` | `T08` / `T10` |
-| `tradecore/catalog/application/BuyerProductQueryService.java`、`ProjectListingQueryService.java` | 升级 `moviePricing` 投影，无采购商模板和无基础公式时正常分页展示真实状态，不再抛出 `MOVIE_PRICING_PARENT_REQUIRED` | `T08` |
+| `tradecore/catalog/application/BuyerProductQueryService.java`、`ProjectListingQueryService.java` | 仅调整既有电影 `isMovieSku` 隔离分支，严禁修改卡券/标品分支：升级 `moviePricing` 投影，无采购商模板和无基础公式时正常分页展示真实状态，不再抛出 `MOVIE_PRICING_PARENT_REQUIRED` | `T08` |
 | `interfaceapi/open/movie/ProjectMovieBrowseController.java`、`integration/movie/MovieBrowseForwardService.java` | 两个排期/场次入口补必填 `platformSkuCode`，接 `MoviePricingFactApi` + `MoviePricingDecisionService`（`ExplainMode.NONE`），返回脱敏 `ProjectScheduleView` | `T11` |
 | `framework/rpc/config/RpcConfiguration.java` | 显式注册 `MoviePricingFactApi.class` | `T09` / `T11` |
 | `aifuli-module-movie-server`（`MovieSecurityConfiguration.java`、`MovieBrowseScheduleRepository.java` 等） | 登记 `/rpc-api/movie/pricing-facts/**` 精确 POST 路径，实现同源分区/顶层价格事实批量查询 | `T09` |
@@ -1401,8 +1406,8 @@ flowchart LR
 ## 10. 自动化验证门禁与实施衔接
 
 按仓内规范与任务清单 `T13` 要求，后续实现须通过供应链四类自动化门禁（仅跳过供应链以外模块单测）：
-1. **`*Test`（纯逻辑单测）**：QLExpress 4 沙箱/AST 白名单/条件禁止价格变量/`divideMoney`/并发与缓存上限、`MoviePricingAmountBoundaryTest`（含 `10.005 × 3 = 30.03`、`-0.001` 舍入前拒、跨区 3 张 `190.89`、阈值边界与溢出）、`GenericPricingCalculatorTest` 标品回归。
+1. **`*Test`（纯逻辑单测）**：QLExpress 4 沙箱/AST 白名单/条件禁止价格变量/`divideMoney`/并发与缓存上限、`DynamicPricingAmountCalculatorTest`（验证动态场景独立金额计算器全边界，确保 `GenericPricingCalculator.java` 保持零修改）、`MoviePricingAmountBoundaryTest`（含 `10.005 × 3 = 30.03`、`-0.001` 舍入前拒、跨区 3 张 `190.89`、阈值边界与溢出）。
 2. **`*IntegrationTest`（Maven profile `supply-chain-integration`）**：真实 MySQL 完整 Liquibase（含 `073` 五表）、`MoviePricingSchemaIntegrationTest`、`MoviePricingServiceIntegrationTest`（选品解耦、并发发布冲突、版本隔离、基础公式独立升级与混合选品回滚）。
 3. **`*ContractTest`**：`MoviePricingAdminContractTest`（权限拦截、元/分转换、`/preview` `TRACE` 响应、旧 `/national` 已 404/移除）、`ProjectMovieBrowseHttpContractTest`（`platformSkuCode` 校验、脱敏断言零成本/零脚本泄露）。
-4. **`SupplyChainModuleArchitectureTest`**：验证 `tradecore.catalog.pricing.rule` 纯域无 Spring/MyBatis/DAL/RPC 依赖、管理端所有 HTTP 映射具备 `@PreAuthorize`、供应链不依赖 `movie-server` 实现包。
+4. **`SupplyChainModuleArchitectureTest`**：验证双向隔离门禁（`pricingRuleKernelIsPure`：规则内核与动态金额计算器无标准定价/Spring/MyBatis/DAL/RPC 依赖；`standardPricingDoesNotDependOnRuleKernel`：标准定价包无规则内核与 QLExpress 依赖）、管理端所有 HTTP 映射具备 `@PreAuthorize`、供应链不依赖 `movie-server` 实现包。
 5. **性能与联调留证**：实测冷解析、热执行、多规则匹配及当前页多区批算 P95/P99 与内存（对比 `NONE` 与 `TRACE`），联调与验收结果按配置检查、自动化测试、实机供给、前端联调分开记入 `docs/集成测试.md`。
