@@ -162,15 +162,19 @@ flowchart LR
 - **目标**：写一个不依赖 Spring 和数据库的纯计算模块，用 `QLExpress 4` 安全、快速地跑定价规则；本期给电影用，同时预留好扩展口，以后点餐、景区门票直接复用。
 - **涉及范围**：新增纯领域包 `tradecore.catalog.pricing.rule`、架构测试 `SupplyChainModuleArchitectureTest`；详见业务方案 §9.1–§9.4。
 - **具体工作**：
-  - [ ] **搭建三层数据结构与多场景扩展口**：定义 `PricingRequest`、`PricingFactInput`、`PricingOutput`（拆开价格结果 `PricingArtifact` 与计算过程 `PricingExplanation`、`ExplainMode`）；定义场景枚举 `PricingScene`（预留 `MOVIE / DINING / SCENIC_TICKET`）、分两级声明的 `PricingSceneSchema`（**条件可用变量** vs **价格公式可用变量**）和 `FactLoader` 接口。
-  - [ ] **封装安全的 QLExpress 4 执行器**：锁定使用 `com.alibaba:qlexpress4:4.1.4`，开启十进制高精度 `precise(true)` 和默认隔离模式；仅开放对应位置白名单变量、本条 `cfg*` 参数、基本算术/比较/布尔/括号/三元运算，以及自研纯函数 `divideMoney(left, right)`（固定 12 位小数、`HALF_UP`、除数不能为 0；禁用普通 `/`）。
-  - [ ] **做实语法校验和运行保护**：在解析树层面校验语法、变量位置白名单（**强制拦住在 `conditionExpression` 里写 `marketPrice` 或 `supplyPrice`**）及禁用写法（不能只靠正则过滤）；把单表达式长度（4096）、嵌套深度（32 层）、单版本规则数（100 条）、单表达式超时预算（20ms）做成可配置上限。
-  - [ ] **实现场次级首条命中与多分区复用求值**：按 `priority` 从小到大只用条件白名单变量匹配，遇到第一个 `true` 即锁定本场次/本单的**唯一 1 条规则**，再把这条规则的两条单价表达式依次代入每个价格区求原始单价（选模板归 `T07`，舍入归 `T04`）；每条规则单独叠加自己的 `cfg*` 参数，禁止覆盖事实字段、禁止改写输出。
-  - [ ] **控制编译缓存与过程开销**：按“模板版本 + 引擎策略版本”建有上限的缓存，淘汰时释放旧 Runner；草稿试算单独跑，不塞进公共缓存；`ExplainMode.NONE` 时不创建任何规则跳过记录对象。
-  - [ ] **加上架构守护测试**：在 `SupplyChainModuleArchitectureTest` 里限制 `tradecore.catalog.pricing.rule` 不能引入 Spring、MyBatis、DAL 或任何 RPC 依赖。
+  - [x] **搭建三层数据结构与多场景扩展口**：定义 `PricingRequest`、`PricingFactInput`、`PricingOutput`（拆开价格结果 `PricingArtifact` 与计算过程 `PricingExplanation`、`ExplainMode`）；定义场景枚举 `PricingScene`（预留 `MOVIE / DINING / SCENIC_TICKET`）、分两级声明的 `PricingSceneSchema`（**条件可用变量** vs **价格公式可用变量**）和 `FactLoader` 接口。
+  - [x] **封装安全的 QLExpress 4 执行器**：锁定使用 `com.alibaba:qlexpress4:4.1.4`，开启十进制高精度 `precise(true)` 和默认隔离模式；仅开放对应位置白名单变量、本条 `cfg*` 参数、基本算术/比较/布尔/括号/三元运算，以及自研纯函数 `divideMoney(left, right)`（固定 12 位小数、`HALF_UP`、除数不能为 0；禁用普通 `/`）。
+  - [x] **做实语法校验和运行保护**：在解析树层面校验语法、变量位置白名单（**强制拦住在 `conditionExpression` 里写 `marketPrice` 或 `supplyPrice`**）及禁用写法（不能只靠正则过滤）；把单表达式长度（4096）、嵌套深度（32 层）、单版本规则数（100 条）、单表达式超时预算（20ms）做成可配置上限。
+  - [x] **实现场次级首条命中与多分区复用求值**：按 `priority` 从小到大只用条件白名单变量匹配，遇到第一个 `true` 即锁定本场次/本单的**唯一 1 条规则**，再把这条规则的两条单价表达式依次代入每个价格区求原始单价（选模板归 `T07`，舍入归 `T04`）；每条规则单独叠加自己的 `cfg*` 参数，禁止覆盖事实字段、禁止改写输出。
+  - [x] **控制编译缓存与过程开销**：按“模板版本 + 引擎策略版本”建有上限的缓存，淘汰时释放旧 Runner；草稿试算单独跑，不塞进公共缓存；`ExplainMode.NONE` 时不创建任何规则跳过记录对象。
+  - [x] **加上架构守护测试**：在 `SupplyChainModuleArchitectureTest` 里限制 `tradecore.catalog.pricing.rule` 不能引入 Spring、MyBatis、DAL 或任何 RPC 依赖。
 - **怎么算完成**：
   - 规则安全：条件没返回布尔直接报错；条件里写 `marketPrice` 或 `supplyPrice` 在校验期直接拒绝；未知变量、跨场景变量、赋值、循环、反射、调方法、普通 `/` 全部拦掉。
   - 异常与并发：超时、除零、结果类型不对都明确报错（绝不转成 `false` 当未命中）；验证多条规则同名 `cfg*` 互不串、多线程并发不串数据、缓存有上限、`NONE` 模式无额外轨迹分配。
+
+**2026-11-24 T03 内核验收通过。** 规则引擎 56 项、配置装配 1 项、供应链架构 34 项全部通过，合计 91/91，跳过 0 项。样例 B 两个分区分别得到分销／销售原始单价 53／57 元、70／75 元。[T03 验收记录](../../集成测试.md#movie-pricing-t03-verify)
+
+**2026-11-24 非阻塞意见补正。** 统一公共上下文的空规则参数处理、补齐外部分区事实校验，并支持加减号前单变量分组内部换行；新增对应回归用例。三元表达式意见经锁定版本解析器核实不成立，保留既有深度保护。以上 91/91 是补正前的验收记录；本轮未运行构建或重新编译测试，补正后的自动化门禁为 **NOT_RUN**，详见同一验收记录。
 
 ---
 

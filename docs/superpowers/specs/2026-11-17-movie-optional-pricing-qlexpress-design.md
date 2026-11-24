@@ -1,7 +1,7 @@
 # 电影可选定价模板、项目实时公式与 QLExpress 重构设计
 
 > **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径；2026-11-24 边界修订：确立「标准定价/卡券零侵入」红线）
-> **状态**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并约定双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
+> **状态**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并新增双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
 > **关联文档**：
 > - 业务实现方案：[电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md)
 > - 重构任务清单：[2026-11-23-movie-pricing-template-refactor.md](../plans/2026-11-23-movie-pricing-template-refactor.md)
@@ -223,6 +223,8 @@ flowchart LR
 | `PricingFactInput` | `input` 域：只读 `scene`、`conditionFacts`（仅 `CONDITION_AND_PRICE` 标量）、不可变 `zones`（每区 `area`、`seatCount`、`marketPrice`、`supplyPrice` 及不进表达式的内部供给标识 `offerKey`）；提供 `conditionContextWithRuleParams(ruleParams)` 与 `priceContextWithRuleParams(zone, ruleParams)`，严禁 `ruleParams` 覆盖任何事实键 |
 | `PricingOutput` | `output` 域：由 Java 独占构造，拆分为 `PricingArtifact artifact` 与 `@Nullable PricingExplanation explanation`，表达式无法访问或修改 |
 
+`PricingRule` 构造与上述两个公共上下文方法统一将 `ruleParams=null` 视为无参数，并冻结为空 Map；非空参数仍须通过 `cfg*` 命名和标量类型校验。`priceContextWithRuleParams` 接受非空分区，不要求该分区属于当前 `zones`，但投影前必须按当前场景复检金额非负、精度和可空约束，防止外部新建分区绕过输入校验。引擎包内的上下文方法仅接受构造时已校验的 `zones` 和已冻结规则，保留不重复校验的计算路径。
+
 ### 3.2 产物与分级解释分离（`ExplainMode`）
 
 | `ExplainMode` | 适用入口 | `PricingArtifact`（交易与展示产物） | `PricingExplanation`（诊断过程明细） |
@@ -298,6 +300,18 @@ flowchart LR
   - 按 `(templateVersionId, enginePolicyVersion)` 建有界缓存（LRU/Caffeine），仅缓存不可变已发布版本的预编译与排序规则集；淘汰时释放关联 Runner；**绝不缓存价格结果或可售结论**。
   - 草稿试算（`DRAFT`）使用短生命周期隔离实例执行，绝不写入共享缓存。
   - 每次求值构造独立只读上下文 Map，严禁多线程共享可变上下文。
+
+#### T03 执行与交接
+
+供应链配置层从 `supply-chain.movie.pricing` 绑定上述五项限制，并为电影 Schema 创建一个引擎。场景注册与策略版本由代码持有。草稿校验和试算调用 `compileDraft`，生效版本装载调用 `compilePublished`；两者共用同一校验和预编译路径。已发布版本淘汰时移除缓存对 Runner 的引用，在途调用继续使用自己持有的不可变快照。
+
+编译先以同版本词法器检查解析前的长度、递归嵌套和语句分隔，再对 QLExpress 的单表达式解析树逐节点校验位置、运算、函数及实际语义深度。数值字面量使用十进制整数字面量或定点小数，字符串仅作字面量。两条单价表达式各自记录成本依赖。执行使用协作超时，并在返回前核对单调时钟耗时，覆盖短表达式的最后一段指令。
+
+4.1.4 会将加减号前括起的单一标识符解释为 Java 强制转换，也可能将可用二进制精确表示的小数字面量编译为 `Double`，导致相邻高精度数在比较时被合并。编译器按词法位置消除已声明变量的分组歧义，分组仍计入深度。匹配单变量分组时忽略括号内部的 `NEWLINE` token；移除该组括号时，将组内换行一并替换为等宽空格，避免原本位于括号内的换行变成语句分隔符；组外换行、字符串和未授权标识符保持原样。对会触发浮点提升的常量，使用等值的整数或“整数 × 十进制位值”指令编译。轨迹保留运营原文，字符串内容不参与变换。
+
+锁定版本的三元真分支仅接受基础表达式，嵌套三元须显式加括号；假分支允许无括号右结合链。`true ? false ? 1 : 2 : true ? 3 : 4` 在原生解析阶段即非法，不能作为深度 2 的合法边界；合法写法 `true ? (false ? 1 : 2) : true ? 3 : 4` 按“外层三元 + 分组 + 内层三元”计为深度 3。解析前递归保护与解析后的实际 AST 深度检查均保留，不能在每个冒号处简单递减深度，否则会削弱右结合链的解析保护。
+
+内核产物包含命中规则编码、分区定位和两项未舍入元值。未命中时返回空分区结果，由 T07 决定兜底。某条单价公式静态依赖成本且该区成本为空或零时，仅该公式的原始单价为空。T04/T07 基于这些结果补齐最终交易金额、状态与版本来源。输入或规则无效与求值失败分开抛出，由电影入口按 §4.2、§6.1 转换业务错误码。
 
 ---
 
