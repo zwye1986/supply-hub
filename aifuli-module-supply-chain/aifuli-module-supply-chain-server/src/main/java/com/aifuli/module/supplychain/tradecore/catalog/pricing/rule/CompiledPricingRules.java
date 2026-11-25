@@ -116,6 +116,19 @@ public final class CompiledPricingRules {
         return result;
     }
 
+    /**
+     * 只做原文子串查找，无正则与隐式类型转换；未知原串返回 false。
+     * 字段权限与静态关键词由 AST 检查，此处防御运行参数损坏。
+     * 见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#movie-pricing-text-contains。
+     */
+    static boolean containsText(Object... operands) {
+        if (operands == null || operands.length != 2 || !(operands[1] instanceof String keyword)
+                || keyword.isBlank() || operands[0] != null && !(operands[0] instanceof String)) {
+            throw PricingRuleException.failed("containsText 仅接受可空原串和非空白关键词");
+        }
+        return operands[0] instanceof String source && source.contains(keyword);
+    }
+
     /** 受控纯函数，固定十二位小数 HALF_UP；空参、非数值、零除数均终止计算。 */
     static BigDecimal divideMoney(Object... operands) {
         BigDecimal left = decimal(operands[0]);

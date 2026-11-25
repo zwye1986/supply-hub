@@ -20,7 +20,7 @@ import java.util.function.LongSupplier;
  */
 public final class PricingRuleEngine {
     /** 变量、函数或语法策略发生不兼容变化时递增。 */
-    private static final int ENGINE_POLICY_VERSION = 1;
+    private static final int ENGINE_POLICY_VERSION = 2;
     private record CacheKey(long templateVersionId, int enginePolicyVersion) {}
 
     private final PricingScene scene;
@@ -88,7 +88,7 @@ public final class PricingRuleEngine {
         }
     }
 
-    /** 一个版本独占一个使用默认隔离策略的 Runner，仅注册项目的纯除法函数。 */
+    /** 一个版本独占默认隔离 Runner，仅注册纯除法与文本包含函数，参数权限由 AST 保证。 */
     private CompiledPricingRules compile(Long versionId, List<PricingRule> rules) {
         if (rules == null || rules.size() > limits.maxRulesPerVersion() || rules.stream().anyMatch(Objects::isNull)) {
             throw PricingRuleException.invalid("版本规则列表为空值、含空规则或超出条数限制");
@@ -97,6 +97,7 @@ public final class PricingRuleEngine {
         var runner = new Express4Runner(InitOptions.builder().classSupplier(name -> null)
                 .interpolationMode(InterpolationMode.DISABLE).build());
         runner.addVarArgsFunction(PricingExpressionCompiler.DIVIDE_MONEY, CompiledPricingRules::divideMoney);
+        runner.addVarArgsFunction(PricingExpressionCompiler.CONTAINS_TEXT, CompiledPricingRules::containsText);
         var compiled = new ArrayList<CompiledPricingRules.Rule>(sorted.size());
         var codes = new HashSet<String>();
         var priorities = new HashSet<Integer>();
@@ -107,14 +108,14 @@ public final class PricingRuleEngine {
             try {
                 var params = rule.params().keySet();
                 var condition = PricingExpressionCompiler.compile(runner, rule.conditionExpression(),
-                        schema.conditionVariableNames(), params, limits);
+                        schema.conditionVariableNames(), params, schema.textConditionVariableNames(), limits);
                 if (condition.unconditional() && rule != sorted.getLast()) {
                     throw PricingRuleException.invalid("常量 true 规则必须位于最后");
                 }
                 var distribution = PricingExpressionCompiler.compile(runner, rule.distributionPriceExpression(),
-                        schema.priceVariableNames(), params, limits);
+                        schema.priceVariableNames(), params, schema.textConditionVariableNames(), limits);
                 var sales = PricingExpressionCompiler.compile(runner, rule.salesPriceExpression(),
-                        schema.priceVariableNames(), params, limits);
+                        schema.priceVariableNames(), params, schema.textConditionVariableNames(), limits);
                 compiled.add(new CompiledPricingRules.Rule(rule, condition, distribution, sales));
             } catch (PricingRuleException rejected) {
                 throw rejected;

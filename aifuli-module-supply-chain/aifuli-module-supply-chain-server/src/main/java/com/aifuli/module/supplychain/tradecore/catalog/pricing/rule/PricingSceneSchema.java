@@ -30,6 +30,8 @@ public final class PricingSceneSchema {
 
     private final Map<String, PricingVariableSpec> variables;
     private final Set<String> conditionNames;
+    /** 由注册元数据派生，AST 与可视化叶子编译共享同一权限集合。 */
+    private final Set<String> textConditionNames;
 
     /** 公共变量和场景专属变量在注册时合并并检查重名。 */
     PricingSceneSchema(List<PricingVariableSpec> sceneVariables) {
@@ -45,6 +47,8 @@ public final class PricingSceneSchema {
         variables = Map.copyOf(specs);
         conditionNames = variables.values().stream()
                 .filter(spec -> spec.scope() == PricingVariableScope.CONDITION_AND_PRICE)
+                .map(PricingVariableSpec::name).collect(Collectors.toUnmodifiableSet());
+        textConditionNames = variables.values().stream().filter(PricingVariableSpec::textSearchable)
                 .map(PricingVariableSpec::name).collect(Collectors.toUnmodifiableSet());
     }
 
@@ -67,12 +71,27 @@ public final class PricingSceneSchema {
         return conditionNames;
     }
 
+    /** 目录据此为三个原串字段开放 CONTAINS / NOT_CONTAINS，其余字段返回无权限。 */
+    public Set<String> textConditionVariableNames() {
+        return textConditionNames;
+    }
+
+    /** 旧输入可以省略新增可空字段，冻结前补 null，显式未知与缺省的求值语义一致。 */
+    Map<String, Object> completeConditionFacts(Map<String, Object> facts) {
+        validateConditionFacts(facts);
+        Map<String, Object> completed = new LinkedHashMap<>(facts);
+        for (String name : conditionNames) {
+            completed.putIfAbsent(name, null);
+        }
+        return completed;
+    }
+
     /** 价格表达式可以访问当前场景全部事实变量。 */
     public Set<String> priceVariableNames() {
         return variables.keySet();
     }
 
-    /** 校验完整场次事实，额外键、缺键及类型错误均拒绝。 */
+    /** 校验场次事实，拒绝未知键、必填缺失和错型；可空字段允许缺省。 */
     public void validateConditionFacts(Map<String, Object> facts) {
         validateFacts(facts, conditionNames);
     }
@@ -84,7 +103,7 @@ public final class PricingSceneSchema {
 
     /** 已知金额按两位小数精确表示，允许无意义的尾随零。 */
     private void validateFacts(Map<String, Object> facts, Set<String> expected) {
-        if (!facts.keySet().equals(expected)) {
+        if (!expected.containsAll(facts.keySet())) {
             throw new IllegalArgumentException("定价事实字段与场景规格不一致");
         }
         for (String name : expected) {

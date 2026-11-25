@@ -1,7 +1,8 @@
 # 电影可选定价模板、项目实时公式与 QLExpress 重构设计
 
 > **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径；2026-11-24 边界修订：确立「标准定价/卡券零侵入」红线）
-> **状态**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并新增双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
+> **2026-11-25 修订稿。** 文本包含增量已按用户本轮指令执行，结果见 docs/集成测试.md#movie-pricing-text-contains-verify；完整 VISUAL 方案继续待确认。 本文描述 VISUAL/EXPRESSION 目标契约。T02 新列及 T03 完整宽因子/VISUAL 编译验收继续待实施；本轮 141 项通过记录覆盖文本包含增量及受影响回归。T05、事实 RPC、管理端接口及实际页面各按任务排期。
+> **此前记录**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并新增双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
 > **关联文档**：
 > - 业务实现方案：[电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md)
 > - 重构任务清单：[2026-11-23-movie-pricing-template-refactor.md](../plans/2026-11-23-movie-pricing-template-refactor.md)
@@ -22,7 +23,7 @@
 | 维度 | 当前设计定位 |
 | --- | --- |
 | 选品准入 | **无模板即可选品**；不依赖采购商上级模板，不存在行内改价隐式发模板；项目按快/慢票 `listing` 独立维护实时基础公式 |
-| 规则形态 | 模板为可选能力；支持按 `priority` 排序的多条 `QLExpress 4` 规则（`PRESET` 预设表单 + `EXPRESSION` 手写表达式），允许空规则集、全国 `true` 规则非必填 |
+| 规则形态 | 模板为可选能力；支持按 `priority` 排序的多条 `QLExpress 4` 规则（`VISUAL` 可视化条件组 + `EXPRESSION` 手写表达式），允许空规则集、全国 `true` 规则非必填 |
 | 场次起价 | 保留 `standardSalePriceYuan` 原义，补传 `platformSkuCode` 并实时按唯一规则逐区算价与利润隐藏，输出脱敏项目最低可售单票起价 `projectSalePriceYuan` |
 | 内核复用 | 规则计算内核与动态场景金额计算器均收口于 `tradecore.catalog.pricing.rule` 纯域，预留点餐（`DINING`）、景区门票（`SCENIC_TICKET`）扩展口；**严禁修改标准定价 `GenericPricingCalculator` 及卡券标品主流程**；物理表本期只建电影专用表 |
 
@@ -31,7 +32,7 @@
 以下 4 条口径已由业务与架构确认，全部任务（`T02`–`T13`、`H01`）严格遵照执行：
 
 1. **单个排期 / 场次及单笔订单只允许命中唯一 1 条规则（不做价格区间门槛）**：
-   - `conditionExpression` **仅允许使用 5 个场次/订单级变量**（`cityCode`、`cinemaCode`、`filmCode`、`platformSkuCode`、`quantity`），**严禁出现 `marketPrice` 和 `supplyPrice`**（保存草稿与发布时由 AST 校验器直接拒绝）。
+   - `conditionExpression` **仅允许使用 §3.3 注册的 16 个场次/订单级因子**，**严禁出现 `marketPrice` 和 `supplyPrice`**（保存草稿与发布时由 AST 校验器直接拒绝）。
    - `marketPrice` 和 `supplyPrice` 仅允许在 `distributionPriceExpression` 和 `salesPriceExpression` 中使用。
    - 同一场次（浏览）或同一笔订单（含跨价格区选座）绝不会出现 A 区命中规则 1、B 区命中规则 2 的分裂定价。
 2. **跨价格区购票按整单总张数统一命中唯一 1 条规则**：
@@ -66,7 +67,7 @@
 | --- | --- |
 | `sc_movie_pricing_template` | 模板身份（`template_code` 前缀 `MPT_`）、`scope_type`（`BUYER`/`PROJECT`）、`buyer_id`、`project_id`、生成列 `owner_id`、`platform_spu_id`、`current_version_id`、乐观锁 `version`。唯一键 `uk_sc_movie_pricing_template_scope(scope_type, owner_id, platform_spu_id)`。 |
 | `sc_movie_pricing_template_version` | 模板不可变版本（`version_no`、`status`=`DRAFT`/`PUBLISHED`、`published_by`、`published_at`）。**`schema_version` 固定写入 `1`**；应用层拒绝读取 `schema_version != 1` 的损坏记录（抛出 `MOVIE_PRICING_VERSION_INVALID`）。 |
-| `sc_movie_pricing_expression_rule` | 模板版本内的表达式规则列表（`rule_code`、`priority`、`rule_mode`=`PRESET`/`EXPRESSION`、预设编码/版本/参数 JSON、条件/分销/销售三条表达式及附属配置 JSON）。同版本内 `rule_code` 与 `priority` 分别唯一。 |
+| `sc_movie_pricing_expression_rule` | 模板版本内的表达式规则列表（`rule_code`、`priority`、`rule_mode`=`VISUAL`/`EXPRESSION`、可视化结构版本及配置 JSON、条件/分销/销售三条表达式及附属配置 JSON）。同版本内 `rule_code` 与 `priority` 分别唯一。 |
 | `sc_movie_project_pricing` | 项目电影商品基础公式身份，按 `listing_id` 唯一绑定（快慢票 `listing` 各自独立），记录 `current_version_id` 与乐观锁 `version`。 |
 | `sc_movie_project_pricing_version` | 项目电影商品基础公式不可变版本，按 `project_pricing_id + version_no` 唯一，保存完整五组基础定价配置 `pricing_config_json`（`schema_version = 1`）。 |
 
@@ -119,10 +120,9 @@ CREATE TABLE sc_movie_pricing_expression_rule (
     rule_code VARCHAR(64) COLLATE utf8mb4_bin NOT NULL COMMENT '规则业务编码，模板版本内唯一',
     rule_name VARCHAR(128) NOT NULL COMMENT '规则展示名称',
     priority INT NOT NULL COMMENT '规则匹配优先级，正整数，数值越小越先匹配，模板版本内唯一',
-    rule_mode VARCHAR(16) NOT NULL COMMENT '规则录入方式：PRESET预设参数表单，EXPRESSION手写表达式',
-    preset_code VARCHAR(64) COLLATE utf8mb4_bin NULL COMMENT '预设规则编码，PRESET模式必填，EXPRESSION模式为空',
-    preset_version INT NULL COMMENT '预设规则定义版本号，PRESET模式必填且大于等于1，EXPRESSION模式为空',
-    params_json JSON NULL COMMENT '预设参数快照JSON，PRESET模式必填，EXPRESSION模式为空',
+    rule_mode VARCHAR(16) COLLATE utf8mb4_0900_as_cs NOT NULL COMMENT '规则录入方式：VISUAL可视化条件组，EXPRESSION手写表达式',
+    visual_schema_version INT NULL COMMENT '可视化配置结构版本号，VISUAL模式为1，EXPRESSION模式为空',
+    visual_config_json JSON NULL COMMENT '可视化条件组与两项单票公式配置JSON，VISUAL模式为对象，EXPRESSION模式为空',
     condition_expression TEXT NOT NULL COMMENT 'QLExpress条件表达式，返回Boolean，仅允许场次与订单级白名单变量',
     distribution_price_expression TEXT NOT NULL COMMENT 'QLExpress单票分销价表达式，返回数值，单位人民币元',
     sales_price_expression TEXT NOT NULL COMMENT 'QLExpress单票销售价表达式，返回数值，单位人民币元',
@@ -133,8 +133,9 @@ CREATE TABLE sc_movie_pricing_expression_rule (
     UNIQUE KEY uk_sc_movie_expr_rule_priority (template_version_id, priority),
     CONSTRAINT ck_sc_movie_expr_rule_priority CHECK (priority >= 1),
     CONSTRAINT ck_sc_movie_expr_rule_mode CHECK (
-        (rule_mode = 'PRESET' AND preset_code IS NOT NULL AND preset_code <> '' AND preset_version IS NOT NULL AND preset_version >= 1 AND params_json IS NOT NULL)
-        OR (rule_mode = 'EXPRESSION' AND preset_code IS NULL AND preset_version IS NULL AND params_json IS NULL)
+        (rule_mode = 'VISUAL' AND visual_schema_version IS NOT NULL AND visual_schema_version = 1
+         AND visual_config_json IS NOT NULL AND JSON_TYPE(visual_config_json) = 'OBJECT')
+        OR (rule_mode = 'EXPRESSION' AND visual_schema_version IS NULL AND visual_config_json IS NULL)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='电影定价表达式规则';
 
@@ -184,7 +185,8 @@ CREATE TABLE sc_movie_project_pricing_version (
    }
    ```
    - 序列化/反序列化使用严格独立 `ObjectMapper`（禁用未知字段、禁止重复键、禁止枚举数字与标量隐式强转）。
-2. **`params_json`（仅 `PRESET` 模式非空）**：保存校验归一化后的扁平 `cfg*` 参数对象；读取时按 `presetCode + presetVersion` 声明的精确类型解码为 `String` / `Long` / `BigDecimal`（绝不转成 `Double`）。
+2. **`visual_config_json`** 与 `visual_schema_version` 成对存储。v1 根对象字段、互斥模式与编译规则见 §3.4。DDL 拒绝 SQL NULL 组合错误、JSON null、数组及非 v1；应用负责树结构、类型、精度和预算。原始配置和三式同属一个版本，开发期原地修订 073。已执行旧 073 的库不会因文件修改而自动新增字段；T02 用独立空库从头执行 Liquibase 复验，旧版通过记录不能作为新结构证据。
+
 3. **`pricing_config_json`（`sc_movie_project_pricing_version`，`schema_version = 1`）**：保存完整五组动态基础定价配置 JSON（字段结构与 §8 管理端 JSON 契约同构，由 `tradecore.catalog.pricing.rule` 动态定价组件独立校验与求值，不修改 `GenericPricingCalculator`）。电影基础公式约束：`distributionRule` 与 `salesRule` 仅允许 `mode = DIRECT_MARKET_PRICE` 或 `mode = CUSTOM` 且 `base = MARKET_PRICE`（禁止 `SUGGESTED_SALE_PRICE` 与 `SUPPLY_PRICE`，成本加价规则统一通过模板表达）。
 4. **严格不污染标品表**：基础公式不写入 `sc_project_listing.current_version_id`、`sc_project_listing_version`、`sc_project_sku_pricing`，也不落盘任何场次计算结果或临时报价。
 5. **多场景持久化策略**：代码内核通用化、物理表本期仅建电影专用表，不为尚未定版的点餐或景区强行合表。
@@ -201,7 +203,7 @@ CREATE TABLE sc_movie_project_pricing_version (
 flowchart LR
     REQ["1. request 域<br/>PricingRequest（绝不进QL）"] --> LOADER["场景 FactLoader<br/>真实查询 / 试算校验"]
     SCHEMA["PricingSceneSchema<br/>代码注册两级白名单"] -.校验.-> LOADER
-    SCHEMA -.AST白名单.-> ENGINE["QLExpress 4 纯执行器<br/>仅接收 input 与本条 cfg*"]
+    SCHEMA -.AST白名单.-> ENGINE["QLExpress 4 纯执行器<br/>只读取 input 标量"]
     LOADER --> INPUT["2. input 域<br/>PricingFactInput（只读冻结）"]
     INPUT --> ENGINE
     ENGINE --> CALC["Java 统一金额后处理<br/>舍入 / 跨区汇总 / 服务费 / 利润隐藏 / 税务"]
@@ -216,14 +218,14 @@ flowchart LR
 | `PricingExecutionMode` | `LIVE_BROWSE`（线上高频列表）、`LIVE_ORDER`（选座复算/下单验价）、`ADMIN_PREVIEW`（管理端试算） |
 | `ExplainMode` | `NONE` / `SUMMARY` / `TRACE`（详见 §3.2） |
 | `PricingVariableScope` | `CONDITION_AND_PRICE`（条件与价格均可使用）、`PRICE_ONLY`（仅价格表达式可使用，条件表达式严禁引用） |
-| `PricingVariableSpec` | `(String name, Class<?> valueType, PricingVariableScope scope, boolean nullable, String unit, String description)` |
+| `PricingVariableSpec` | 编码、中文名、精确类型、作用域、可空性、单位、数值范围与精度、可用运算符、控件类型（`control`）、远程查找类型（`lookupType`）及枚举字典，详见 §3.3、§7.1 |
 | `PricingSceneSchema` | 按 `PricingScene` 代码级静态注册的不可变变量白名单，提供 `conditionVariableNames()`、`priceVariableNames()`、`validateConditionFacts(Map)`、`validatePriceFacts(Map)` |
 | `FactLoader<P>` | 场景事实装载接口：`PricingFactInput loadAndValidate(PricingRequest<P> request, PricingSceneSchema schema)`；电影场景提供 `MovieRealFactLoader`（仅接收服务端权威 RPC 事实）与 `MoviePreviewFactLoader`（校验管理端模拟输入并完成分→元一次转换） |
 | `PricingRequest<P>` | `request` 域：`scene`、`executionMode`、`explainMode`、`TrustedSubjectContext`（`buyerId / projectId / listingId / listingCode / platformSpuId / platformSkuCode`，其中项目与 listing 字段仅在项目作用域必填）、可选 `overrideTemplateVersionId`（仅 `ADMIN_PREVIEW` 允许非空）、场景定位或模拟载荷 `payload`；**严禁传入 QLExpress** |
 | `PricingFactInput` | `input` 域：只读 `scene`、`conditionFacts`（仅 `CONDITION_AND_PRICE` 标量）、不可变 `zones`（每区 `area`、`seatCount`、`marketPrice`、`supplyPrice` 及不进表达式的内部供给标识 `offerKey`）；提供 `conditionContextWithRuleParams(ruleParams)` 与 `priceContextWithRuleParams(zone, ruleParams)`，严禁 `ruleParams` 覆盖任何事实键 |
 | `PricingOutput` | `output` 域：由 Java 独占构造，拆分为 `PricingArtifact artifact` 与 `@Nullable PricingExplanation explanation`，表达式无法访问或修改 |
 
-`PricingRule` 构造与上述两个公共上下文方法统一将 `ruleParams=null` 视为无参数，并冻结为空 Map；非空参数仍须通过 `cfg*` 命名和标量类型校验。`priceContextWithRuleParams` 接受非空分区，不要求该分区属于当前 `zones`，但投影前必须按当前场景复检金额非负、精度和可空约束，防止外部新建分区绕过输入校验。引擎包内的上下文方法仅接受构造时已校验的 `zones` 和已冻结规则，保留不重复校验的计算路径。
+电影规则仅使用固化字面量。已有纯域参数 API 保持可调用，电影写入与装载均使用空参数 Map；禁止任何外部参数注入。对外部构造的分区仍按场景复检金额与可空性，再投影价格上下文。
 
 ### 3.2 产物与分级解释分离（`ExplainMode`）
 
@@ -231,61 +233,92 @@ flowchart LR
 | --- | --- | --- | --- |
 | `NONE` | 线上场次列表批算（`T11`） | 产出各区单价、可售状态、最低可售起价、来源与版本引用（公开接口再做脱敏投影） | **恒为 `null`**；执行循环内**严禁分配** `RuleTraceEntry` 或 `inputSnapshot` 对象 |
 | `SUMMARY` | 选座复算与下单前验价（`H01`） | 完整成交级产物（可信项目与场次 `orderContext`、服务 SPU/SKU、各区单价与小计、整单小计、唯一整单服务费、销售侧合计、可售状态、来源/版本/命中规则、税务与服务费快照） | 仅保留成交级摘要（`inputSnapshot`、实际生效规则/公式摘要、不展开未命中跳过列表） |
-| `TRACE` | 管理端试算 `/preview`（`T10`） | 完整产物 + 内部细分状态（含 `MARGIN_HIDDEN` / `DEPENDENCY_MISSING` / `UNPRICED` 与细分原因） | 完整输出：`inputSnapshot`、模板选择轨迹 `templateSelection`、按 `priority` 逐条 `ruleTraces`（`MATCHED / SKIPPED` 及绑定 `cfg*` 参数）、各区 `zoneCalculations`（原始未舍入元值、公式来源与精确利润率判断依据）、`fallbackDetail` |
+| `TRACE` | 管理端试算 `/preview`（`T10`） | 完整产物 + 内部细分状态（含 `MARGIN_HIDDEN` / `DEPENDENCY_MISSING` / `UNPRICED` 与细分原因） | 完整输出：`inputSnapshot`、模板选择轨迹 `templateSelection`、按 `priority` 逐条 `ruleTraces`（`MATCHED / SKIPPED` 及固化条件文本）、各区 `zoneCalculations`（原始未舍入元值、公式来源与精确利润率判断依据）、`fallbackDetail` |
 
-### 3.3 电影场景两级变量白名单（`MoviePricingSceneSchema`）
+### 3.3 电影宽因子目录（`MoviePricingSceneSchema`）
 
-| 变量名 | Java 类型 | 单位 / 约束 | `PricingVariableScope` | 业务来源 |
+目录由供应链代码静态注册，一份元数据同时用于输入校验、AST 位置白名单、可视化编译与管理端目录。18 项中，16 项适用于条件和价格，2 项仅适用于价格。新增组合无需发版，新增事实来源须按双进程契约发版。目录不接收表名、列名、SQL、函数名或客户端自定义因子。
+
+| 因子与中文名 | 内核类型 | 输入 | 作用域 | 实际存储、转换与取值 |
 | --- | --- | --- | --- | --- |
-| `platformSkuCode` | `String` | 非空 | `CONDITION_AND_PRICE` | 公共标量：已校验归属的电影快票/慢票服务 SKU 编码 |
-| `quantity` | `Long` | 正整数 `>= 1` | `CONDITION_AND_PRICE` | 公共标量：整单总票数（跨区订单为 `sum(zones[].seatCount)`；场次列表固定为 `1`） |
-| `cityCode` | `String` | 非空，标准行政区划码 | `CONDITION_AND_PRICE` | 电影专属标量：场次标准城市编码（如 `"110100"`） |
-| `cinemaCode` | `String` | 非空，标准影院编码 | `CONDITION_AND_PRICE` | 电影专属标量：场次标准影院编码（如 `"12345678"`） |
-| `filmCode` | `String` | 非空，标准影片编码 | `CONDITION_AND_PRICE` | 电影专属标量：场次标准影片编码（如 `"123456789012"`） |
-| `marketPrice` | `BigDecimal` | 非空 `>= 0`，人民币元（两位小数） | **`PRICE_ONLY`（禁止条件使用）** | 公共标量：同供给、同场次、同分区的市场基准价 |
-| `supplyPrice` | `BigDecimal` | 可空，非空时 `>= 0`，人民币元（两位小数） | **`PRICE_ONLY`（禁止条件使用）** | 公共标量：同供给、同场次、同分区的含税供应成本；未知为 `null` |
+| `platformSkuCode` 电影服务 SKU 编码 | String | 必填 | CONDITION_AND_PRICE | 已鉴权的快/慢票 SKU，项目取 listing，采购商独立试算先校验归属。 |
+| `quantity` 整单总张数 | Long | 必填 | CONDITION_AND_PRICE | 列表固定 1；订单/试算由各区 seatCount 求和，正整数。 |
+| `marketPrice` 市场价 | BigDecimal | 必填 | PRICE_ONLY | 同一 LX 候选同一区的市场价，非负，最多两位小数。 |
+| `supplyPrice` 含税供应成本 | BigDecimal | 可空 | PRICE_ONLY | 同源分区含税成本，非负，最多两位小数；零和未知的依赖处理见 §5。 |
+| `cityCode` 城市编码 | String | 必填 | CONDITION_AND_PRICE | Mongo cityCode（String），来自 movie_city.city_code。 |
+| `cinemaCode` 影院编码 | String | 必填 | CONDITION_AND_PRICE | Mongo cinemaCode（String），来自 movie_cinema.cinema_code。 |
+| `filmCode` 影片编码 | String | 必填 | CONDITION_AND_PRICE | Mongo filmCode（String），来自 movie_film.film_code。 |
+| `cityIsHot` 热门城市 | Boolean | 可空 | CONDITION_AND_PRICE | movie_city.is_hot，TINYINT(1) 可空、默认 0；MovieCityDO.isHot 为 Integer，按 0/1 映射。 |
+| `regionName` 影院行政区 | String | 可空 | CONDITION_AND_PRICE | movie_cinema.region_name，VARCHAR(64) 可空；MovieCinemaDO.regionName 为 String。 |
+| `filmType` 影片类型 | String | 可空 | CONDITION_AND_PRICE | movie_film.film_type，VARCHAR(64) 可空；MovieFilmDO.filmType 为 String，保留多标签原串，支持精确与受控包含匹配。 |
+| `isPresell` 影片预售 | Boolean | 可空 | CONDITION_AND_PRICE | movie_film.is_presell，TINYINT(1) 可空、默认 0；MovieFilmDO.isPresell 为 Integer，按 0/1 映射。 |
+| `filmScore` 影片评分 | BigDecimal | 可空 | CONDITION_AND_PRICE | movie_film.score，DECIMAL(3,1) 可空、默认 0.0；MovieFilmDO.score 为 BigDecimal，定价事实中 null 或非正值统一为未知，仅透传精度合法的正评分，详见下方评分事实语义。 |
+| `filmDuration` 影片时长 | Long | 可空 | CONDITION_AND_PRICE | movie_film.duration，INT 可空；MovieFilmDO.duration 为 Integer，非空精确扩宽到 Long。 |
+| `versionType` 放映制式 | String | 可空 | CONDITION_AND_PRICE | LX show_version_type 由 LxMovieSupplyClient 读取并落 Mongo versionType，排期语言制式原串（如“国语2D”），允许缺失，不拆成 IMAX/2D 标签。 |
+| `hallName` 影厅名称 | String | 可空 | CONDITION_AND_PRICE | Mongo hallName，写入端要求归一后非空，存的是原始 String；跨候选不一致或旧事实缺失可为空。 |
+| `dayOfWeek` 放映星期 | Long | 可空 | CONDITION_AND_PRICE | Mongo showDate 存上海本地 ISO 日期字符串；LocalDate.getDayOfWeek().getValue() 扩宽为 Long（周一 1…周日 7）。 |
+| `isWeekend` 周末场 | Boolean | 可空 | CONDITION_AND_PRICE | 由同一 dayOfWeek 派生，6、7 为 true，1…5 为 false，日期未知为 null。 |
+| `showHour` 开场小时 | Long | 可空 | CONDITION_AND_PRICE | Mongo showTime 存 BSON Date（Java Date / Instant）；转 Asia/Shanghai 后取 0…23 并扩宽为 Long。 |
 
-> **强约束**：不开放 `suggestedSalePrice`（销售建议价）变量；在 `conditionExpression` 中出现 `marketPrice` 或 `supplyPrice` 必须在保存草稿与发布校验期以 `MOVIE_PRICING_RULE_INVALID` 直接拒绝。
+**事实装载。** 上表 MySQL 类型见 `sql/mysql/movie/releases/1.0.0/{001-movie-city,003-movie-film,005-movie-cinema}.sql` 及同名 DO。Mongo 写入以 `MovieScheduleConverter.create` 为准，`CinemaScheduleDocument` 只定义集合与键版本。六个主数据扩展字段未复制到排期文档，由电影服务按当前页去重编码分三次批量查询，精确核价沿用同一装配器。可选关联缺行/SQL NULL/空白文本映射为 null；数据库查询失败须传播，不能当作字段缺失。标志仅接受 0/1，其他非空值是数据错误。日期按上海自然日，周末不含调休或法定节假日逻辑；有效新排期写入时一定有开场时刻及上海日期。目录对模拟或旧的缺失衍生信息允许 null；值存在但类型、日期格式错误或 showDate 与 showTime 的上海日期冲突时，按损坏事实拒绝。
 
-### 3.4 预设规则目录（`PRESET` v1）与手写表达式（`EXPRESSION`）规范
+<a id="movie-pricing-score-facts"></a>
 
-#### 1) `PRESET` 模式参数规则
+**评分事实语义（2026-11-25 修订）。** `movie_film.score` 为可空 DECIMAL(3,1)，DDL 默认 0.0；`MovieFilmDO.score` 为 BigDecimal。JC/JY 的 score 与 LX 的 grade 经 `SupplierJson.decimal` 解析，缺字段、空串或 JSON null 为 null，显式零与负数保留。现有 `MovieMasterDataService.syncFilm` 直接赋值，未将非正评分转换为未知；插入若省略该列会使用库表默认值。此处依据源码与 DDL，不据此推断线上数据比例。
 
-- 运营选择预设时，前端提交 `ruleMode = "PRESET"`、`presetCode`、`presetVersion` 与 `params`（将页面百分比转换为小数系数，如 85% → `0.85`），`conditionExpression / distributionPriceExpression / salesPriceExpression` 必须省略或为 `null`（任一非空即拒绝 `MOVIE_PRICING_RULE_INVALID`）。
-- 后端按 `(presetCode, presetVersion)` 校验全部必填参数、拒绝任何未知键、拒绝键名与事实变量冲突或非 `cfg` 前缀，按声明类型精确解码为 `String / Long / BigDecimal`，并将预设对应的三条确定性表达式一并固化写入 `sc_movie_pricing_expression_rule`。
-- **本期内置电影预设目录（v1，严格不含任何价格区间预设）**：
+定价域采纳以下统一投影契约。电影端两个内部价格事实 RPC 的主数据装配器，将原评分为 null 或 `signum() <= 0` 的情况输出为 `filmScore = null`；正评分校验 DECIMAL(3,1) 精度后原值透传。供应链 `MovieRealFactLoader` 在冻结前再次归一化，以覆盖旧版 RPC；`MoviePreviewFactLoader` 对模拟评分使用同一规则。顺序为严格解码 BigDecimal → 非正值归为未知 → 校验正值精度，错型或非数值报输入错误，不按未知处理、不舍入或截断。完整 T03 Schema 校验冻结后的评分为 null 或合法正值。影片是否预售独立取值，预售影片的有效正评分按同一规则保留。
 
-| `presetCode` (`presetVersion=1`) | 业务名称 | 必填 `params` 参数及类型约束 | 固化 `conditionExpression` | 固化 `distributionPriceExpression` / `salesPriceExpression` |
-| --- | --- | --- | --- | --- |
-| `CITY_MARKET_FORMULA` | 城市市场价公式 | `cfgCityCode`(非空串)、`cfgDistributionFactor`(>0, <=4位小数)、`cfgDistributionAddYuan`(>=0, <=2位小数)、`cfgSalesFactor`(>0, <=4位小数)、`cfgSalesAddYuan`(>=0, <=2位小数) | `cityCode == cfgCityCode` | `marketPrice * cfgDistributionFactor + cfgDistributionAddYuan` / `marketPrice * cfgSalesFactor + cfgSalesAddYuan` |
-| `CITY_MIN_QUANTITY` | 城市+最低整单张数 | 同上 + `cfgMinQuantity`(正整数 `>=1`) | `cityCode == cfgCityCode && quantity >= cfgMinQuantity` | 同上 |
-| `CINEMA_MARKET_FORMULA` | 指定影院市场价公式 | `cfgCinemaCode`(非空串) + 上述 4 个市场价系数/加价参数 | `cinemaCode == cfgCinemaCode` | 同上 |
-| `FILM_MARKET_FORMULA` | 指定影片市场价公式 | `cfgFilmCode`(非空串) + 上述 4 个市场价系数/加价参数 | `filmCode == cfgFilmCode` | 同上 |
-| `MIN_QUANTITY_MARKET_FORMULA` | 整单满张数市场价公式 | `cfgMinQuantity`(正整数 `>=1`) + 上述 4 个市场价系数/加价参数 | `quantity >= cfgMinQuantity` | 同上 |
-| `NATIONAL_MARKET_FORMULA` | 全国通用市场价兜底（可选，须放末位） | 上述 4 个市场价系数/加价参数 | `true` | 同上 |
-| `COST_PLUS_CITY` | 指定城市成本加价 | `cfgCityCode`(非空串)、`cfgDistributionMarkupYuan`(>=0, <=2位小数)、`cfgSalesMarkupYuan`(>=0, <=2位小数) | `cityCode == cfgCityCode` | `supplyPrice + cfgDistributionMarkupYuan` / `supplyPrice + cfgSalesMarkupYuan` |
-| `COST_PLUS_CINEMA` | 指定影院成本加价 | `cfgCinemaCode`(非空串) + 上述 2 个加价参数 | `cinemaCode == cfgCinemaCode` | 同上 |
-| `COST_PLUS_NATIONAL` | 全国通用成本加价（可选，须放末位） | 上述 2 个加价参数 | `true` | 同上 |
+本约定仅转换定价事实投影，主数据的原始评分与 DDL 保留原义；规则比较阈值也保持字面量，如常量 0 不转为 null。TRACE / SUMMARY 的 inputSnapshot 记录归一化后的值。可视化低分条件 `filmScore LT 7.0` 编译为 `(filmScore != null && filmScore < 7)`，原值 null、0、0.0、负数均不命中，6.9 命中，7.0 与 8.5 不命中；NE、NOT_IN 同样遵守未知不命中。手写条件按 §3.4 显式判空。
 
-#### 2) `EXPRESSION` 模式规则
+**类型边界。** 输入装载器将可选字段的缺省补为显式 null，冻结后的上下文含全部已注册键（使用允许 null 的不可变快照）。必填缺失、未知键、错型拒绝；编码保留前导零，字符串不隐式转数字，Boolean 不接收 0/1 或字符串。Long 检查整数、范围与字段的上下界；普通小数与金额分别按因子规格精确解码，评分按 DECIMAL(3,1)，金额非负且可精确到分，不能把评分当人民币或作分元转换。合法事实缺失只使相应的可视化原子条件为假。价格依赖与执行错误见 §3.5、§6.1。
 
-- 提交 `ruleMode = "EXPRESSION"` 及三条非空表达式；`presetCode`、`presetVersion`、`params` 必须省略或全部为 `null`（任一非空即拒绝 `MOVIE_PRICING_RULE_INVALID`）。
-- 表达式仅可使用对应位置白名单事实变量、字面量、白名单运算符与 `divideMoney(left, right)`；不允许使用未声明的 `cfg*` 变量。
+<a id="movie-pricing-factor-lookup"></a>
+
+**管理端控件与远程查找语义（方案 A，2026-11-25 修订）。** `PricingVariableSpec` 在纯域静态注册每个因子的前端控件 `control`（封闭枚举：`TEXT`、`NUMBER`、`SELECT`、`REMOTE_SELECT`）与远程查找类型 `lookupType`（封闭枚举：`CITY`、`CINEMA`、`FILM`、`MOVIE_SKU`，供后续点餐/景区扩展）。强约束：当且仅当 `control == REMOTE_SELECT` 时 `lookupType` 非空且 `enumValues` 为空；非 `REMOTE_SELECT` 时 `lookupType` 恒为 `null`；`PRICE_ONLY` 因子仅允许 `NUMBER` 且 `lookupType = null`。电影场景中 4 个标准编码因子（`platformSkuCode -> MOVIE_SKU`、`cityCode -> CITY`、`cinemaCode -> CINEMA`、`filmCode -> FILM`）声明为 `REMOTE_SELECT`，其余 14 个因子 `lookupType = null`。无论单选或多选，规则写入与求值契约仍只接收标准业务编码字符串，不触发规则引擎层的远程查库。
+
+### 3.4 可视化条件组与手写表达式
+
+**写入协议 v1。** `VISUAL` 传 `visualSchemaVersion: 1` 与 `visualConfig` 对象；三条表达式必须省略或为 null。`EXPRESSION` 传三条非空字符串，两个可视化字段省略或为 null。拒绝混传、旧模式、未知字段、重复键、空串条件值、枚举数字和隐式类型转换。版本详情对 VISUAL 同时返回结构化原稿与固化三式，回显保留组、条件及选项顺序。快捷填充仅在界面生成普通配置，后端按同一协议处理。
+
+| visualConfig 字段 | v1 约束 |
+| --- | --- |
+| conditionMode / groupJoin / groups | CONDITIONS 需要 1…8 组，groupJoin 为 AND 或 OR；ALWAYS_TRUE 只允许 groupJoin=AND、groups=[]，编译为常量 true。 |
+| groups[].join / conditions | 每组 join 为 AND 或 OR，含 1…8 个条件，叶子只含 field、op、value。仅支持组间和组内两层，拒绝空组、任意脚本或递归子组。 |
+| field / op / value | 只能选择 CONDITION_AND_PRICE。String 支持 EQ、NE、IN、NOT_IN，其中 filmType、versionType、hallName 另支持 CONTAINS、NOT_CONTAINS；Boolean 支持 EQ、NE；Long 与 BigDecimal 另支持 GT、GE、LT、LE 及前述四种等值/多选运算。标量须与目录类型一致；IN/NOT_IN 为 1…50 项同型非空 JSON 数组，拒绝重复项（数值按数值相等），其余 op 只取一个非 null 标量。 |
+| distributionFormula / salesFormula | 两项分别必填。直接市场价严格为 `{"mode":"DIRECT_MARKET_PRICE"}`；自定义为 `{"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2}`。base 为 MARKET_PRICE 或 SUPPLY_PRICE，factor 为正十进制系数（最多 4 位小数），operator 为 ADD 或 SUBTRACT，operand 为非负元金额（最多 2 位小数）。禁止无关字段。项目基础公式沿用 §2.3 的百分数协议。 |
+
+**确定性编译（T03 纯域）。** DTO 在边界以严格 JSON 解析成有类型的值对象，纯域不依赖 Jackson、Spring、MyBatis 或电影进程。按以下顺序生成文本，保存草稿与发布时分别从同一份原稿重新编译并走 §3.5 的 AST 校验与预编译；发布固化当次校验的三式与配置在同一事务。运行时只从版本读三式，表达式中所有配置值均已成为字面量，线上不重编条件树，不绑定表单参数。TRACE 中的 ruleMode 和结构版本由编排层按命中记录关联回显，执行器不据此分支。
+
+1. 字段、运算符、基价均从目录/封闭映射取值。String 使用双引号字面量，反斜线及双引号逐字符转义，拒绝控制字符及不成对代理项；沿用 T03 禁用字符串插值。Boolean 输出 true/false，Long 输出十进制整数，小数用 BigDecimal 去无意义尾零后 toPlainString（零为 0）。所有运算符两侧各一个空格。
+2. EQ/NE/GT/GE/LT/LE 分别成为 ==、!=、>、>=、<、<=。IN 展开同字段相等判定的 OR，NOT_IN 展开不等判定的 AND。**所有可空叶子，包括 NE、NOT_IN，统一包一层非空保护**，如 `(filmScore != null && filmScore >= 8.5)`。短路后原子为 false，其他分支仍按组逻辑匹配。仅 VISUAL 自动加保护；手写规则如需同一语义应显式写保护，运行错误不得按未命中兜底。
+3. 多选、组内和组间均保持输入顺序构造平衡二叉组合：单项直接输出；多项取前 floor(n/2) 项及余项分别递归生成，组合为 `(左 && 右)` 或 `(左 || 右)`。IN/NOT_IN 展开不依赖额外函数。编译器对输出逐式检查实际配置的字符预算，再以 T03 的词法及 AST 实测深度为准（默认 4096 字符、32 层）。50 是选项上限，整棵树超预算则拒绝该规则并提示缩减；不截断、不拆成多条有不同优先级的规则。
+4. 直接市场价输出 `marketPrice`；FORMULA 按基价、系数、符号、金额固定输出如 `supplyPrice * 1 - 2`，保留乘一、加零等结构，使两个公式独立提取成本依赖。手写走相同的变量位置、QLExpress 4.1.4 AST、预编译与运行预算，不接收额外变量。
 
 #### 3) 模板版本级规则校验
 
 - `rules` 允许为空列表 `[]`（表示空规则集，发布后全部未命中、直接走项目基础公式）。
 - `ruleCode` 匹配 `^[A-Z0-9][A-Z0-9_-]{0,63}$`，版本内唯一；`priority` 为正整数 `>= 1`，版本内唯一。
-- 若存在常量 `true` 兜底规则（手写 `true` 或 `NATIONAL_*` / `COST_PLUS_NATIONAL` 预设）：至多允许 1 条，且其 `priority` 必须**严格大于**同版本所有其他规则（必须位于最后一条），防止后续规则不可达。
+- 若存在常量 `true` 兜底规则（手写 `true` 或 VISUAL 的 `ALWAYS_TRUE`）：至多允许 1 条，且其 `priority` 必须**严格大于**同版本所有其他规则（必须位于最后一条），防止后续规则不可达。
 - 每条规则必须附带完整且通过校验的 `serviceFeeRule`、`hideRule`、`taxMetadata`（保存和发布均校验动态税率字典并固化 `taxRateLabel`）。写请求可省略 `taxRateLabel` 或传 `null`；保存与发布由服务端按启用字典取得标签，持久化 JSON、发布响应和成交快照均回显该版本的标签。本文示例字典中 `NON_TAXABLE` 对应“不征税”。
+
+<a id="movie-pricing-text-contains"></a>
+
+#### 3.4.1 文本包含匹配（2026-11-25 本轮执行范围）
+
+- `filmType / versionType / hallName` 额外开放 `CONTAINS / NOT_CONTAINS`。目录沿用 TEXT 单行关键词控件，操作数为一个非空白 String；其他字段维持各自运算符集合。影片类型按原多标签拼接串查找，制式与厅名按原串查找。
+- 受控纯函数 `containsText(source, keyword)` 使用 `String.contains`，按原文、区分大小写进行连续子串匹配，保留空格与标点；无正则、无分词、无 I/O 或共享可变状态。存在调用和字符串查找成本，执行仍计入原单表达式预算。
+- 可视化叶子固定编译为 `(filmType != null && containsText(filmType, "科幻"))`，不包含固定为 `(hallName != null && !containsText(hallName, "IMAX"))`。关键词使用 §3.4 既有字面量转义。两者在 source 为 null 时均为 false；组合后的组逻辑与跨区唯一命中照旧。
+- 手写函数限两个实参，第一个须为上述三个已注册因子的裸标识符，第二个须为非空白字符串字面量；禁止编码、数量、价格、cfg 参数、拼接或三元表达式作为 source，禁止动态关键词、null/数值/布尔关键词及未知函数。两个价格表达式中的函数调用也遵守同一限制。AST 先验证所有实参结构，再预编译；非法调用返回 INVALID_RULE。函数本身对 null source 返回 false，对非法类型和空白关键词作防御性拒绝。手写 `!containsText` 的否定遵循 QL 布尔语义，需要“未知不命中”时须显式判空。
+- 本轮先落地 T03 的三个可空 String 因子、函数、`PricingTextOperator` 叶子编译入口及 Schema 元数据开关，与离线原型同步；其余宽因子、完整 VISUAL 条件树服务及 T02 新列继续按原任务推进。旧调用省略新增可空字段时，在 `PricingFactInput` 冻结前补 null；未知字段和原必填字段继续严格校验，保留旧输入调用的行为。
+- 原型联调示例使用 `{"field":"versionType","op":"CONTAINS","value":"IMAX"}` 匹配“英语IMAX 3D”，以及 `{"field":"filmType","op":"CONTAINS","value":"科幻"}` 匹配“科幻/动作/剧情”。关键词“.*”按普通文本处理。字段范围、否定 null 语义、转义、草稿与发布编译、同一规则跨区复用须由真实 QLExpress 自动化门禁覆盖。
 
 ### 3.5 `QLExpress 4.1.4` 沙箱、AST 静态校验、纯函数与缓存
 
 - **锁定依赖**：仅在 `aifuli-module-supply-chain-server/pom.xml` 引入 `com.alibaba:qlexpress4:4.1.4`。
 - **执行器配置**：启用高精度十进制模式 `precise(true)`、默认隔离安全策略（禁止任何反射、类加载、外部方法调用），单表达式协作超时默认 `20ms`。
 - **基于解析树（AST）的静态校验**（保存草稿与发布均强制执行，绝不依赖正则黑名单）：
-  - **允许节点**：布尔/整数/小数/字符串/`null` 字面量；合法标识符（严格校验位置白名单：`conditionExpression` 仅允许 `CONDITION_AND_PRICE` + 本条 `cfg*`，价格表达式允许 `CONDITION_AND_PRICE` + `PRICE_ONLY` + 本条 `cfg*`）；算术运算符 `+`、`-`、`*`、一元 `-`（**禁用普通 `/`、禁用 `%`、`++`、`--`、位运算、赋值 `=`/`+=` 等**）；比较 `==`、`!=`、`>`、`>=`、`<`、`<=`；逻辑 `&&`、`||`、`!`；括号分组；三元表达式 `a ? b : c`；唯一注册函数调用 `divideMoney(left, right)`。
-  - **明确拒绝节点**：多语句/分号/语句块、变量声明、赋值、`if/for/while/switch/try/throw/return`、`import`、`new`、数组/Map/List 字面量、Lambda、属性字段访问（`a.b`）、对象方法调用（`a.m()`）、下标访问（`a[i]`）、任何非 `divideMoney` 函数调用、在 `conditionExpression` 中出现 `marketPrice` 或 `supplyPrice`。
+  - **允许节点**：布尔/整数/小数/字符串/`null` 字面量；合法标识符（严格校验位置白名单：`conditionExpression` 仅允许 `CONDITION_AND_PRICE`，价格表达式允许 `CONDITION_AND_PRICE` + `PRICE_ONLY`）；算术运算符 `+`、`-`、`*`、一元 `-`（**禁用普通 `/`、禁用 `%`、`++`、`--`、位运算、赋值 `=`/`+=` 等**）；比较 `==`、`!=`、`>`、`>=`、`<`、`<=`；逻辑 `&&`、`||`、`!`；括号分组；三元表达式 `a ? b : c`；受控函数调用 `divideMoney(left, right)` 与 `containsText(source, keyword)`（参数限制见 §3.4.1）。
+  - **明确拒绝节点**：多语句/分号/语句块、变量声明、赋值、`if/for/while/switch/try/throw/return`、`import`、`new`、数组/Map/List 字面量、Lambda、属性字段访问（`a.b`）、对象方法调用（`a.m()`）、下标访问（`a[i]`）、任何非 `divideMoney` / `containsText` 函数调用、在 `conditionExpression` 中出现 `marketPrice` 或 `supplyPrice`。
   - **静态依赖提取**：解析阶段同步记录 `distributionPriceExpression` / `salesPriceExpression` 是否静态引用了 `supplyPrice`（`usesSupplyPrice` 标记），用于运行期对缺失成本安全短路为 `DEPENDENCY_MISSING`。
 - **受控纯函数 `divideMoney(left, right)`**：
   - 仅接受两个数值参数（转为 `BigDecimal`），固定 `left.divide(right, 12, RoundingMode.HALF_UP)`。
@@ -303,7 +336,7 @@ flowchart LR
 
 #### T03 执行与交接
 
-供应链配置层从 `supply-chain.movie.pricing` 绑定上述五项限制，并为电影 Schema 创建一个引擎。场景注册与策略版本由代码持有。草稿校验和试算调用 `compileDraft`，生效版本装载调用 `compilePublished`；两者共用同一校验和预编译路径。已发布版本淘汰时移除缓存对 Runner 的引用，在途调用继续使用自己持有的不可变快照。
+供应链配置层从 `supply-chain.movie.pricing` 绑定上述五项限制，并为电影 Schema 创建一个引擎。场景注册与策略版本由代码持有；T03 扩展变量/编译策略时递增 enginePolicyVersion，已发布版本按新键重建编译缓存。草稿校验和试算调用 `compileDraft`，生效版本装载调用 `compilePublished`；两者共用同一校验和预编译路径。已发布版本淘汰时移除缓存对 Runner 的引用，在途调用继续使用自己持有的不可变快照。
 
 编译先以同版本词法器检查解析前的长度、递归嵌套和语句分隔，再对 QLExpress 的单表达式解析树逐节点校验位置、运算、函数及实际语义深度。数值字面量使用十进制整数字面量或定点小数，字符串仅作字面量。两条单价表达式各自记录成本依赖。执行使用协作超时，并在返回前核对单调时钟耗时，覆盖短表达式的最后一段指令。
 
@@ -329,7 +362,7 @@ flowchart LR
    - 项目无已发布专属模板时，查所属采购商同 SPU 模板（`scope = BUYER`）的 `current_version_id`（同样严格校验版本完整性）。
    - `BUYER` 只解析本采购商模板。管理端显式传 `templateVersionId` 时，先校验模板归属和版本结构，再以指定草稿或已发布版本试算；仅有草稿且未指定版本时按无生效模板处理。项目显式试算同样校验对应作用域、商品与版本归属，显式指定无效版本返回版本或归属错误。
 3. **场次/订单级唯一规则匹配与兜底**：
-   - **选到模板**：按 `priority` 升序用 `conditionFacts`（5 个条件变量）+ 本条 `cfg*` 逐条求值：
+   - **选到模板**：按 `priority` 升序用 `conditionFacts`（16 个场次/订单因子） 逐条求值：
      - 首个返回 `Boolean.TRUE` 即锁定本场次/本单的**唯一 1 条规则**，整条采用其 5 组配置（分销表达式、销售表达式、服务费、利润隐藏、税务），绝不跨规则拼字段；
      - 全部正常返回 `Boolean.FALSE`（含空规则集）：
        - `PROJECT` 作用域：直接进入项目商品基础公式，记录 `fallbackReason = NO_RULE_MATCH`、保留 `selectedTemplate*` 引用，**绝不回头尝试采购商模板**；
@@ -347,7 +380,7 @@ flowchart LR
 | --- | --- | --- |
 | `Scope` | `BUYER`, `PROJECT` | 模板作用域 |
 | `VersionStatus` | `DRAFT`, `PUBLISHED` | 模板版本状态 |
-| `RuleMode` | `PRESET`, `EXPRESSION` | 表达式规则录入模式 |
+| `RuleMode` | `VISUAL`, `EXPRESSION` | 表达式规则录入模式 |
 | `PricingSource` | `PROJECT_TEMPLATE`, `BUYER_TEMPLATE`, `PROJECT_FORMULA`, `NONE` | 最终实际生效的定价来源 |
 | `FallbackReason` | `NO_EFFECTIVE_TEMPLATE`, `NO_RULE_MATCH` | 项目使用基础公式或采购商独立试算未定价的原因（命中模板规则时为 `null`） |
 | `MoviePricingStatus` | `READY`, `MARGIN_HIDDEN`, `DEPENDENCY_MISSING`, `UNPRICED` | 求值得到业务结果时的状态。执行失败走 §6.1 的入口错误契约。 |
@@ -363,7 +396,7 @@ flowchart LR
 | `MOVIE_PRICING_PARENT_REQUIRED` | `1_050_001_183` | **废弃删除** | 采购商强制前置已取消，不再使用 |
 | `MOVIE_PRICING_SCOPE_INVALID` | `1_050_001_184` | 沿用 | 电影定价模板归属或服务商品不匹配 |
 | `MOVIE_PRICING_VERSION_CONFLICT` | `1_050_001_185` | 沿用 | 电影定价模板或基础公式已变化，请刷新后重试 |
-| `MOVIE_PRICING_RULE_INVALID` | `1_050_001_186` | 沿用 | 电影定价规则不合法：`{}`（语法错误、条件写价格变量、未知变量、预设参数非法、优先级/编码重复、`true` 非末位、税率非法等） |
+| `MOVIE_PRICING_RULE_INVALID` | `1_050_001_186` | 沿用 | 电影定价规则不合法：`{}`（语法错误、条件写价格变量、未知变量、可视化条件或公式非法、优先级/编码重复、`true` 非末位、税率非法等） |
 | `MOVIE_PRICING_USE_TEMPLATE` | `1_050_001_187` | 沿用（更新文案） | 电影商品请使用电影基础公式或电影定价模板，不支持标准商品定价或L2/L3调价 |
 | `MOVIE_PRICING_VERSION_INVALID` | `1_050_001_188` | 沿用 | 电影模板或基础公式版本缺失、未发布、结构版本不兼容或内容损坏 |
 | `MOVIE_PRICING_PRODUCT_NOT_SELECTED` | `1_050_001_189` | 沿用 | 采购商或项目尚未开通该电影服务商品 |
@@ -472,7 +505,7 @@ flowchart LR
 ### 6.2 公开接口脱敏投影规则
 
 - **允许出现在 `/open-api/movie/v1/cinemas/schedules` 与 `/films/shows` 响应中的字段**：原有 `ScheduleView` 全部 14 个字段（含原义不变的 `standardSalePriceYuan`）+ `platformSkuCode` + `projectSalePriceYuan` + `pricingStatus`（仅 `READY` / `UNAVAILABLE`）。
-- **严禁出现在公开响应中的字段**（由 `ProjectMovieBrowseHttpContractTest` 断言守护）：`supplyPrice*`、`distributionUnitPrice*`、`distributionSubtotal*`、`distributionMargin*`、`effectiveHideThreshold*`、`conditionExpression`、`distributionPriceExpression`、`salesPriceExpression`、`params`、`matchedRuleCode`、`templateCode`、`templateVersionId`、`baseFormulaVersionId`、`explanation`、`ruleTraces`、`unavailableReason`（内部细分码）、`channel`、`connectorAccountRef`、`configVersion`、`supplierShowId`。
+- **严禁出现在公开响应中的字段**（由 `ProjectMovieBrowseHttpContractTest` 断言守护）：`supplyPrice*`、`distributionUnitPrice*`、`distributionSubtotal*`、`distributionMargin*`、`effectiveHideThreshold*`、`conditionExpression`、`distributionPriceExpression`、`salesPriceExpression`、`params`、`visualSchemaVersion`、`visualConfig`、`matchedRuleCode`、`templateCode`、`templateVersionId`、`baseFormulaVersionId`、`explanation`、`ruleTraces`、`unavailableReason`（内部细分码）、`channel`、`connectorAccountRef`、`configVersion`、`supplierShowId`。
 
 ### 6.3 `H01` 下单摘要（`ExplainMode.SUMMARY`）与电影订单表字段对齐
 
@@ -497,15 +530,15 @@ flowchart LR
 
 ### 7.1 接口一：管理端配置、项目基础公式与 `/preview` 试算
 
-统一前缀 `/supply-chain/movie/pricing`，全部返回 `CommonResult<T>`。金额在管理端 HTTP 边界沿用中台规范：价格单价/小计/费用字段为 `Long`（CNY 分，`*Cents`），公式内加减固定值为 `BigDecimal`（CNY 元），预设系数为小数系数（如 `0.85`），百分数字段（如 `percentage`、`*ThresholdPercent`）为百分数（如 `95`、`1`）；时间字段沿用供应链管理端全局 Jackson 配置输出毫秒时间戳（`Long`），与 `movie-api`/公开浏览 DTO 显式 ISO 字符串保持各自进程既有契约。
+统一前缀 `/supply-chain/movie/pricing`，全部返回 `CommonResult<T>`。金额在管理端 HTTP 边界沿用中台规范：价格单价/小计/费用字段为 `Long`（CNY 分，`*Cents`），公式内加减固定值为 `BigDecimal`（CNY 元），规则公式系数为小数系数（如 `0.85`），百分数字段（如 `percentage`、`*ThresholdPercent`）为百分数（如 `95`、`1`）；时间字段沿用供应链管理端全局 Jackson 配置输出毫秒时间戳（`Long`），与 `movie-api`/公开浏览 DTO 显式 ISO 字符串保持各自进程既有契约。
 
 | 方法与路径 | 权限表达式 | 变更类型 | 说明 |
 | --- | --- | --- | --- |
-| `GET /presets` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 返回后端注册的电影预设目录（含参数元数据与只读表达式模板） |
+| `GET /factors` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 返回电影场景的完整因子目录与各项编辑元数据 |
 | `GET /templates` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 按 `buyerId`（必填）、`projectId`（可选）、`platformSpuId`（可选）查模板及表达式规则；取消项目必须有上级模板的前置 |
 | `GET /templates/{templateCode}` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 返回模板身份、`currentVersion`（可空）、`drafts` 与已发布版本索引 `publishedVersions` |
-| `GET /templates/{templateCode}/versions/{versionId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 完整还原指定历史已发布版本或草稿的表达式规则、预设参数与附属配置 |
-| `POST /templates/drafts` | `MOVIE_PRICING_UPDATE_EXPRESSION` | 调整 | 保存表达式规则草稿（`PRESET` 或 `EXPRESSION`）；`rules` 允许空数组 `[]`；不再要求全国规则或采购商模板 |
+| `GET /templates/{templateCode}/versions/{versionId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 完整还原指定历史已发布版本或草稿的表达式规则、可视化配置与附属配置 |
+| `POST /templates/drafts` | `MOVIE_PRICING_UPDATE_EXPRESSION` | 调整 | 保存表达式规则草稿（`VISUAL` 或 `EXPRESSION`）；`rules` 允许空数组 `[]`；不再要求全国规则或采购商模板 |
 | `POST /templates/{templateCode}/publish` | `MOVIE_PRICING_UPDATE_EXPRESSION` | 调整 | 按 `draftVersionId + expectedVersion` 校验并原子发布 `schema_version = 1` 不可变版本 |
 | `GET /projects/{projectCode}/spus/{spuId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 查询项目专属模板、采购商模板、实际生效模板来源及该 SPU 下各 `listing` 的基础公式状态；无模板时正常返回 `NONE` |
 | `GET /projects/{projectCode}/products/{listingCode}/pricing` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 查询该项目电影 `listing` 的当前基础公式与版本；未配置返回 `configured=false` |
@@ -514,38 +547,116 @@ flowchart LR
 | ~~`PUT /buyers/{buyerCode}/spus/{spuId}/national`~~ | — | **直接删除** | 旧全国快捷入口，已废止 |
 | ~~`PUT /projects/{projectCode}/spus/{spuId}/national`~~ | — | **直接删除** | 旧全国快捷入口，已废止 |
 
-**预设目录 `GET /presets`** 无请求体及查询参数，返回 `CommonResult<List<PresetView>>`。每项以 `(presetCode, presetVersion)` 标识 §3.4 的一个已注册版本；`presetName` 用作表单标题，三条表达式只读。`parameters` 按表单展示顺序排列，每项的 `key` 对应草稿 `params` 的键，`label` 为显示名，`type` 为 `STRING / LONG / DECIMAL`，`required` 为布尔值。`unit` 取 `CODE / TICKET / FACTOR / CNY_YUAN`；`minimum` 为数值下限，`exclusiveMinimum` 表示是否排除下限，`maxScale` 为允许的小数位数。无适用数值约束时相应字段为 `null`。必填编码为非空字符串，张数为正整数，十进制参数按数值提交。
+**因子目录 `GET /factors`。** 无请求参数，返回 `CommonResult<List<FactorView>>`。完整返回 §3.3 的 18 项，按注册展示顺序；`code/name/type/scope/nullable/unit/operators/control/lookupType/enumValues` 全量返回（共 10 个固定键）。无单位为 `null`，非远程选择控件的 `lookupType` 为 `null`，无固定枚举为 `[]`。类型为 `STRING`、`LONG`、`DECIMAL`、`BOOLEAN`。控件类型封闭为四项：`TEXT`（单行文本）、`NUMBER`（按目录类型精确数值输入）、`SELECT`（静态闭合字典，使用有类型的 `value/label`）、`REMOTE_SELECT`（远程搜索/选择器，通过非空 `lookupType` 指示数据源类型，`enumValues` 恒为 `[]`）。电影场景下四个编码因子的映射固定为：`platformSkuCode` → `MOVIE_SKU`、`cityCode` → `CITY`、`cinemaCode` → `CINEMA`、`filmCode` → `FILM`；`IN / NOT_IN` 运算符下远程选择器支持多选并最终提交标准业务编码数组（1..50 项）。布尔及星期使用 `SELECT` 闭合字典；行政区、影片类型、制式与影厅名称保留 `TEXT` 原文输入；价格专用项的 `operators=[]`、`lookupType=null`，不能在条件选择器中出现。
 
-以下响应节选一项目录，完整展示 A-2 使用的六个参数。用 `parameters[].key` 构造 `params`，连同 `ruleMode="PRESET"`、编码和版本提交；系数输入 85% 时仅转换一次为 `0.85`。草稿请求见 §8.1 A-2。
+**管理端远程查找数据源边界（T10 / T12 协同）。** `GET /factors` 仅返回静态控件语义与 `lookupType` 标识，不附带城市/影院/影片全量数据。管理端前端按 `lookupType` 挂载搜索选择器：`MOVIE_SKU` 直接复用供应链已有管理端接口 `GET /supply-chain/products/skus?productType=MOVIE`；`CITY`、`CINEMA`、`FILM` 在 `T10` 管理端接口接线时由供应链经显式注册的电影只读 RPC（如既有 `MovieBrowseApi` 或电影侧补充的只读主数据查询 RPC）提供带 `@PreAuthorize(MOVIE_PRICING_QUERY_EXPRESSION)` 的管理端选单接口，严禁供应链跨库直查 `movie_*` 表，也不得让管理端前端直连 ToC 开放接口。下例节选五个不同作用域与控件类型的条目。
 
 ```json
 {
   "code": 0,
   "msg": "",
-  "data": [{
-    "presetCode": "CITY_MIN_QUANTITY",
-    "presetVersion": 1,
-    "presetName": "城市＋最低整单张数",
-    "parameters": [
-      {"key":"cfgCityCode","label":"城市编码","type":"STRING","required":true,"unit":"CODE","minimum":null,"exclusiveMinimum":null,"maxScale":null},
-      {"key":"cfgMinQuantity","label":"最低整单张数","type":"LONG","required":true,"unit":"TICKET","minimum":1,"exclusiveMinimum":false,"maxScale":0},
-      {"key":"cfgDistributionFactor","label":"分销系数","type":"DECIMAL","required":true,"unit":"FACTOR","minimum":0,"exclusiveMinimum":true,"maxScale":4},
-      {"key":"cfgDistributionAddYuan","label":"分销加价","type":"DECIMAL","required":true,"unit":"CNY_YUAN","minimum":0,"exclusiveMinimum":false,"maxScale":2},
-      {"key":"cfgSalesFactor","label":"销售系数","type":"DECIMAL","required":true,"unit":"FACTOR","minimum":0,"exclusiveMinimum":true,"maxScale":4},
-      {"key":"cfgSalesAddYuan","label":"销售加价","type":"DECIMAL","required":true,"unit":"CNY_YUAN","minimum":0,"exclusiveMinimum":false,"maxScale":2}
-    ],
-    "conditionExpression":"cityCode == cfgCityCode && quantity >= cfgMinQuantity",
-    "distributionPriceExpression":"marketPrice * cfgDistributionFactor + cfgDistributionAddYuan",
-    "salesPriceExpression":"marketPrice * cfgSalesFactor + cfgSalesAddYuan"
-  }]
+  "data": [
+    {
+      "code": "cinemaCode",
+      "name": "影院编码",
+      "type": "STRING",
+      "scope": "CONDITION_AND_PRICE",
+      "nullable": false,
+      "unit": "编码",
+      "operators": [
+        "EQ",
+        "NE",
+        "IN",
+        "NOT_IN"
+      ],
+      "control": "REMOTE_SELECT",
+      "lookupType": "CINEMA",
+      "enumValues": []
+    },
+    {
+      "code": "regionName",
+      "name": "影院行政区",
+      "type": "STRING",
+      "scope": "CONDITION_AND_PRICE",
+      "nullable": true,
+      "unit": null,
+      "operators": [
+        "EQ",
+        "NE",
+        "IN",
+        "NOT_IN"
+      ],
+      "control": "TEXT",
+      "lookupType": null,
+      "enumValues": []
+    },
+    {
+      "code": "isWeekend",
+      "name": "周末场",
+      "type": "BOOLEAN",
+      "scope": "CONDITION_AND_PRICE",
+      "nullable": true,
+      "unit": null,
+      "operators": [
+        "EQ",
+        "NE"
+      ],
+      "control": "SELECT",
+      "lookupType": null,
+      "enumValues": [
+        {
+          "value": true,
+          "label": "是"
+        },
+        {
+          "value": false,
+          "label": "否"
+        }
+      ]
+    },
+    {
+      "code": "marketPrice",
+      "name": "市场价",
+      "type": "DECIMAL",
+      "scope": "PRICE_ONLY",
+      "nullable": false,
+      "unit": "元",
+      "operators": [],
+      "control": "NUMBER",
+      "lookupType": null,
+      "enumValues": []
+    },
+    {
+      "code": "filmType",
+      "name": "影片类型",
+      "type": "STRING",
+      "scope": "CONDITION_AND_PRICE",
+      "nullable": true,
+      "unit": null,
+      "operators": [
+        "EQ",
+        "NE",
+        "IN",
+        "NOT_IN",
+        "CONTAINS",
+        "NOT_CONTAINS"
+      ],
+      "control": "TEXT",
+      "lookupType": null,
+      "enumValues": []
+    }
+  ]
 }
 ```
+
+**草稿写入与回显。** `POST /templates/drafts` 请求含 scope、buyerId、projectId、platformSpuId、templateName、expectedVersion、draftVersionId、rules；新建时后两个版本引用可为 null，已有身份/草稿按 §4.4 比较版本。rules[] 的身份、优先级、五组完整配置按 §3.4 互斥写入。成功响应 `data={templateCode,version,draftVersion}`，version 用于下次乐观锁写入；draftVersion 含 id、versionNo、status、schemaVersion、rules。每条返回结构原稿、后端固化三式与附属配置。完整请求/响应见 A-2。发布从存储草稿重新校验，任何编译、预算或附属配置错误均不推进当前版本指针。
 
 **`POST /preview` 请求体核心字段（`PreviewRequest`）**：
 - `scope`（`BUYER` / `PROJECT`，必填）、`buyerId`（必填）、`projectId`（`PROJECT` 必填，`BUYER` 为 `null`）
 - `listingCode`（`PROJECT` 必填，`BUYER` 为 `null`）、`platformSpuId`（`BUYER` 必填，`PROJECT` 可选且若传须匹配 `listing`）、`platformSkuCode`（`BUYER` 必填，`PROJECT` 可选且若传须匹配 `listing`）
 - `templateVersionId`（可选；支持显式指定本作用域草稿或历史版本模拟，不影响线上生效版本）
 - `cityCode`（必填）、`cinemaCode`（必填）、`filmCode`（必填）
+- 模拟扩展因子按 §3.3 与三个编码同层提交，省略或显式 null 归一为未知，filmScore 为非正数时也归一为 null；禁止自报价格变量、quantity 或任意额外键。dayOfWeek 提供时服务端推导 isWeekend，显式传入两者必须一致，仅传非空 isWeekend 缺少 dayOfWeek 则拒绝。showHour 校验 0…23。TRACE 的 inputSnapshot 回显全部归一化标量、服务端总张数与分区元值；ruleTraces 回显固化条件及版本上下文。
 - `zones`（必填 `1..20` 条）：每项含 `area`（必填，无分区传 `"DEFAULT"`）、`marketPriceCents`（必填 `>= 0`）、`supplyPriceCents`（可空 `>= 0`）、`seatCount`（必填 `>= 1`）；整单 `quantity` 由服务端按 `sum(seatCount)` 计算，禁止前端另传冲突的 `quantity`。
 
 **采购商独立试算**。已选快票的采购商可在尚无项目时调用。下面同一请求分别覆盖无生效模板和已发布空模板；两种响应均有 `code=0`、`data.explanation.explainMode="TRACE"`。
@@ -589,7 +700,12 @@ flowchart LR
 - 只有匹配该 SPU 才由供应链构造内部 `ticketType="FAST"`。已开通的慢票保留管理端配置及模拟试算能力；真实列表跳过价格事实 RPC，逐场返回 `UNAVAILABLE` 和空项目起价，真实选座/建单验价以 `MOVIE_PRICING_UNAVAILABLE` 终止。无效 SKU、项目未选品仍走 §4.1 归属校验错误。
 - 电影端两个 RPC 均只接受 `FAST`，其他值或缺失按参数错误拒绝。在当前启用账号及配置版本的在售集合内再限定 Mongo `channel="lx"`；RPC 渠道枚举返回 `"LX"`。JC、JY 行不能补缺或参加比较。同一 LX 账号的不同排期及不同 LX 账号各自作为独立候选。批量结果按 `showGroupId` 回填当前页；`H01` 只使用与已选候选引用完全一致的响应。两个入口均不接受消费端自报的市场价或成本。
 
-**LX 渠道 Mongo `cinema_schedule` → 内部价格事实映射规则**：
+**场次级宽事实（两个 RPC 同构）。** 批量接口放在 `data.schedules[]`，精确核价放在 `data`，均在 offers 外与 cityCode、cinemaCode、filmCode、showTime 同层返回 §3.3 的 11 个扩展字段，未知显式为 null；评分原值为 null 或 <=0 时统一透传 filmScore=null。platformSkuCode 与 quantity 由供应链装载，价格只放在 offers[].zones[]；不允许单个候选或单区覆盖条件。两个入口复用电影端的批量主数据查找、上海时区派生与场次归并。同一次装载对每个 showGroupId 构造一次条件快照，交易可按新快照复算。
+
+**同场多账号待确认口径。** `MovieScheduleConverter.create` 的分组键由影院、影片、归一后的厅名、开场时刻构成，未含 versionType，原始厅名也可能不同。建议以当前有效 LX 快票全体候选为范围，逐字段比较原串。hallName 或 versionType 缺失、空白或任一候选有分歧，仅该字段置 null；一致时原样返回。精确核价即使只返回所选候选的价格，也从同组全体有效 LX 快票得到相同的条件事实。必填编码相互冲突按损坏事实处理。举例：两候选分别为“国语2D”“国语3D”时，两个接口的 versionType 均为 null，版本条件在所有分区均不命中。
+
+**LX 渠道 Mongo `cinema_schedule` → 内部价格事实映射规则**
+
 1. 读取文档 `areas` 字段（LX 对应 `schedule_area`）：
    - 非空数组：`hasAreas = true`，逐元素提取 `area`（原样字符串）、`marketPriceYuan = original_price`、`supplyPriceYuan = price`（含税结算成本，绝不取 `nax_price` / `nax_price_st`）；
    - 为空或 `null`：`hasAreas = false`，构造单元素 `zones = [{ area: "DEFAULT", marketPriceYuan: netPrice, supplyPriceYuan: minSettlementPrice }]`；
@@ -733,38 +849,71 @@ flowchart LR
       "ruleCode": "BJ_MULTI_TICKET",
       "ruleName": "北京满2张优惠",
       "priority": 10,
-      "ruleMode": "PRESET",
-      "presetCode": "CITY_MIN_QUANTITY",
-      "presetVersion": 1,
-      "params": {
-        "cfgCityCode": "110100",
-        "cfgMinQuantity": 2,
-        "cfgDistributionFactor": 0.85,
-        "cfgDistributionAddYuan": 2.00,
-        "cfgSalesFactor": 0.90,
-        "cfgSalesAddYuan": 3.00
-      },
-      "conditionExpression": null,
-      "distributionPriceExpression": null,
-      "salesPriceExpression": null,
-      "serviceFeeRule": {
-        "percentage": 1,
-        "operator": "ADD",
-        "operand": 0,
-        "hideCopy": true,
-        "copy": null
-      },
-      "hideRule": {
-        "distributionThresholdPercent": 0,
-        "salesThresholdPercent": null
-      },
-      "taxMetadata": {
-        "taxIncluded": false,
-        "taxRateCode": "NON_TAXABLE",
-        "taxRateLabel": null
+      "ruleMode": "VISUAL",
+      "serviceFeeRule": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "hideRule": {"distributionThresholdPercent":0,"salesThresholdPercent":null},
+      "taxMetadata": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":null},
+      "visualSchemaVersion": 1,
+      "visualConfig": {
+        "conditionMode": "CONDITIONS",
+        "groupJoin": "AND",
+        "groups": [
+          {
+            "join": "AND",
+            "conditions": [{"field":"cityCode","op":"EQ","value":"110100"},{"field":"quantity","op":"GE","value":2}]
+          }
+        ],
+        "distributionFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2},
+        "salesFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.9,"operator":"ADD","operand":3}
       }
     }
   ]
+}
+```
+
+保存成功响应（current_version_id 仍为空，下一次发布使用 version=1）：
+
+```json
+{
+  "code": 0,
+  "msg": "",
+  "data": {
+    "templateCode": "MPT_01JMOVIEFAST001",
+    "version": 1,
+    "draftVersion": {
+      "id": 7001,
+      "versionNo": 1,
+      "status": "DRAFT",
+      "schemaVersion": 1,
+      "rules": [
+        {
+          "ruleCode": "BJ_MULTI_TICKET",
+          "ruleName": "北京满2张优惠",
+          "priority": 10,
+          "ruleMode": "VISUAL",
+          "serviceFeeRule": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+          "hideRule": {"distributionThresholdPercent":0,"salesThresholdPercent":null},
+          "taxMetadata": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"},
+          "visualSchemaVersion": 1,
+          "visualConfig": {
+            "conditionMode": "CONDITIONS",
+            "groupJoin": "AND",
+            "groups": [
+              {
+                "join": "AND",
+                "conditions": [{"field":"cityCode","op":"EQ","value":"110100"},{"field":"quantity","op":"GE","value":2}]
+              }
+            ],
+            "distributionFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2},
+            "salesFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.9,"operator":"ADD","operand":3}
+          },
+          "conditionExpression": "(cityCode == \"110100\" && quantity >= 2)",
+          "distributionPriceExpression": "marketPrice * 0.85 + 2",
+          "salesPriceExpression": "marketPrice * 0.9 + 3"
+        }
+      ]
+    }
+  }
 }
 ```
 
@@ -806,23 +955,26 @@ flowchart LR
           "ruleCode": "BJ_MULTI_TICKET",
           "ruleName": "北京满2张优惠",
           "priority": 10,
-          "ruleMode": "PRESET",
-          "presetCode": "CITY_MIN_QUANTITY",
-          "presetVersion": 1,
-          "params": {
-            "cfgCityCode": "110100",
-            "cfgMinQuantity": 2,
-            "cfgDistributionFactor": 0.85,
-            "cfgDistributionAddYuan": 2.00,
-            "cfgSalesFactor": 0.90,
-            "cfgSalesAddYuan": 3.00
+          "ruleMode": "VISUAL",
+          "serviceFeeRule": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+          "hideRule": {"distributionThresholdPercent":0,"salesThresholdPercent":null},
+          "taxMetadata": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"},
+          "visualSchemaVersion": 1,
+          "visualConfig": {
+            "conditionMode": "CONDITIONS",
+            "groupJoin": "AND",
+            "groups": [
+              {
+                "join": "AND",
+                "conditions": [{"field":"cityCode","op":"EQ","value":"110100"},{"field":"quantity","op":"GE","value":2}]
+              }
+            ],
+            "distributionFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2},
+            "salesFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.9,"operator":"ADD","operand":3}
           },
-          "conditionExpression": "cityCode == cfgCityCode && quantity >= cfgMinQuantity",
-          "distributionPriceExpression": "marketPrice * cfgDistributionFactor + cfgDistributionAddYuan",
-          "salesPriceExpression": "marketPrice * cfgSalesFactor + cfgSalesAddYuan",
-          "serviceFeeRule": {"percentage": 1, "operator": "ADD", "operand": 0, "hideCopy": true, "copy": null},
-          "hideRule": {"distributionThresholdPercent": 0, "salesThresholdPercent": null},
-          "taxMetadata": {"taxIncluded": false, "taxRateCode": "NON_TAXABLE", "taxRateLabel": "不征税"}
+          "conditionExpression": "(cityCode == \"110100\" && quantity >= 2)",
+          "distributionPriceExpression": "marketPrice * 0.85 + 2",
+          "salesPriceExpression": "marketPrice * 0.9 + 3"
         }
       ],
       "publishedBy": 9,
@@ -849,14 +1001,18 @@ flowchart LR
   "cityCode": "110100",
   "cinemaCode": "11010001",
   "filmCode": "001100002026",
-  "zones": [
-    {
-      "area": "0",
-      "marketPriceCents": 8000,
-      "supplyPriceCents": 6000,
-      "seatCount": 2
-    }
-  ]
+  "zones": [{"area":"0","marketPriceCents":8000,"supplyPriceCents":6000,"seatCount":2}],
+  "cityIsHot": true,
+  "regionName": "朝阳区",
+  "filmType": "剧情",
+  "isPresell": false,
+  "filmScore": 8.5,
+  "filmDuration": 120,
+  "versionType": "国语2D",
+  "hallName": "3号厅",
+  "dayOfWeek": 3,
+  "isWeekend": false,
+  "showHour": 19
 }
 ```
 
@@ -906,18 +1062,8 @@ flowchart LR
       "salesSubtotalCents": 15000,
       "serviceFeeCents": 150,
       "salesPayableCents": 15150,
-      "serviceFeeRuleSnapshot": {
-        "percentage": 1,
-        "operator": "ADD",
-        "operand": 0,
-        "hideCopy": true,
-        "copy": null
-      },
-      "taxMetadataSnapshot": {
-        "taxIncluded": false,
-        "taxRateCode": "NON_TAXABLE",
-        "taxRateLabel": "不征税"
-      }
+      "serviceFeeRuleSnapshot": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "taxMetadataSnapshot": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"}
     },
     "explanation": {
       "explainMode": "TRACE",
@@ -927,14 +1073,18 @@ flowchart LR
         "filmCode": "001100002026",
         "platformSkuCode": "SKU_MOVIE_FAST_01",
         "quantity": 2,
-        "zones": [
-          {
-            "area": "0",
-            "seatCount": 2,
-            "marketPriceYuan": 80.00,
-            "supplyPriceYuan": 60.00
-          }
-        ]
+        "zones": [{"area":"0","seatCount":2,"marketPriceYuan":80,"supplyPriceYuan":60}],
+        "cityIsHot": true,
+        "regionName": "朝阳区",
+        "filmType": "剧情",
+        "isPresell": false,
+        "filmScore": 8.5,
+        "filmDuration": 120,
+        "versionType": "国语2D",
+        "hallName": "3号厅",
+        "dayOfWeek": 3,
+        "isWeekend": false,
+        "showHour": 19
       },
       "templateSelection": {
         "projectTemplateChecked": true,
@@ -951,30 +1101,21 @@ flowchart LR
           "ruleCode": "BJ_MULTI_TICKET",
           "ruleName": "北京满2张优惠",
           "priority": 10,
-          "ruleMode": "PRESET",
-          "presetCode": "CITY_MIN_QUANTITY",
-          "presetVersion": 1,
-          "conditionExpression": "cityCode == cfgCityCode && quantity >= cfgMinQuantity",
-          "boundParams": {
-            "cfgCityCode": "110100",
-            "cfgMinQuantity": 2,
-            "cfgDistributionFactor": 0.85,
-            "cfgDistributionAddYuan": 2.00,
-            "cfgSalesFactor": 0.90,
-            "cfgSalesAddYuan": 3.00
-          },
+          "ruleMode": "VISUAL",
           "outcome": "MATCHED",
-          "reason": "条件返回 true，锁定为本场次唯一规则"
+          "reason": "条件返回 true，锁定为本场次唯一规则",
+          "visualSchemaVersion": 1,
+          "conditionExpression": "(cityCode == \"110100\" && quantity >= 2)"
         }
       ],
       "zoneCalculations": [
         {
           "area": "0",
           "formulaSource": "TEMPLATE_RULE",
-          "distributionFormula": "marketPrice * cfgDistributionFactor + cfgDistributionAddYuan",
-          "salesFormula": "marketPrice * cfgSalesFactor + cfgSalesAddYuan",
-          "rawDistributionPriceYuan": 70.00,
-          "rawSalesPriceYuan": 75.00,
+          "distributionFormula": "marketPrice * 0.85 + 2",
+          "salesFormula": "marketPrice * 0.9 + 3",
+          "rawDistributionPriceYuan": 70,
+          "rawSalesPriceYuan": 75,
           "roundedDistributionPriceCents": 7000,
           "roundedSalesPriceCents": 7500,
           "marginDecision": "READY: (7000-6000)*100 >= 0*6000"
@@ -987,6 +1128,50 @@ flowchart LR
 ```
 
 #### A-4. 门槛改满 3 张正式发布后试算（阶段 3：未命中走项目基础公式，销售侧合计 `157.56` 元）
+
+在 v1 基础上另存新草稿，提交至 `POST /templates/drafts`。
+
+```json
+{
+  "scope": "PROJECT",
+  "buyerId": 1001,
+  "projectId": 2001,
+  "platformSpuId": 3001,
+  "templateName": "华北福利项目快票专属模板",
+  "expectedVersion": 2,
+  "draftVersionId": null,
+  "rules": [
+    {
+      "ruleCode": "BJ_MULTI_TICKET",
+      "ruleName": "北京满3张优惠",
+      "priority": 10,
+      "ruleMode": "VISUAL",
+      "serviceFeeRule": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "hideRule": {"distributionThresholdPercent":0,"salesThresholdPercent":null},
+      "taxMetadata": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":null},
+      "visualSchemaVersion": 1,
+      "visualConfig": {
+        "conditionMode": "CONDITIONS",
+        "groupJoin": "AND",
+        "groups": [
+          {
+            "join": "AND",
+            "conditions": [{"field":"cityCode","op":"EQ","value":"110100"},{"field":"quantity","op":"GE","value":3}]
+          }
+        ],
+        "distributionFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2},
+        "salesFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.9,"operator":"ADD","operand":3}
+      }
+    }
+  ]
+}
+```
+
+服务端返回草稿 id=7002、模板乐观锁 version=3。显式模拟该草稿时，沿用 A-3 完整请求，仅将 templateVersionId 设为 7002；发布请求如下。
+
+```json
+{"draftVersionId":7002,"expectedVersion":3}
+```
 
 > 注：门槛改满 3 张仅保存草稿（`versionId=7002, DRAFT`）时，省略 `templateVersionId` 的正式试算与线上取价仍返回阶段 1 的 `151.50` 元（`selectedTemplateVersionId=7001`）。正式发布 `versionId=7002`（`versionNo=2`）后，以与 A-3 完全相同的请求试算，返回如下（保留 `selectedTemplateVersionId=7002` 与 `projectBasePricingVersionId=6001`，`matchedRuleCode=null`）：
 
@@ -1034,8 +1219,8 @@ flowchart LR
       "salesSubtotalCents": 15600,
       "serviceFeeCents": 156,
       "salesPayableCents": 15756,
-      "serviceFeeRuleSnapshot": {"percentage": 1, "operator": "ADD", "operand": 0, "hideCopy": true, "copy": null},
-      "taxMetadataSnapshot": {"taxIncluded": false, "taxRateCode": "NON_TAXABLE", "taxRateLabel": "不征税"}
+      "serviceFeeRuleSnapshot": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "taxMetadataSnapshot": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"}
     },
     "explanation": {
       "explainMode": "TRACE",
@@ -1045,7 +1230,18 @@ flowchart LR
         "filmCode": "001100002026",
         "platformSkuCode": "SKU_MOVIE_FAST_01",
         "quantity": 2,
-        "zones": [{"area": "0", "seatCount": 2, "marketPriceYuan": 80.00, "supplyPriceYuan": 60.00}]
+        "zones": [{"area":"0","seatCount":2,"marketPriceYuan":80,"supplyPriceYuan":60}],
+        "cityIsHot": true,
+        "regionName": "朝阳区",
+        "filmType": "剧情",
+        "isPresell": false,
+        "filmScore": 8.5,
+        "filmDuration": 120,
+        "versionType": "国语2D",
+        "hallName": "3号厅",
+        "dayOfWeek": 3,
+        "isWeekend": false,
+        "showHour": 19
       },
       "templateSelection": {
         "projectTemplateChecked": true,
@@ -1062,20 +1258,11 @@ flowchart LR
           "ruleCode": "BJ_MULTI_TICKET",
           "ruleName": "北京满3张优惠",
           "priority": 10,
-          "ruleMode": "PRESET",
-          "presetCode": "CITY_MIN_QUANTITY",
-          "presetVersion": 1,
-          "conditionExpression": "cityCode == cfgCityCode && quantity >= cfgMinQuantity",
-          "boundParams": {
-            "cfgCityCode": "110100",
-            "cfgMinQuantity": 3,
-            "cfgDistributionFactor": 0.85,
-            "cfgDistributionAddYuan": 2.00,
-            "cfgSalesFactor": 0.90,
-            "cfgSalesAddYuan": 3.00
-          },
+          "ruleMode": "VISUAL",
           "outcome": "SKIPPED",
-          "reason": "条件返回 false（quantity=2 < cfgMinQuantity=3）"
+          "reason": "条件返回 false（quantity=2 < 门槛 3）",
+          "visualSchemaVersion": 1,
+          "conditionExpression": "(cityCode == \"110100\" && quantity >= 3)"
         }
       ],
       "zoneCalculations": [
@@ -1084,8 +1271,8 @@ flowchart LR
           "formulaSource": "PROJECT_BASE_FORMULA",
           "distributionFormula": "MARKET_PRICE * 92% + 1.00",
           "salesFormula": "MARKET_PRICE * 95% + 2.00",
-          "rawDistributionPriceYuan": 74.60,
-          "rawSalesPriceYuan": 78.00,
+          "rawDistributionPriceYuan": 74.6,
+          "rawSalesPriceYuan": 78,
           "roundedDistributionPriceCents": 7460,
           "roundedSalesPriceCents": 7800,
           "marginDecision": "READY: (7460-6000)*100 >= 0*6000"
@@ -1142,20 +1329,20 @@ flowchart LR
             "configVersion": "v3",
             "supplierShowId": "lx_show_998877",
             "hasAreas": true,
-            "zones": [
-              {
-                "area": "0",
-                "marketPriceYuan": 60.00,
-                "supplyPriceYuan": 45.00
-              },
-              {
-                "area": "1",
-                "marketPriceYuan": 80.00,
-                "supplyPriceYuan": 60.00
-              }
-            ]
+            "zones": [{"area":"0","marketPriceYuan":60,"supplyPriceYuan":45},{"area":"1","marketPriceYuan":80,"supplyPriceYuan":60}]
           }
-        ]
+        ],
+        "cityIsHot": true,
+        "regionName": "朝阳区",
+        "filmType": "剧情",
+        "isPresell": false,
+        "filmScore": 8.5,
+        "filmDuration": 120,
+        "versionType": "国语2D",
+        "hallName": "3号厅",
+        "dayOfWeek": 3,
+        "isWeekend": false,
+        "showHour": 19
       }
     ]
   }
@@ -1197,11 +1384,22 @@ flowchart LR
         "supplierShowId": "lx_show_998877",
         "hasAreas": true,
         "zones": [
-          {"area": "0", "found": true, "marketPriceYuan": 60.00, "supplyPriceYuan": 45.00},
-          {"area": "1", "found": true, "marketPriceYuan": 80.00, "supplyPriceYuan": 60.00}
+          {"area":"0","found":true,"marketPriceYuan":60,"supplyPriceYuan":45},
+          {"area":"1","found":true,"marketPriceYuan":80,"supplyPriceYuan":60}
         ]
       }
-    ]
+    ],
+    "cityIsHot": true,
+    "regionName": "朝阳区",
+    "filmType": "剧情",
+    "isPresell": false,
+    "filmScore": 8.5,
+    "filmDuration": 120,
+    "versionType": "国语2D",
+    "hallName": "3号厅",
+    "dayOfWeek": 3,
+    "isWeekend": false,
+    "showHour": 19
   }
 }
 ```
@@ -1281,9 +1479,159 @@ flowchart LR
   "cinemaCode": "11010001",
   "filmCode": "001100002026",
   "zones": [
-    {"area": "0", "marketPriceCents": 6000, "supplyPriceCents": 4500, "seatCount": 2},
-    {"area": "1", "marketPriceCents": 8000, "supplyPriceCents": 6000, "seatCount": 1}
-  ]
+    {"area":"0","marketPriceCents":6000,"supplyPriceCents":4500,"seatCount":2},
+    {"area":"1","marketPriceCents":8000,"supplyPriceCents":6000,"seatCount":1}
+  ],
+  "cityIsHot": true,
+  "regionName": "朝阳区",
+  "filmType": "剧情",
+  "isPresell": false,
+  "filmScore": 8.5,
+  "filmDuration": 120,
+  "versionType": "国语2D",
+  "hallName": "3号厅",
+  "dayOfWeek": 3,
+  "isWeekend": false,
+  "showHour": 19
+}
+```
+
+管理端成功响应（TRACE，整单 3 张只匹配一次）：
+
+```json
+{
+  "code": 0,
+  "msg": "",
+  "data": {
+    "artifact": {
+      "pricingStatus": "READY",
+      "unavailableReason": null,
+      "pricingSource": "PROJECT_TEMPLATE",
+      "fallbackReason": null,
+      "platformSpuId": 3001,
+      "platformSkuCode": "SKU_MOVIE_FAST_01",
+      "listingCode": "PLT_MOVIE_FAST_01",
+      "selectedTemplateId": 4001,
+      "selectedTemplateCode": "MPT_01JMOVIEFAST001",
+      "selectedTemplateScope": "PROJECT",
+      "selectedTemplateVersionId": 7002,
+      "selectedTemplateVersionNo": 2,
+      "matchedRuleCode": "BJ_MULTI_TICKET",
+      "matchedRulePriority": 10,
+      "projectBasePricingId": null,
+      "projectBasePricingVersionId": null,
+      "projectBasePricingVersionNo": null,
+      "totalQuantity": 3,
+      "zones": [
+        {
+          "area": "0",
+          "seatCount": 2,
+          "marketPriceCents": 6000,
+          "supplyPriceCents": 4500,
+          "distributionUnitPriceCents": 5300,
+          "salesUnitPriceCents": 5700,
+          "distributionSubtotalCents": 10600,
+          "salesSubtotalCents": 11400,
+          "distributionMarginPercent": 17.7778,
+          "effectiveHideThresholdPercent": 0,
+          "zoneStatus": "READY",
+          "zoneUnavailableReason": null
+        },
+        {
+          "area": "1",
+          "seatCount": 1,
+          "marketPriceCents": 8000,
+          "supplyPriceCents": 6000,
+          "distributionUnitPriceCents": 7000,
+          "salesUnitPriceCents": 7500,
+          "distributionSubtotalCents": 7000,
+          "salesSubtotalCents": 7500,
+          "distributionMarginPercent": 16.6667,
+          "effectiveHideThresholdPercent": 0,
+          "zoneStatus": "READY",
+          "zoneUnavailableReason": null
+        }
+      ],
+      "distributionSubtotalCents": 17600,
+      "salesSubtotalCents": 18900,
+      "serviceFeeCents": 189,
+      "salesPayableCents": 19089,
+      "serviceFeeRuleSnapshot": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "taxMetadataSnapshot": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"}
+    },
+    "explanation": {
+      "explainMode": "TRACE",
+      "inputSnapshot": {
+        "cityCode": "110100",
+        "cinemaCode": "11010001",
+        "filmCode": "001100002026",
+        "platformSkuCode": "SKU_MOVIE_FAST_01",
+        "quantity": 3,
+        "zones": [
+          {"area":"0","seatCount":2,"marketPriceYuan":60,"supplyPriceYuan":45},
+          {"area":"1","seatCount":1,"marketPriceYuan":80,"supplyPriceYuan":60}
+        ],
+        "cityIsHot": true,
+        "regionName": "朝阳区",
+        "filmType": "剧情",
+        "isPresell": false,
+        "filmScore": 8.5,
+        "filmDuration": 120,
+        "versionType": "国语2D",
+        "hallName": "3号厅",
+        "dayOfWeek": 3,
+        "isWeekend": false,
+        "showHour": 19
+      },
+      "templateSelection": {
+        "projectTemplateChecked": true,
+        "projectTemplateStatus": "PUBLISHED",
+        "buyerTemplateChecked": false,
+        "buyerTemplateStatus": "SKIPPED",
+        "selectedTemplateScope": "PROJECT",
+        "selectedTemplateCode": "MPT_01JMOVIEFAST001",
+        "selectedTemplateVersionId": 7002,
+        "draftOverrideUsed": false
+      },
+      "ruleTraces": [
+        {
+          "ruleCode": "BJ_MULTI_TICKET",
+          "ruleName": "北京满3张优惠",
+          "priority": 10,
+          "ruleMode": "VISUAL",
+          "outcome": "MATCHED",
+          "reason": "条件返回 true，锁定为本场次唯一规则",
+          "visualSchemaVersion": 1,
+          "conditionExpression": "(cityCode == \"110100\" && quantity >= 3)"
+        }
+      ],
+      "zoneCalculations": [
+        {
+          "area": "0",
+          "formulaSource": "TEMPLATE_RULE",
+          "distributionFormula": "marketPrice * 0.85 + 2",
+          "salesFormula": "marketPrice * 0.9 + 3",
+          "rawDistributionPriceYuan": 53,
+          "rawSalesPriceYuan": 57,
+          "roundedDistributionPriceCents": 5300,
+          "roundedSalesPriceCents": 5700,
+          "marginDecision": "READY: (5300-4500)*100 >= 0*4500"
+        },
+        {
+          "area": "1",
+          "formulaSource": "TEMPLATE_RULE",
+          "distributionFormula": "marketPrice * 0.85 + 2",
+          "salesFormula": "marketPrice * 0.9 + 3",
+          "rawDistributionPriceYuan": 70,
+          "rawSalesPriceYuan": 75,
+          "roundedDistributionPriceCents": 7000,
+          "roundedSalesPriceCents": 7500,
+          "marginDecision": "READY: (7000-6000)*100 >= 0*6000"
+        }
+      ],
+      "fallbackDetail": null
+    }
+  }
 }
 ```
 
@@ -1292,7 +1640,7 @@ flowchart LR
 ```json
 {
   "artifact": {
-    "orderContext": {"projectId": 2001, "showGroupId": "sg_bj_20261125_1930", "showTime": "2026-11-25T19:30:00"},
+    "orderContext": {"projectId":2001,"showGroupId":"sg_bj_20261125_1930","showTime":"2026-11-25T19:30:00"},
     "pricingStatus": "READY",
     "unavailableReason": null,
     "pricingSource": "PROJECT_TEMPLATE",
@@ -1345,18 +1693,8 @@ flowchart LR
     "salesSubtotalCents": 18900,
     "serviceFeeCents": 189,
     "salesPayableCents": 19089,
-    "serviceFeeRuleSnapshot": {
-      "percentage": 1,
-      "operator": "ADD",
-      "operand": 0,
-      "hideCopy": true,
-      "copy": null
-    },
-    "taxMetadataSnapshot": {
-      "taxIncluded": false,
-      "taxRateCode": "NON_TAXABLE",
-      "taxRateLabel": "不征税"
-    }
+    "serviceFeeRuleSnapshot": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+    "taxMetadataSnapshot": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"}
   },
   "explanation": {
     "explainMode": "SUMMARY",
@@ -1367,9 +1705,20 @@ flowchart LR
       "platformSkuCode": "SKU_MOVIE_FAST_01",
       "quantity": 3,
       "zones": [
-        {"area": "0", "seatCount": 2, "marketPriceYuan": 60.00, "supplyPriceYuan": 45.00},
-        {"area": "1", "seatCount": 1, "marketPriceYuan": 80.00, "supplyPriceYuan": 60.00}
-      ]
+        {"area":"0","seatCount":2,"marketPriceYuan":60,"supplyPriceYuan":45},
+        {"area":"1","seatCount":1,"marketPriceYuan":80,"supplyPriceYuan":60}
+      ],
+      "cityIsHot": true,
+      "regionName": "朝阳区",
+      "filmType": "剧情",
+      "isPresell": false,
+      "filmScore": 8.5,
+      "filmDuration": 120,
+      "versionType": "国语2D",
+      "hallName": "3号厅",
+      "dayOfWeek": 3,
+      "isWeekend": false,
+      "showHour": 19
     },
     "settlementRuleRef": "PROJECT_TEMPLATE:MPT_01JMOVIEFAST001:v2:BJ_MULTI_TICKET",
     "ruleTraces": null
@@ -1380,6 +1729,223 @@ flowchart LR
 > **核对口径**：0 区单票分销 `53.00` / 销售 `57.00` × 2 = 分销 `106.00` / 销售 `114.00`；1 区单票分销 `70.00` / 销售 `75.00` × 1 = 分销 `70.00` / 销售 `75.00`；整单分销小计 `176.00` 元（`17600` 分，采购商资金结算额）、整单销售小计 `189.00` 元（`18900` 分）、按唯一规则算一次整单服务费 `1.89` 元（`189` 分）、销售侧合计 **`190.89` 元**（`19089` 分）。
 
 ---
+
+#### B-4. 用未发布草稿试验制式与评分
+
+在 v2 已发布、模板乐观锁 version=4 的前提下，新建草稿。编辑人员用第二组表达“制式入选或评分至少 8.5”，与第一组“北京且满 3 张”同时成立。完整保存请求如下。
+
+```json
+{
+  "scope": "PROJECT",
+  "buyerId": 1001,
+  "projectId": 2001,
+  "platformSpuId": 3001,
+  "templateName": "华北福利项目快票专属模板",
+  "expectedVersion": 4,
+  "draftVersionId": null,
+  "rules": [
+    {
+      "ruleCode": "BJ_MULTI_TICKET",
+      "ruleName": "北京多票高分或指定制式",
+      "priority": 10,
+      "ruleMode": "VISUAL",
+      "serviceFeeRule": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "hideRule": {"distributionThresholdPercent":0,"salesThresholdPercent":null},
+      "taxMetadata": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":null},
+      "visualSchemaVersion": 1,
+      "visualConfig": {
+        "conditionMode": "CONDITIONS",
+        "groupJoin": "AND",
+        "groups": [
+          {
+            "join": "AND",
+            "conditions": [{"field":"cityCode","op":"EQ","value":"110100"},{"field":"quantity","op":"GE","value":3}]
+          },
+          {
+            "join": "OR",
+            "conditions": [{"field":"versionType","op":"IN","value":["国语2D","IMAX"]},{"field":"filmScore","op":"GE","value":8.5}]
+          }
+        ],
+        "distributionFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2},
+        "salesFormula": {"mode":"FORMULA","base":"MARKET_PRICE","factor":0.9,"operator":"ADD","operand":3}
+      }
+    }
+  ]
+}
+```
+
+假设保存返回 draftVersion.id=7003，编译条件为 `((cityCode == "110100" && quantity >= 3) && ((versionType != null && (versionType == "国语2D" || versionType == "IMAX")) || (filmScore != null && filmScore >= 8.5)))`。以下完整试算请求使用同一组双区价格，将未知制式显式设为 null，评分仍可独立使命中成立。
+
+```json
+{
+  "scope": "PROJECT",
+  "buyerId": 1001,
+  "projectId": 2001,
+  "listingCode": "PLT_MOVIE_FAST_01",
+  "platformSpuId": 3001,
+  "platformSkuCode": "SKU_MOVIE_FAST_01",
+  "templateVersionId": 7003,
+  "cityCode": "110100",
+  "cinemaCode": "11010001",
+  "filmCode": "001100002026",
+  "zones": [
+    {"area":"0","marketPriceCents":6000,"supplyPriceCents":4500,"seatCount":2},
+    {"area":"1","marketPriceCents":8000,"supplyPriceCents":6000,"seatCount":1}
+  ],
+  "cityIsHot": true,
+  "regionName": "朝阳区",
+  "filmType": "剧情",
+  "isPresell": false,
+  "filmScore": 8.5,
+  "filmDuration": 120,
+  "versionType": null,
+  "hallName": "3号厅",
+  "dayOfWeek": 3,
+  "isWeekend": false,
+  "showHour": 19
+}
+```
+
+草稿试算成功响应如下。
+
+```json
+{
+  "code": 0,
+  "msg": "",
+  "data": {
+    "artifact": {
+      "pricingStatus": "READY",
+      "unavailableReason": null,
+      "pricingSource": "PROJECT_TEMPLATE",
+      "fallbackReason": null,
+      "platformSpuId": 3001,
+      "platformSkuCode": "SKU_MOVIE_FAST_01",
+      "listingCode": "PLT_MOVIE_FAST_01",
+      "selectedTemplateId": 4001,
+      "selectedTemplateCode": "MPT_01JMOVIEFAST001",
+      "selectedTemplateScope": "PROJECT",
+      "selectedTemplateVersionId": 7003,
+      "selectedTemplateVersionNo": 3,
+      "matchedRuleCode": "BJ_MULTI_TICKET",
+      "matchedRulePriority": 10,
+      "projectBasePricingId": null,
+      "projectBasePricingVersionId": null,
+      "projectBasePricingVersionNo": null,
+      "totalQuantity": 3,
+      "zones": [
+        {
+          "area": "0",
+          "seatCount": 2,
+          "marketPriceCents": 6000,
+          "supplyPriceCents": 4500,
+          "distributionUnitPriceCents": 5300,
+          "salesUnitPriceCents": 5700,
+          "distributionSubtotalCents": 10600,
+          "salesSubtotalCents": 11400,
+          "distributionMarginPercent": 17.7778,
+          "effectiveHideThresholdPercent": 0,
+          "zoneStatus": "READY",
+          "zoneUnavailableReason": null
+        },
+        {
+          "area": "1",
+          "seatCount": 1,
+          "marketPriceCents": 8000,
+          "supplyPriceCents": 6000,
+          "distributionUnitPriceCents": 7000,
+          "salesUnitPriceCents": 7500,
+          "distributionSubtotalCents": 7000,
+          "salesSubtotalCents": 7500,
+          "distributionMarginPercent": 16.6667,
+          "effectiveHideThresholdPercent": 0,
+          "zoneStatus": "READY",
+          "zoneUnavailableReason": null
+        }
+      ],
+      "distributionSubtotalCents": 17600,
+      "salesSubtotalCents": 18900,
+      "serviceFeeCents": 189,
+      "salesPayableCents": 19089,
+      "serviceFeeRuleSnapshot": {"percentage":1,"operator":"ADD","operand":0,"hideCopy":true,"copy":null},
+      "taxMetadataSnapshot": {"taxIncluded":false,"taxRateCode":"NON_TAXABLE","taxRateLabel":"不征税"}
+    },
+    "explanation": {
+      "explainMode": "TRACE",
+      "inputSnapshot": {
+        "cityCode": "110100",
+        "cinemaCode": "11010001",
+        "filmCode": "001100002026",
+        "platformSkuCode": "SKU_MOVIE_FAST_01",
+        "quantity": 3,
+        "zones": [
+          {"area":"0","seatCount":2,"marketPriceYuan":60,"supplyPriceYuan":45},
+          {"area":"1","seatCount":1,"marketPriceYuan":80,"supplyPriceYuan":60}
+        ],
+        "cityIsHot": true,
+        "regionName": "朝阳区",
+        "filmType": "剧情",
+        "isPresell": false,
+        "filmScore": 8.5,
+        "filmDuration": 120,
+        "versionType": null,
+        "hallName": "3号厅",
+        "dayOfWeek": 3,
+        "isWeekend": false,
+        "showHour": 19
+      },
+      "templateSelection": {
+        "projectTemplateChecked": true,
+        "projectTemplateStatus": "DRAFT",
+        "buyerTemplateChecked": false,
+        "buyerTemplateStatus": "SKIPPED",
+        "selectedTemplateScope": "PROJECT",
+        "selectedTemplateCode": "MPT_01JMOVIEFAST001",
+        "selectedTemplateVersionId": 7003,
+        "draftOverrideUsed": true
+      },
+      "ruleTraces": [
+        {
+          "ruleCode": "BJ_MULTI_TICKET",
+          "ruleName": "北京多票高分或指定制式",
+          "priority": 10,
+          "ruleMode": "VISUAL",
+          "outcome": "MATCHED",
+          "reason": "条件返回 true，锁定为本场次唯一规则",
+          "visualSchemaVersion": 1,
+          "conditionExpression": "((cityCode == \"110100\" && quantity >= 3) && ((versionType != null && (versionType == \"国语2D\" || versionType == \"IMAX\")) || (filmScore != null && filmScore >= 8.5)))"
+        }
+      ],
+      "zoneCalculations": [
+        {
+          "area": "0",
+          "formulaSource": "TEMPLATE_RULE",
+          "distributionFormula": "marketPrice * 0.85 + 2",
+          "salesFormula": "marketPrice * 0.9 + 3",
+          "rawDistributionPriceYuan": 53,
+          "rawSalesPriceYuan": 57,
+          "roundedDistributionPriceCents": 5300,
+          "roundedSalesPriceCents": 5700,
+          "marginDecision": "READY: (5300-4500)*100 >= 0*4500"
+        },
+        {
+          "area": "1",
+          "formulaSource": "TEMPLATE_RULE",
+          "distributionFormula": "marketPrice * 0.85 + 2",
+          "salesFormula": "marketPrice * 0.9 + 3",
+          "rawDistributionPriceYuan": 70,
+          "rawSalesPriceYuan": 75,
+          "roundedDistributionPriceCents": 7000,
+          "roundedSalesPriceCents": 7500,
+          "marginDecision": "READY: (7000-6000)*100 >= 0*6000"
+        }
+      ],
+      "fallbackDetail": null
+    }
+  }
+}
+```
+
+将 filmScore 也改为 null，该组返回 false，直接回项目基础公式。两区销售单价分别为 59 与 78 元，销售侧合计为 197.96 元。省略 templateVersionId 仍按线上 v2，不因草稿变化改变列表起价。
 
 ## 9. 待清理遗留代码清单
 
@@ -1412,7 +1978,7 @@ flowchart LR
 ### 9.3 需同步升级的测试套件与前端/消费端清理项
 
 - **供应链自动化测试（`T02`–`T13`）**：同步升级 `MoviePricingSchemaIntegrationTest`、`MoviePricingAmountBoundaryTest`、`MoviePricingServiceIntegrationTest`、`MoviePricingAdminContractTest`、`ProjectMovieBrowseHttpContractTest`、`SupplyChainModuleArchitectureTest` 以及受影响的 `ProjectAdminIntegrationTest` / `ProjectListing*Test` / `BuyerProduct*Test`；新增表达式引擎纯逻辑单测与多场景白名单测试。
-- **管理端前端（`/Users/mac/codespace/supplychainhubweb`，`T12`）**：删除所有对旧 `/national` 接口的请求封装与弹窗入口；删除采购商/项目选品页“必须先建采购商模板”的拦截提示与行内隐式写模板参数；拆分项目基础公式表单与可选模板管理页（支持多规则优先级、预设填参百分比转系数、手写表达式及 `/preview` 轨迹解释）。
+- **管理端前端（`/Users/mac/codespace/supplychainhubweb`，`T12`）**：删除所有对旧 `/national` 接口的请求封装与弹窗入口；删除采购商/项目选品页“必须先建采购商模板”的拦截提示与行内隐式写模板参数；拆分项目基础公式表单与可选模板管理页（支持多规则优先级、可视化条件组与价格公式、手写表达式及 `/preview` 轨迹解释）。
 - **消费端调用方（`T12`）**：排期/场次列表入参补传 `platformSkuCode`，展示层改读 `projectSalePriceYuan` 与 `pricingStatus`。
 
 ---
