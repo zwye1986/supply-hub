@@ -1,0 +1,18 @@
+# 央视频景区五接口可选路由；Q9未确认前默认不部署该配置到正式环境。
+# 即使部署路由，服务端认证仍由aifuli.supply-chain.yangshipin.auth.enabled独立默认关闭。
+spring:
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            - id: supply-chain-yangshipin-scenic-catalog
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/open-api/yangshipin/v1/project/list,false
+                - Method=GET
+            - id: supply-chain-yangshipin-scenic-commands
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/open-api/yangshipin/v1/ticket/lock,/open-api/yangshipin/v1/ticket/unlock,/open-api/yangshipin/v1/order/complete,/open-api/yangshipin/v1/order/info,false
+                - Method=POST

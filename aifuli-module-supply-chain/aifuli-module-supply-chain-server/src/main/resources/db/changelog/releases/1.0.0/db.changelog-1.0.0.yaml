@@ -937,3 +937,15 @@ databaseChangeLog:
             encoding: UTF-8
             splitStatements: true
             stripComments: false
+
+  # 央视频景区票务独立目录、逐票与操作事实，保留旧场景永久键（2026-11-25 详细设计 §2–§4）。
+  - changeSet:
+      id: 074-yangshipin-scenic-ticket
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 074-yangshipin-scenic-ticket.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false

@@ -23,6 +23,7 @@ spring:
   config:
     import:
       - optional:classpath:application-${spring.profiles.active}.yaml # 加载【本地】配置
+      - optional:classpath:application-yangshipin-gateway.yaml # 央视频Q9确认前不加载公开路由
       - optional:nacos:${spring.application.name}-${spring.profiles.active}.yaml # 加载【Nacos】的配置
 
   cloud:
@@ -157,6 +158,7 @@ spring:
               predicates:
                 - Path=/callbacks/suppliers/huasheng/{connectorVersionId}
                 - Method=POST
+            # 央视频景区路由见application-yangshipin-gateway.yaml；未部署该可选配置时不公开。
           x-forwarded:
             prefix-enabled: false # 避免 Swagger 重复带上额外的 /admin-api/system 前缀
           default-filters:
