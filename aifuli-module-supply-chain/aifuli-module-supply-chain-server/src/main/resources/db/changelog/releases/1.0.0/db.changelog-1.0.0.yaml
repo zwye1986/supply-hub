@@ -915,7 +915,7 @@ databaseChangeLog:
             splitStatements: true
             stripComments: false
 
-  # 电影定价模板、版本及区域规则（电影定价模板设计 §7）。
+  # 电影定价模板、表达式规则及项目基础公式（2026-11-17 电影可选定价与 QLExpress 设计 §2）。
   - changeSet:
       id: 073-movie-pricing-template
       author: supply-chain
