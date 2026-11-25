@@ -452,8 +452,12 @@ flowchart LR
 
 ### 5.2 单区与跨价格区整单计算顺序
 
+**T04 纯域调用约定。** 模板直接传入 T03 的 `PricingArtifact.ZonePrice`，项目基础公式先将 `PricingFactInput.Zone` 求值为同一类型，两者共享分区计算和整单汇总入口。列表调用分区计算即可获得候选区可售状态和销售单价。整单入口仅接收本次实际选择的分区，完成全部分区诊断后再归集金额。分区结果保留供给定位、两项原始单价及各自可得的小计，供后续 T07 装配摘要或试算明细。配置错误和金额执行错误沿用纯域 `PricingRuleException` 的分类。
+
+调用金额计算器时，分区、原始价格对象、分区集合、当前生效配置和利润规则都是必需参数。参数或集合元素为空时抛出带参数说明的 `EXECUTION_FAILED`。可空的供应成本和成本型公式原始单价按下述业务状态处理。
+
 对本次请求的每个分区 `z ∈ zones`（`seatCount >= 1`）：
-1. 若本区所需 `supplyPrice` 缺失或 `<= 0`（含成本型公式或利润隐藏判定需要成本）：
+1. 分区金额入口先校验 §3.3 的成本事实。负成本或去掉末尾零后超过两位小数的成本均为 `EXECUTION_FAILED`，适用于直接传入分区和整单调用。仅当 `supplyPrice` 为 `null` 或数值为零时按依赖缺失处理：
    - 成本型公式在依赖缺失时短路本区单价为 `null`；市场价公式仍可算出单价供内部诊断，但该区状态必为 `DEPENDENCY_MISSING`（`EFFECTIVE_SUPPLY_PRICE_MISSING` 或 `EFFECTIVE_SUPPLY_PRICE_ZERO`）。
 2. 单票先舍入到分：`distUnitCents = toCents(rawDistYuan)`、`salesUnitCents = toCents(rawSalesYuan)`（如 `10.005` 元 → `1001` 分，3 张 = `3003` 分即 `30.03` 元）。
 3. 本区小计：`zoneDistSubtotalCents = Math.multiplyExact(distUnitCents, seatCount)`、`zoneSalesSubtotalCents = Math.multiplyExact(salesUnitCents, seatCount)`。
