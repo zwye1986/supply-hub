@@ -167,7 +167,7 @@ class RenyueSingleStepIntegrationTest {
         String body = callback("2", "RY-original", mobile());
         fixture.jdbc.execute("ALTER TABLE sc_inbox_event ADD CONSTRAINT fail_renyue CHECK (status<>20)");
         mvc.perform(post(path()).contentType("application/x-www-form-urlencoded").content(body)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value("CALLBACK_PROCESSING_FAILED"));
+                .andExpect(content().string("fail"));
         held(); assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_inbox_event", Long.class)).isZero();
         assertThat(fixture.context.getBean(SingleStepCheckpointCodec.class).decryptRuntime(stored(), frozen().binding()).successEvidence()).isNotNull();
         fixture.jdbc.execute("ALTER TABLE sc_inbox_event DROP CHECK fail_renyue");
@@ -184,7 +184,7 @@ class RenyueSingleStepIntegrationTest {
         }
         var result = mvc.perform(post(path()).contentType("application/x-www-form-urlencoded").content(body)).andExpect(status().isOk());
         if (scenario.equals("FAILED")) result.andExpect(content().string("success"));
-        else result.andExpect(jsonPath("$.code").value(scenario.equals("WRONG_RECEIPT") ? "AUTHENTICATION_FAILED" : "IDENTITY_CONFLICT"));
+        else result.andExpect(content().string("fail"));
         held();
     }
     @Test void unparsableCreateWaits180AndKeepsReservation() throws Exception {

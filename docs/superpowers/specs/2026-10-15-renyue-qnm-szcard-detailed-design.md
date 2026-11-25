@@ -333,11 +333,14 @@ AgreedPrice只能精确分报价；例如884分传8.84，不自行将8.845元舍
 
 用现有合成密钥从公开入口测试确切字段集、秒/毫秒差异、原单号/外部号差异、分/元、特殊字符未预编码、额外字段不能覆盖及非直充步骤拒绝。签名期望串在测试人工固定，独立公钥验签，不调用生产canonical构造期望。先RED再GREEN，随后重跑供应链单测/架构；不因请求装配通过就关闭T04 HTTP、T05闭环或C-03，也不把回调重投次数猜成卡管已证明的供应商保证。
 
-#### 5.1.3 临时本地认证与HTTP闭环合同（2026-10-18用户批准）
+#### 5.1.3 临时本地认证与HTTP闭环合同（2026-10-18用户批准；2026-11-25卡管对齐修订）
+
+**2026-11-25用户明确覆盖本节此前的精确字节比较与失败JSON决定**：回执比较与失败ACK完全按当前cardshop实现，资金规则保持不变。回执完整明文字符串以Java `String.equalsIgnoreCase`比较，不trim，不做Unicode规范化、URL解码或大小写预处理；大小写不同不再判认证失败，前后空格、字段值、双号、金额及密钥变化仍失败。该规则只用于回执比较，请求签名仍签原始值；双号/目标核对仍逐字节精确。内部错误码继续用于安全日志分类，供应商失败响应统一HTTP200、text/plain、正文恰为`fail`，成功仍为`success`；不再有失败JSON或`code/message`响应。事务未提交、认证失败及身份冲突仍不得成功ACK，状态3无零交付依据仍保留预留，可信NOT_FOUND/三次释放及资金/映射合同均不变。卡管源码是本次实现基线，不等同独立供应商向量或重投SLA证据。
+
 
 **独立回调接续（2026-10-23起草，2026-10-31用户确认实施）**：用户同意中台按单传独立CallbackUrl、旧卡管回调完全不动。已核对新单受理未替换`{connectorVersionId}`且测试环境Nginx缺仁跃入口，在受理冻结前只针对仁跃严格生成实际版本HTTPS URL，并补本地Nginx精确POST转发/非法路径404及真实HTTP断言；见[仁跃直充独立回调地址生成与入口接线设计](2026-10-23-renyue-independent-callback-routing-design.md)。不改变旧单冻结地址、QNM/华昇、认证/ACK或资金合同；远端部署/共享迁移/探针/模拟交易另行授权，不据本地路由已有即宣称公网可达。
 
-用户批准采用cardshop当前直充字段集完成本地隔离闭环；供应商自洽向量、比较规则和重投实测仍是发布门禁，不据此关闭C-02/C-03。创建回执取本次请求字段并排除CallbackUrl/SignSecret/ExpandParams/MobileNo；查询只取RegState和原ThirdOrderNo；回调只取OrderNo/RechargeAccount/RechargeStatus/StoreNo，三者均按ASCII字段排序并追加MerchantKey。解密结果按UTF-8原始字节精确比较，不trim/casefold、不猜旧字段集；临时数组finally擦除。认证前不输出可信状态；未知/非法报文不伪造NOT_FOUND，FAILURE不授予zeroDeliveryConfirmed，金额不取未认证扩展字段，实报缺失保持PENDING。
+用户批准采用cardshop当前直充字段集完成本地隔离闭环；供应商自洽向量、比较规则和重投实测仍是发布门禁，不据此关闭C-02/C-03。创建回执取本次请求字段并排除CallbackUrl/SignSecret/ExpandParams/MobileNo；查询只取RegState和原ThirdOrderNo；回调只取OrderNo/RechargeAccount/RechargeStatus/StoreNo，三者均按ASCII字段排序并追加MerchantKey。解密结果按cardshop的`equalsIgnoreCase`规则比较，不trim、不做Unicode规范化、不猜旧字段集；临时数组finally擦除。认证前不输出可信状态；未知/非法报文不伪造NOT_FOUND，FAILURE不授予zeroDeliveryConfirmed，金额不取未认证扩展字段，实报缺失保持PENDING。
 
 仁跃Adapter实现带单调截止的OperationExecutorPort，必须消费经工厂认证的原冻结检查点/时限，以SingleStepHttpCallFactory执行一次form POST，响应最多1MiB、JSON深度16、拒绝重复键与尾随正文。CREATE的1000仅受理，QUERY的01/02/03/04分别处理中/成功/失败/人工未知；非1000、未知状态及非成功HTTP均不冒充失败或查无单。回执不符分类AUTHENTICATION_FAILED、原目标/已绑定外部号不符分类IDENTITY_CONFLICT，安全异常不走普通未知补查。物理外呼仅记录一次request和一个终止摘要，日志不含目标/原文/凭据；不注册生产Metadata/Schema或开放新供给，仅测试Metadata选择仁跃合同。
 
@@ -347,7 +350,7 @@ AgreedPrice只能精确分报价；例如884分传8.84，不自行将8.845元舍
 
 仁跃入口使用既有TraceFilter建立的MDC平台traceId传递审计/结果事件，不重新读取可缺省的供应商Header导致状态日志NOT NULL失败，也不以Agent编号替换平台编号。端点不另造编号或修改共享TraceFilter；HTTP测试带真实过滤器验证无上游Header也与响应trace-id一致。未安装过滤器的独立测试入口只允许空串而非null，不冒称获得真实来源关联。
 
-**失败响应按用户最新要求覆盖§6建议和此前fail提案**：进入仁跃回调端点的处理失败统一HTTP 200、application/json、正文仅`{"code":"稳定错误码","message":"固定安全信息"}`，不包CommonResult，不回显异常、充值账号或报文。错误码为INVALID_CALLBACK（格式/版本参数）、CALLBACK_NOT_FOUND（原单未找到）、AUTHENTICATION_FAILED（回执不符）、IDENTITY_CONFLICT（双号/目标不符）、CALLBACK_PROCESSING_FAILED（材料/数据库/事务等故障）。成功仍为HTTP 200、text/plain、逐字节success，无换行/BOM。GET/额外路径不属于回调处理失败，不免登录、不扩宽路由；网关设施层尚未到达端点的故障不伪装成已处理ACK。没有供应商重投次数或间隔保证，HTTP 200错误JSON不能记为业务成功。
+**失败响应按2026-11-25用户最新决定覆盖此前HTTP200错误JSON要求**：进入仁跃回调端点的处理失败统一HTTP200、text/plain、正文恰为小写`fail`，无换行/BOM，与cardshop一致。成功仍为HTTP200、text/plain、逐字节`success`。内部仍区分INVALID_CALLBACK（格式/版本参数）、CALLBACK_NOT_FOUND（原单未找到）、AUTHENTICATION_FAILED（回执不符）、IDENTITY_CONFLICT（双号/目标不符）、CALLBACK_PROCESSING_FAILED（材料/数据库/事务等故障），但这些码只用于安全日志与内部分类，不向供应商返回JSON、错误码、异常原文、充值账号或报文。GET/额外路径不属于回调处理失败，不免登录、不扩宽路由；网关设施层尚未到达端点的故障不伪装成已处理ACK。没有供应商重投次数或间隔保证，HTTP200的`fail`不能记为业务成功。
 
 **接续审查补充（2026-10-18）**：仁跃Controller是本进程回调异常的终结责任边界。封闭回调拒绝和`ServiceException`均只记录单行WARN、不附堆栈；业务异常仍映射固定`CALLBACK_PROCESSING_FAILED`，不得透传其原始错误文案。其它系统异常只在该边界记录一次ERROR，安全异常副本保留原类型、栈帧、cause及suppressed，不读取原message；以身份集合去重防环，最多32个异常节点、合计200个栈帧，避免诊断图无界展开。此规则只修复仁跃端点，不改变共享异常协议或华昇ACK。验证同时核日志级别、异常图及响应正文不泄露合成敏感值。
 
@@ -355,7 +358,7 @@ AgreedPrice只能精确分报价；例如884分传8.84，不自行将8.845元舍
 
 安全配置只放行POST单路径版本段；网关增加相同Path+Method且原样转发。不扩宽callbacks/**。仁跃路径沿用现有敏感回调不读取正文/查询参数、隐藏版本尾段、异常不带原文的保护强度，不能因新增入口让访问日志采集手机号、ReturnSign或私钥；共享路径识别直接受影响回归必须验证。无数据库迁移、真实请求、通知渠道、推送或部署授权。
 
-验收分层：公开协议/MockWebServer验证三个不同字段集、严格比较、form编码、坏回执/双号/目标、未知状态及禁补发；HTTP合同验证200错误码/信息与纯文本ACK、精确POST权限；真实MySQL由公开受理→HTTP创建→回调/查询验证原1000分资金一次收敛、坏认证不动账、结果回滚后重投及marker后只核原单。供应链全部单测/架构、所选集成/契约及受影响网关/日志回归单列实际结果；全量MySQL门禁、商户限额及实机验收未执行不得写PASS，第24项继续PARTIAL。
+验收分层：公开协议/MockWebServer验证三个不同字段集、卡管式忽略大小写且空白不可忽略的比较、form编码、坏回执/双号/目标、未知状态及禁补发；HTTP合同验证失败纯文本`fail`与成功纯文本`success`、精确POST权限；真实MySQL由公开受理→HTTP创建→回调/查询验证原1000分资金一次收敛、坏认证不动账、结果回滚后重投及marker后只核原单。供应链全部单测/架构、所选集成/契约及受影响网关/日志回归单列实际结果；全量MySQL门禁、商户限额及实机验收未执行不得写PASS，第24项继续PARTIAL。
 
 ### 5.2 QNM_GAME_ORDER_V1（开发期调整为USERKEY合同）
 
@@ -399,7 +402,7 @@ connectorVersionId是定位提示，不是认证凭证；固定路由到代码�
 
 正文建议最大1MiB，响应读取最大1MiB、解析深度16；超限拒绝，数字/字段长度按合同验证。只有仁跃供应商确认的回调格式允许相应form或JSON兼容，不“自动猜格式”。原正文只用于认证/受保护事实，不进入普通访问日志。
 
-顺序：有限候选定位→核已存在原单与冻结身份→事务外解析秘密和认证→可信成功先按§7.4落保护观察→Inbox锁→既有聚合锁→同一结果事务→提交→ACK。最终ACK不包CommonResult，不附换行/BOM。提交失败/认证失败不成功ACK；建议认证/格式失败4xx，暂时数据库/材料不可用503，具体失败响应与供应商重投合同由C-03确认。
+顺序：有限候选定位→核已存在原单与冻结身份→事务外解析秘密和认证→可信成功先按§7.4落保护观察→Inbox锁→既有聚合锁→同一结果事务→提交→ACK。最终ACK不包CommonResult，不附换行/BOM；仁跃按§5.1.3的最新决定成功返回`success`、失败返回`fail`。提交失败/认证失败不成功ACK，其它供应商格式与HTTP状态仍按各自已确认合同，不把历史建议的4xx/503套到仁跃。
 
 事件身份为固定顺序、长度无歧义的canonical JSON之SHA-256，字段为adapterType/supplierId/merchantAccount/billno/externalOrderNo/标准状态。消费名称固定为SINGLE_STEP_SUPPLIER_CALLBACK，HMAC用途独立。
 

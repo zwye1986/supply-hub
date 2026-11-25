@@ -77,10 +77,30 @@ class RenyueSupplierAdapterContractTest {
         assertThat(form(req.getBody().readUtf8())).hasSize(4).containsEntry("ThirdOrderNo", BILL).doesNotContainKeys("RechargeNo", "OrderNo");
     }
 
-    @ParameterizedTest @ValueSource(strings = {"CASE", "OLD_FIELDS", "OTHER_BILL", "DUPLICATE_JSON", "TRAILING", "OVERSIZE", "HTTP503"})
+    @ParameterizedTest @ValueSource(strings = {"LOWER", "UPPER", "SPACE"})
+    void receiptComparisonMatchesCardshopCaseRuleWithoutTrimming(String variant) throws Exception {
+        String plain = "RegState=02&ThirdOrderNo=" + BILL + "&MerchantKey=" + KEY;
+        if (variant.equals("LOWER")) plain = plain.toLowerCase(Locale.ROOT);
+        if (variant.equals("UPPER")) plain = plain.toUpperCase(Locale.ROOT);
+        if (variant.equals("SPACE")) plain = " " + plain;
+        server.enqueue(json(Map.of("CodeRes", 1000, "RegState", "02", "ReturnSign", encrypt(plain))));
+        try (var ticket = ticket(true)) {
+            var fact = (SingleStepSupplierFact) new RenyueSupplierAdapter().execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
+            if (variant.equals("SPACE")) {
+                assertThat(fact.verification()).isNotEqualTo(SingleStepSupplierFact.Verification.VERIFIED);
+                assertThat(fact.observation()).isNotEqualTo(SingleStepSupplierFact.Observation.SUCCESS);
+            } else {
+                assertThat(fact.verification()).isEqualTo(SingleStepSupplierFact.Verification.VERIFIED);
+                assertThat(fact.observation()).isEqualTo(SingleStepSupplierFact.Observation.SUCCESS);
+            }
+            assertThat(fact.zeroDeliveryConfirmed()).isFalse();
+            assertThat(fact.reportedSettlementAmount()).isNull();
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"OLD_FIELDS", "OTHER_BILL", "DUPLICATE_JSON", "TRAILING", "OVERSIZE", "HTTP503"})
     void unsafeOrBadReceiptsNeverProduceVerifiedSuccess(String fault) throws Exception {
         String plain = "RegState=02&ThirdOrderNo=" + BILL + "&MerchantKey=" + KEY;
-        if (fault.equals("CASE")) plain = plain.toLowerCase(Locale.ROOT);
         if (fault.equals("OLD_FIELDS")) plain = "FaceValue=100&TimesTamp=1&MerchantKey=" + KEY;
         if (fault.equals("OTHER_BILL")) plain = plain.replace(BILL, "202610180001000000000002");
         var response = json(Map.of("CodeRes", 1000, "RegState", "02", "ReturnSign", encrypt(plain)));
@@ -114,14 +134,25 @@ class RenyueSupplierAdapterContractTest {
         }
     }
 
-    @ParameterizedTest @ValueSource(strings = {"STORE", "ORDER", "TARGET", "STATUS", "CASE", "DUPLICATE", "UNKNOWN", "UTF8", "QUERY_UTF8", "OVERSIZE"})
+    @Test void callbackReceiptCaseDifferenceMatchesCardshop() throws Exception {
+        var fields = callback();
+        fields.put("ReturnSign", encrypt((canonical(fields, Set.of("TimeStamp", "ReturnSign")) + "&MerchantKey=" + KEY).toUpperCase(Locale.ROOT)));
+        try (var ticket = ticket(false)) {
+            var parsed = RenyueCallbackParser.readForm(new ByteArrayInputStream(encode(fields).getBytes(StandardCharsets.UTF_8)));
+            var fact = RenyueCallbackParser.parse(parsed, ticket, frozen(), LocalDateTime.now());
+            assertThat(fact.verification()).isEqualTo(SingleStepSupplierFact.Verification.VERIFIED);
+            assertThat(fact.observation()).isEqualTo(SingleStepSupplierFact.Observation.SUCCESS);
+            assertThat(fact.zeroDeliveryConfirmed()).isFalse();
+        }
+    }
+
+    @ParameterizedTest @ValueSource(strings = {"STORE", "ORDER", "TARGET", "STATUS", "DUPLICATE", "UNKNOWN", "UTF8", "QUERY_UTF8", "OVERSIZE"})
     void callbackRejectsTamperingAndAmbiguousForms(String fault) throws Exception {
         var fields = callback();
         if (fault.equals("STORE")) fields.put("StoreNo", "202610180001000000000002");
         if (fault.equals("ORDER")) fields.put("OrderNo", "RY-Other");
         if (fault.equals("TARGET")) fields.put("RechargeAccount", "13900000000");
         if (fault.equals("STATUS")) fields.put("RechargeStatus", "3");
-        if (fault.equals("CASE")) fields.put("ReturnSign", encrypt((canonical(fields, Set.of("TimeStamp", "ReturnSign")) + "&MerchantKey=" + KEY).toLowerCase(Locale.ROOT)));
         String form = encode(fields);
         if (fault.equals("DUPLICATE")) form += "&StoreNo=" + BILL;
         if (fault.equals("UNKNOWN")) form += "&sumPrice=0.01";

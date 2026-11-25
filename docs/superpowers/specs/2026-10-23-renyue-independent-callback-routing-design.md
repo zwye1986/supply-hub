@@ -65,7 +65,7 @@
 - 匹配`^/callbacks/suppliers/renyue/[1-9][0-9]{0,18}$`。Long最大值仍由Controller校验，不声称正则完成数值范围验证。
 - 仅POST允许转发；其它方法返回405，不转上游。
 - proxy_pass仍为`http://172.19.64.105:59080`，不带URI后缀、不rewrite/strip正文，不追加或合并query/form身份。应用层继续拒绝query。
-- `client_max_body_size 1m`；保留Host、X-Real-IP、X-Forwarded-For、X-Forwarded-Proto；`proxy_intercept_errors off`，安全JSON或纯文本ACK原样返回。
+- `client_max_body_size 1m`；保留Host、X-Real-IP、X-Forwarded-For、X-Forwarded-Proto；`proxy_intercept_errors off`，纯文本`success`/`fail`原样返回。历史错误JSON合同已由2026-11-25用户决定替换为cardshop式纯文本失败ACK。
 - 增加普通prefix兜底`location /callbacks/suppliers/renyue { return 404; }`，避免缺ID/额外层级/其它后缀落静态200。该prefix**不能使用^~**，否则会屏蔽合法正则location。
 - 不扩大`/callbacks/**`免鉴权，不修改其它回调/站点，不新增日志正文或认证头打印。
 
@@ -96,7 +96,7 @@
 
 ### 5.3 入口测试
 
-添加本地Nginx模板合同与真实隔离Nginx验收，使用完全本机上游记录器：合法POST路径/body/content-type/trace-id原样，返回`success`或安全JSON原样；无ID/错前缀/多层/尾斜杠为404、GET为405、不进入上游。只在测试根配置替换上游和证书依赖，不修改远端站点。
+添加本地Nginx模板合同与真实隔离Nginx验收，使用完全本机上游记录器：合法POST路径/body/content-type/trace-id原样，返回`success`或`fail`纯文本原样；无ID/错前缀/多层/尾斜杠为404、GET为405、不进入上游。只在测试根配置替换上游和证书依赖，不修改远端站点。
 
 优先使用本机已有或获准使用的隔离容器Nginx版本，记录真实版本、完整根配置`nginx -t`和运行结果；本机没有合适环境时明确阻塞，不能拿正则字符串测试代替Nginx运行通过，也不自动到pro197改配置验证。Nginx1.13.7实机完整根配置验证留至获部署授权后执行。
 

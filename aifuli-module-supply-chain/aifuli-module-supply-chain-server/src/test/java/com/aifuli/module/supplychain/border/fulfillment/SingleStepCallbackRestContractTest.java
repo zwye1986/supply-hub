@@ -16,7 +16,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import static org.assertj.core.api.Assertions.*;
 
-/** 仁跃200错误JSON与提交后纯文本ACK；不修改华昇HTTP合同。 */
+/** 与cardshop一致：提交后success，处理失败纯文本fail；不修改华昇HTTP合同。 */
 class SingleStepCallbackRestContractTest {
     private SingleStepCallbackApplicationService application;
     private MockMvc mvc;
@@ -42,25 +42,18 @@ class SingleStepCallbackRestContractTest {
         verify(application).handleRenyue(eq(5L), any(), eq("trace-http"));
     }
     @ParameterizedTest @EnumSource(SingleStepCallbackException.Code.class)
-    void failureIs200WithStableCodeAndSafeMessage(SingleStepCallbackException.Code code) throws Exception {
+    void failureIs200PlaintextFailWithoutErrorJson(SingleStepCallbackException.Code code) throws Exception {
         doThrow(new SingleStepCallbackException(code)).when(application).handleRenyue(any(), any(), any());
-        String message = switch (code) {
-            case INVALID_CALLBACK -> "回调格式或参数无效";
-            case CALLBACK_NOT_FOUND -> "回调原单不存在";
-            case AUTHENTICATION_FAILED -> "回调认证失败";
-            case IDENTITY_CONFLICT -> "回调原单身份不符";
-            case CALLBACK_PROCESSING_FAILED -> "回调处理失败，请稍后重试";
-        };
         mvc.perform(post("/callbacks/suppliers/renyue/5").contentType(MediaType.APPLICATION_FORM_URLENCODED).content("x=y"))
-                .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
-                .andExpect(jsonPath("$.code").value(code.name())).andExpect(jsonPath("$.message").value(message))
-                .andExpect(jsonPath("$.data").doesNotExist());
+                .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN))
+                .andExpect(content().bytes("fail".getBytes()))
+                .andExpect(jsonPath("$.code").doesNotExist());
     }
     @Test void rolledBackOrUnexpectedFailureCannotAckOrEchoException() throws Exception {
         doThrow(new IllegalStateException("PRIVATE_TARGET_OR_SQL", new java.sql.SQLException("PRIVATE_KEY")))
                 .when(application).handleRenyue(any(), any(), any());
         var response = mvc.perform(post("/callbacks/suppliers/renyue/5").contentType(MediaType.APPLICATION_FORM_URLENCODED).content("x=y"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("CALLBACK_PROCESSING_FAILED")).andReturn().getResponse();
+                .andExpect(status().isOk()).andExpect(content().bytes("fail".getBytes())).andReturn().getResponse();
         assertThat(response.getContentAsString()).doesNotContain("PRIVATE", "success");
     }
     /** 业务拒绝单行WARN；不以供应商HTTP200或异常原文冒充成功/安全响应。 */
@@ -72,7 +65,7 @@ class SingleStepCallbackRestContractTest {
             doThrow(new com.aifuli.framework.common.exception.ServiceException(12345, "SYNTHETIC_PRIVATE_REJECTION"))
                     .when(application).handleRenyue(any(), any(), any());
             var response = mvc.perform(post("/callbacks/suppliers/renyue/5").contentType(MediaType.APPLICATION_FORM_URLENCODED))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("CALLBACK_PROCESSING_FAILED"))
+                    .andExpect(status().isOk()).andExpect(content().bytes("fail".getBytes()))
                     .andReturn().getResponse();
             assertThat(response.getContentAsString()).doesNotContain("SYNTHETIC_PRIVATE_REJECTION");
             assertThat(logs.list).hasSize(1).allSatisfy(event -> {
@@ -95,7 +88,7 @@ class SingleStepCallbackRestContractTest {
             failure.addSuppressed(suppressed); suppressed.addSuppressed(failure);
             doThrow(failure).when(application).handleRenyue(any(), any(), any());
             mvc.perform(post("/callbacks/suppliers/renyue/5").contentType(MediaType.APPLICATION_FORM_URLENCODED))
-                    .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("CALLBACK_PROCESSING_FAILED"));
+                    .andExpect(status().isOk()).andExpect(content().bytes("fail".getBytes()));
             assertThat(logs.list).hasSize(1);
             var event = logs.list.getFirst();
             assertThat(event.getLevel()).isEqualTo(ch.qos.logback.classic.Level.ERROR);
@@ -111,18 +104,18 @@ class SingleStepCallbackRestContractTest {
     @ParameterizedTest @ValueSource(strings = {"bad", "0", "-1", "9223372036854775808"})
     void invalidVersionReturns200ErrorNotFramework400(String version) throws Exception {
         mvc.perform(post("/callbacks/suppliers/renyue/" + version).contentType(MediaType.APPLICATION_FORM_URLENCODED).content("x=y"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("INVALID_CALLBACK"));
+                .andExpect(status().isOk()).andExpect(content().string("fail"));
         verifyNoInteractions(application);
     }
     @ParameterizedTest @ValueSource(strings = {"application/json", "text/plain", "application/*", "*/*", "application/x-www-form-urlencoded;charset=GBK"})
     void unsupportedContentTypeReturns200Error(String type) throws Exception {
         mvc.perform(post("/callbacks/suppliers/renyue/5").contentType(type).content("x=y"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("INVALID_CALLBACK"));
+                .andExpect(status().isOk()).andExpect(content().string("fail"));
         verifyNoInteractions(application);
     }
     @Test void queryParametersCannotEnterFormAuthentication() throws Exception {
         mvc.perform(post("/callbacks/suppliers/renyue/5?StoreNo=query").contentType(MediaType.APPLICATION_FORM_URLENCODED).content("x=y"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("INVALID_CALLBACK"));
+                .andExpect(status().isOk()).andExpect(content().string("fail"));
         verifyNoInteractions(application);
     }
     @Test void tokenBypassIsOnlyOnePostPathSegment() throws Exception {

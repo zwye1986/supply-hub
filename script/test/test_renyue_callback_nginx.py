@@ -150,7 +150,7 @@ class LiveNginxTest(unittest.TestCase):
         body = b"StoreNo=SYNTHETIC&ReturnSign=a%2Bb%26c%3D&RechargeStatus=2"
         headers = {"Host": "supplyhubtest.qihaofu.cn", "Content-Type": "application/x-www-form-urlencoded", "trace-id": "synthetic-trace"}
         for reply in [(200, "text/plain", b"success"),
-                      (200, "application/json", b'{"code":"CALLBACK_PROCESSING_FAILED","message":"safe"}'),
+                      (200, "text/plain", b"fail"),
                       (503, "application/json", b'{"code":"UNAVAILABLE"}')]:
             type(self).reply = reply
             self.assertEqual(self.request("POST", path, body, headers), reply)

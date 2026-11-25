@@ -16,7 +16,6 @@ import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.PrivateKey;
 import java.security.Signature;
-import java.security.MessageDigest;
 import java.security.interfaces.RSAKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.time.Instant;
@@ -80,7 +79,7 @@ public final class RenyueProtocol {
     }
 
     /**
-     * 临时合同按原字节比较完整字段串；字段由固定协议入口投影，禁止混用请求/查询/回调字段集。
+     * 与cardshop一致按完整明文忽略大小写比较，不trim或Unicode规范化；字段由固定协议入口投影。
      * 密钥不进入不可变预期串，解密/规范字节在正常和异常退出均擦除；见详细设计§5.1.3。
      */
     public static boolean matchesReceipt(String receipt, Map<String, String> fields, ResolvedCredentialMaterial material) {
@@ -97,10 +96,20 @@ public final class RenyueProtocol {
                     System.arraycopy(prefix, 0, expected, 0, prefix.length);
                     System.arraycopy(MERCHANT_KEY_SUFFIX, 0, expected, prefix.length, MERCHANT_KEY_SUFFIX.length);
                     System.arraycopy(key, 0, expected, prefix.length + MERCHANT_KEY_SUFFIX.length, key.length);
-                    return MessageDigest.isEqual(expected, plain);
+                    return matchesPlaintext(expected, plain);
                 } finally { Arrays.fill(key, (byte) 0); Arrays.fill(prefix, (byte) 0); Arrays.fill(expected, (byte) 0); }
             });
         } finally { Arrays.fill(plain, (byte) 0); }
+    }
+
+    /** 严格UTF-8解码后交给String的卡管比较规则，非法明文字节不得替换后通过认证。 */
+    private static boolean matchesPlaintext(byte[] expected, byte[] plain) {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(expected)).toString()
+                    .equalsIgnoreCase(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(plain)).toString());
+        } catch (CharacterCodingException invalid) {
+            return false;
+        }
     }
 
     /**

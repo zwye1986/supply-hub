@@ -12,7 +12,7 @@ import java.nio.charset.StandardCharsets;
 import static com.aifuli.module.supplychain.border.fulfillment.domain.SingleStepCallbackException.Code.*;
 
 /**
- * 仁跃回调薄HTTP边界，成功纯文本ACK；处理失败按用户要求200+固定错误码/安全信息。
+ * 仁跃回调薄HTTP边界：成功纯文本success，处理失败与cardshop一致返回纯文本fail。
  * 不合并query/form参数，不捕获后假ACK，不输出原始异常文本。
  * 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准。
  */
@@ -24,7 +24,7 @@ public class SingleStepSupplierCallbackController {
     private static final int MAX_STACK_FRAMES = 200;
     private final SingleStepCallbackApplicationService application;
     @PostMapping("/callbacks/suppliers/renyue/{connectorVersionId}")
-    public ResponseEntity<?> callback(@PathVariable("connectorVersionId") String version, HttpServletRequest request) {
+    public ResponseEntity<String> callback(@PathVariable("connectorVersionId") String version, HttpServletRequest request) {
         try {
             long versionId;
             try {
@@ -40,7 +40,7 @@ public class SingleStepSupplierCallbackController {
             String traceId = java.util.Objects.requireNonNullElse(org.slf4j.MDC.get(
                     com.aifuli.framework.common.util.monitor.TracerUtils.MDC_KEY_TRACE_ID), "");
             application.handleRenyue(versionId, request.getInputStream(), traceId);
-            // 无外层事务；应用入口的两个独立事务均已返回，提交失败会进入下方错误JSON分支。
+            // 无外层事务；应用入口的两个独立事务均已返回，提交失败进入下方fail分支。
             return ResponseEntity.ok().contentType(MediaType.TEXT_PLAIN).cacheControl(org.springframework.http.CacheControl.noStore()).body("success");
         } catch (SingleStepCallbackException rejected) {
             log.warn("[renyueCallbackRejected][仁跃回调未接管] errorCode={}", rejected.code());
@@ -53,11 +53,10 @@ public class SingleStepSupplierCallbackController {
             return failure(CALLBACK_PROCESSING_FAILED);
         }
     }
-    private static ResponseEntity<Failure> failure(SingleStepCallbackException.Code code) {
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).cacheControl(org.springframework.http.CacheControl.noStore())
-                .body(new Failure(code.name(), code.message()));
+    private static ResponseEntity<String> failure(SingleStepCallbackException.Code code) {
+        return ResponseEntity.ok().contentType(MediaType.TEXT_PLAIN).cacheControl(org.springframework.http.CacheControl.noStore())
+                .body("fail");
     }
-    public record Failure(String code, String message) { }
 
     /**
      * 终结边界只复制类型/栈帧，保留cause与suppressed但不读取原消息；身份去重防环并限制图/帧总量。
