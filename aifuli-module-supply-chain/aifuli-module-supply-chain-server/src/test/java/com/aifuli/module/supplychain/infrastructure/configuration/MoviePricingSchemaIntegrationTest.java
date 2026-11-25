@@ -170,11 +170,11 @@ class MoviePricingSchemaIntegrationTest {
     @Test
     void expressionRuleCodeAndPriorityAreUniqueWithinVersion() throws SQLException {
         try (Connection connection = connection()) {
-            insertExpressionRule(connection, 8001L, "BJ_RULE", 10, "EXPRESSION", null, null, null);
-            assertDuplicate(() -> insertExpressionRule(connection, 8001L, "BJ_RULE", 20, "EXPRESSION", null, null, null));
-            assertDuplicate(() -> insertExpressionRule(connection, 8001L, "BJ_OTHER", 10, "EXPRESSION", null, null, null));
-            insertExpressionRule(connection, 8001L, "bj_rule", 30, "EXPRESSION", null, null, null);
-            insertExpressionRule(connection, 8002L, "BJ_RULE", 10, "EXPRESSION", null, null, null);
+            insertExpressionRule(connection, 8001L, "BJ_RULE", 10, "EXPRESSION", null, null);
+            assertDuplicate(() -> insertExpressionRule(connection, 8001L, "BJ_RULE", 20, "EXPRESSION", null, null));
+            assertDuplicate(() -> insertExpressionRule(connection, 8001L, "BJ_OTHER", 10, "EXPRESSION", null, null));
+            insertExpressionRule(connection, 8001L, "bj_rule", 30, "EXPRESSION", null, null);
+            insertExpressionRule(connection, 8002L, "BJ_RULE", 10, "EXPRESSION", null, null);
         }
     }
 
@@ -182,43 +182,57 @@ class MoviePricingSchemaIntegrationTest {
     @Test
     void expressionRulePriorityMustBePositive() throws SQLException {
         try (Connection connection = connection()) {
-            assertCheck(() -> insertExpressionRule(connection, 8101L, "P_ZERO", 0, "EXPRESSION", null, null, null));
-            assertCheck(() -> insertExpressionRule(connection, 8101L, "P_NEG", -1, "EXPRESSION", null, null, null));
-            insertExpressionRule(connection, 8101L, "P_ONE", 1, "EXPRESSION", null, null, null);
+            assertCheck(() -> insertExpressionRule(connection, 8101L, "P_ZERO", 0, "EXPRESSION", null, null));
+            assertCheck(() -> insertExpressionRule(connection, 8101L, "P_NEG", -1, "EXPRESSION", null, null));
+            insertExpressionRule(connection, 8101L, "P_ONE", 1, "EXPRESSION", null, null);
         }
     }
 
-    /** 表达式规则 PRESET/EXPRESSION 约束：PRESET 必须带非空 preset_code、>=1 的 preset_version 与 params_json；EXPRESSION 三列均须为 NULL。 */
+    /** 表达式规则 VISUAL/EXPRESSION 约束：VISUAL 必须带 visual_schema_version=1 与 JSON 对象；EXPRESSION 两列均须为 SQL NULL；rule_mode 区分大小写。 */
     @Test
-    void expressionRuleModeAndPresetColumnsAreConstrained() throws SQLException {
-        String validParams = "{\"cfgCityCode\":\"110100\",\"cfgMinQuantity\":2}";
+    void expressionRuleModeAndVisualColumnsAreConstrained() throws SQLException {
+        String validVisualConfig = "{\"conditionMode\":\"CONDITIONS\",\"groupJoin\":\"AND\",\"groups\":[{\"join\":\"AND\",\"conditions\":[{\"field\":\"cityCode\",\"op\":\"EQ\",\"value\":\"110100\"}]}],\"distributionFormula\":{\"mode\":\"DIRECT_MARKET_PRICE\"},\"salesFormula\":{\"mode\":\"DIRECT_MARKET_PRICE\"}}";
         try (Connection connection = connection()) {
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NULL_VER", 10,
-                    "PRESET", "CITY_MIN_QUANTITY", null, validParams));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_ZERO_VER", 11,
-                    "PRESET", "CITY_MIN_QUANTITY", 0, validParams));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NEG_VER", 12,
-                    "PRESET", "CITY_MIN_QUANTITY", -1, validParams));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NULL_CODE", 13,
-                    "PRESET", null, 1, validParams));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_EMPTY_CODE", 14,
-                    "PRESET", "", 1, validParams));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NULL_PARAMS", 15,
-                    "PRESET", "CITY_MIN_QUANTITY", 1, null));
-            insertExpressionRule(connection, 8201L, "PRESET_VALID", 16,
-                    "PRESET", "CITY_MIN_QUANTITY", 1, validParams);
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_NULL_VER", 10,
+                    "VISUAL", null, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_ZERO_VER", 11,
+                    "VISUAL", 0, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_NEG_VER", 12,
+                    "VISUAL", -1, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_V2_VER", 13,
+                    "VISUAL", 2, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_SQL_NULL_JSON", 14,
+                    "VISUAL", 1, null));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_JSON_NULL", 15,
+                    "VISUAL", 1, "null"));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_JSON_ARRAY", 16,
+                    "VISUAL", 1, "[]"));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_JSON_NUM", 17,
+                    "VISUAL", 1, "123"));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_JSON_STR", 18,
+                    "VISUAL", 1, "\"str\""));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "VISUAL_JSON_BOOL", 19,
+                    "VISUAL", 1, "true"));
+            insertExpressionRule(connection, 8201L, "VISUAL_VALID", 20,
+                    "VISUAL", 1, validVisualConfig);
 
-            insertExpressionRule(connection, 8201L, "EXPR_VALID", 20,
-                    "EXPRESSION", null, null, null);
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_CODE", 21,
-                    "EXPRESSION", "CITY_MIN_QUANTITY", null, null));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_VER", 22,
-                    "EXPRESSION", null, 1, null));
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_PARAMS", 23,
-                    "EXPRESSION", null, null, validParams));
+            insertExpressionRule(connection, 8201L, "EXPR_VALID", 30,
+                    "EXPRESSION", null, null);
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_VER", 31,
+                    "EXPRESSION", 1, null));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_CONFIG", 32,
+                    "EXPRESSION", null, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_JSON_NULL", 33,
+                    "EXPRESSION", null, "null"));
 
-            assertCheck(() -> insertExpressionRule(connection, 8201L, "BAD_MODE", 30,
-                    "UNKNOWN", null, null, null));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "OLD_PRESET_MODE", 40,
+                    "PRESET", 1, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "BAD_MODE", 41,
+                    "UNKNOWN", null, null));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "LOWER_VISUAL", 42,
+                    "visual", 1, validVisualConfig));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "LOWER_EXPR", 43,
+                    "expression", null, null));
         }
     }
 
@@ -276,8 +290,21 @@ class MoviePricingSchemaIntegrationTest {
                 "SELECT COLLATION_NAME FROM information_schema.COLUMNS "
                         + "WHERE TABLE_SCHEMA = DATABASE() "
                         + "AND ((TABLE_NAME = 'sc_movie_pricing_template' AND COLUMN_NAME = 'template_code') "
-                        + "  OR (TABLE_NAME = 'sc_movie_pricing_expression_rule' AND COLUMN_NAME IN ('rule_code','preset_code')))",
+                        + "  OR (TABLE_NAME = 'sc_movie_pricing_expression_rule' AND COLUMN_NAME = 'rule_code'))",
                 String.class)).containsOnly("utf8mb4_bin");
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COLLATION_NAME FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() "
+                        + "AND TABLE_NAME = 'sc_movie_pricing_expression_rule' AND COLUMN_NAME = 'rule_mode'",
+                String.class)).isEqualTo("utf8mb4_0900_as_cs");
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() "
+                        + "AND TABLE_NAME = 'sc_movie_pricing_expression_rule' "
+                        + "AND COLUMN_NAME IN ('preset_code','preset_version','params_json')",
+                Long.class)).isZero();
 
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.COLUMNS "
@@ -315,20 +342,19 @@ class MoviePricingSchemaIntegrationTest {
 
             LocalDateTime now = LocalDateTime.of(2026, 11, 24, 14, 0, 0);
             String ancillaryJson = "{\"ancillarySchemaVersion\":1,\"serviceFeeRule\":{\"percentage\":1,\"operator\":\"ADD\",\"operand\":0,\"hideCopy\":true,\"copy\":null},\"hideRule\":{\"distributionThresholdPercent\":0,\"salesThresholdPercent\":null},\"taxMetadata\":{\"taxIncluded\":false,\"taxRateCode\":\"NON_TAXABLE\",\"taxRateLabel\":\"不征税\"}}";
-            String presetParamsJson = "{\"cfgCityCode\":\"110100\",\"cfgMinQuantity\":2,\"cfgDistributionFactor\":0.85,\"cfgDistributionAddYuan\":2.00,\"cfgSalesFactor\":0.90,\"cfgSalesAddYuan\":3.00}";
+            String visualConfigJson = "{\"conditionMode\":\"CONDITIONS\",\"groupJoin\":\"AND\",\"groups\":[{\"join\":\"AND\",\"conditions\":[{\"field\":\"cityCode\",\"op\":\"EQ\",\"value\":\"110100\"},{\"field\":\"quantity\",\"op\":\"GE\",\"value\":2}]}],\"distributionFormula\":{\"mode\":\"FORMULA\",\"base\":\"MARKET_PRICE\",\"factor\":0.85,\"operator\":\"ADD\",\"operand\":2},\"salesFormula\":{\"mode\":\"FORMULA\",\"base\":\"MARKET_PRICE\",\"factor\":0.9,\"operator\":\"ADD\",\"operand\":3}}";
 
             MoviePricingExpressionRuleDO highPriority = MoviePricingExpressionRuleDO.builder()
                     .templateVersionId(70001L)
                     .ruleCode("BJ_MULTI_TICKET")
                     .ruleName("北京满2张优惠")
                     .priority(10)
-                    .ruleMode("PRESET")
-                    .presetCode("CITY_MIN_QUANTITY")
-                    .presetVersion(1)
-                    .paramsJson(presetParamsJson)
-                    .conditionExpression("cityCode == cfgCityCode && quantity >= cfgMinQuantity")
-                    .distributionPriceExpression("marketPrice * cfgDistributionFactor + cfgDistributionAddYuan")
-                    .salesPriceExpression("marketPrice * cfgSalesFactor + cfgSalesAddYuan")
+                    .ruleMode("VISUAL")
+                    .visualSchemaVersion(1)
+                    .visualConfigJson(visualConfigJson)
+                    .conditionExpression("(cityCode == \"110100\" && quantity >= 2)")
+                    .distributionPriceExpression("marketPrice * 0.85 + 2")
+                    .salesPriceExpression("marketPrice * 0.9 + 3")
                     .ancillaryConfigJson(ancillaryJson)
                     .createdAt(now)
                     .build();
@@ -366,11 +392,13 @@ class MoviePricingSchemaIntegrationTest {
                     .containsExactly("BJ_MULTI_TICKET", "CINEMA_SPECIAL");
             assertThat(ordered).extracting(MoviePricingExpressionRuleDO::getPriority)
                     .containsExactly(10, 20);
-            assertThat(JSON.readTree(ordered.get(0).getParamsJson())).isEqualTo(JSON.readTree(presetParamsJson));
+            assertThat(ordered.get(0).getRuleMode()).isEqualTo("VISUAL");
+            assertThat(ordered.get(0).getVisualSchemaVersion()).isEqualTo(1);
+            assertThat(JSON.readTree(ordered.get(0).getVisualConfigJson())).isEqualTo(JSON.readTree(visualConfigJson));
             assertThat(JSON.readTree(ordered.get(0).getAncillaryConfigJson())).isEqualTo(JSON.readTree(ancillaryJson));
-            assertThat(ordered.get(1).getPresetCode()).isNull();
-            assertThat(ordered.get(1).getPresetVersion()).isNull();
-            assertThat(ordered.get(1).getParamsJson()).isNull();
+            assertThat(ordered.get(1).getRuleMode()).isEqualTo("EXPRESSION");
+            assertThat(ordered.get(1).getVisualSchemaVersion()).isNull();
+            assertThat(ordered.get(1).getVisualConfigJson()).isNull();
 
             assertThat(ruleMapper.deleteByTemplateVersionId(70001L)).isEqualTo(2);
             assertThat(ruleMapper.selectListByTemplateVersionIdOrderByPriorityAsc(70001L)).isEmpty();
@@ -497,23 +525,22 @@ class MoviePricingSchemaIntegrationTest {
         }
     }
 
-    /** 插入表达式规则最小测试行，集中覆盖唯一键与 PRESET/EXPRESSION CHECK 边界。 */
+    /** 插入表达式规则最小测试行，集中覆盖唯一键与 VISUAL/EXPRESSION CHECK 边界。 */
     private static void insertExpressionRule(Connection connection, long templateVersionId, String ruleCode,
-                                             int priority, String ruleMode, String presetCode,
-                                             Integer presetVersion, String paramsJson) throws SQLException {
+                                             int priority, String ruleMode, Integer visualSchemaVersion,
+                                             String visualConfigJson) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO sc_movie_pricing_expression_rule "
-                        + "(template_version_id,rule_code,rule_name,priority,rule_mode,preset_code,preset_version,"
-                        + "params_json,condition_expression,distribution_price_expression,sales_price_expression,"
+                        + "(template_version_id,rule_code,rule_name,priority,rule_mode,visual_schema_version,"
+                        + "visual_config_json,condition_expression,distribution_price_expression,sales_price_expression,"
                         + "ancillary_config_json,created_at) "
-                        + "VALUES (?, ?, '规则约束测试', ?, ?, ?, ?, ?, 'true', 'marketPrice', 'marketPrice', '{}', NOW(3))")) {
+                        + "VALUES (?, ?, '规则约束测试', ?, ?, ?, ?, 'true', 'marketPrice', 'marketPrice', '{}', NOW(3))")) {
             statement.setLong(1, templateVersionId);
             statement.setString(2, ruleCode);
             statement.setInt(3, priority);
             statement.setString(4, ruleMode);
-            statement.setObject(5, presetCode);
-            statement.setObject(6, presetVersion);
-            statement.setObject(7, paramsJson);
+            statement.setObject(5, visualSchemaVersion);
+            statement.setObject(6, visualConfigJson);
             statement.executeUpdate();
         }
     }

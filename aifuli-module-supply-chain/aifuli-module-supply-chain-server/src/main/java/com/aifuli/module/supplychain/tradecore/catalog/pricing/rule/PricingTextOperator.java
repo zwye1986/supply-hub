@@ -16,28 +16,38 @@ public enum PricingTextOperator {
         if (!schema.textConditionVariableNames().contains(field)) {
             throw PricingRuleException.invalid("该字段未开放文本包含：" + field);
         }
-        validateKeyword(keyword);
-        String literal = keyword.replace("\\", "\\\\").replace("\"", "\\\"");
-        String call = PricingExpressionCompiler.CONTAINS_TEXT + "(" + field + ", \"" + literal + "\")";
+        String literal = formatStringLiteral(keyword, field);
+        String call = PricingExpressionCompiler.CONTAINS_TEXT + "(" + field + ", " + literal + ")";
         return "(" + field + " != null && " + (this == NOT_CONTAINS ? "!" : "") + call + ")";
     }
 
     /** 编译期检查关键词，保留有意义的空格、标点及大小写，拒绝空白和控制字符。 */
     static void validateKeyword(String keyword) {
-        if (keyword == null || keyword.isBlank()) {
-            throw PricingRuleException.invalid("文本包含关键词须为非空白字符串");
+        validateStringLiteral(keyword, "文本包含关键词");
+    }
+
+    /** 检查字符串条件字面量（非空白、无控制字符、无不成对代理项）并返回转义后的双引号文本。 */
+    static String formatStringLiteral(String value, String label) {
+        validateStringLiteral(value, label);
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    /** 统一校验字符串标量，拒绝空白、ISO 控制字符及不成对 UTF-16 代理项。 */
+    static void validateStringLiteral(String value, String label) {
+        if (value == null || value.isBlank()) {
+            throw PricingRuleException.invalid(label + "须为非空白字符串");
         }
-        for (int index = 0; index < keyword.length(); index++) {
-            char current = keyword.charAt(index);
+        for (int index = 0; index < value.length(); index++) {
+            char current = value.charAt(index);
             if (Character.isISOControl(current)) {
-                throw PricingRuleException.invalid("文本包含关键词不能含控制字符");
+                throw PricingRuleException.invalid(label + "不能含控制字符");
             }
             if (Character.isHighSurrogate(current)) {
-                if (index + 1 >= keyword.length() || !Character.isLowSurrogate(keyword.charAt(++index))) {
-                    throw PricingRuleException.invalid("文本包含关键词含无效代理字符");
+                if (index + 1 >= value.length() || !Character.isLowSurrogate(value.charAt(++index))) {
+                    throw PricingRuleException.invalid(label + "含无效代理字符");
                 }
             } else if (Character.isLowSurrogate(current)) {
-                throw PricingRuleException.invalid("文本包含关键词含无效代理字符");
+                throw PricingRuleException.invalid(label + "含无效代理字符");
             }
         }
     }

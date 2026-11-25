@@ -1,6 +1,6 @@
 # 电影定价模板与实时公式开发任务清单
 
-> **2026-11-25 修订状态**：宽因子与 VISUAL 设计待确认。[阶段一复验](../../集成测试.md#movie-pricing-visual-review)记录文档与原型结果。完整方案确认前维护设计与原型，并执行用户单独授权的文本包含增量；确认后继续实施其余 T02/T03 修订并记录测试，其余任务另行排期。11 月 24 日的勾选与测试数据属于原验收基线。
+> **2026-11-25 阶段二对齐状态**：阶段一设计已确认并提交（commit `c4ac2a2f`）。阶段二已完成 `T02`（`073` DDL 与 `MoviePricingExpressionRuleDO` 切换 `VISUAL/EXPRESSION`）与 `T03`（18 项宽因子 10 键元数据、独立金额/评分校验与 `VISUAL` 确定性编译器）对齐并全部通过自动化门禁（Surefire 160/160 + 独立空 MySQL 8.0.46 库 12/12 + 3/3），详见[阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)。`T04`–`T13` 与 `H01` 按排期推进；11 月 24 日的勾选与测试数据属于原验收基线。
 >
 > **本期交付目标**：分两块独立验收——① **管理端**：运营可以给项目的电影快票、慢票单独配基础公式和可选的差异化规则模板，还能在线试算并看清价格是怎么算出来的；② **消费端**：本期场次列表仅用影乐星（LX）快票事实展示项目起价，慢票无真实可售价。选座复算和下单存快照单列为 `H01`，交给交易侧独立排期。
 >
@@ -132,7 +132,7 @@ flowchart LR
 - **涉及范围**：详细设计 [2026-11-17-movie-optional-pricing-qlexpress-design.md](../specs/2026-11-17-movie-optional-pricing-qlexpress-design.md)（已基于 [2026-11-10-movie-pricing-template-design.md](../specs/2026-11-10-movie-pricing-template-design.md) 与 [电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md) 新建定稿）。
 - **具体工作**：
   - [x] **补全设计文档**：把业务方案 §9.1 的三层数据隔离、结果与计算过程分离（`ExplainMode`）、多场景扩展口，以及 §1.2 已确认的 4 条核心口径写入详细设计。
-  - [ ] **复核新版 T01**：确认 §2、§3、§7、§8 的 18 项目录（含四个编码因子的 `REMOTE_SELECT + lookupType`）、16/2 作用域、VISUAL/EXPRESSION 写入互斥、空值语义与样例 A/B，以及多账号场次归并。采购商独立试算及执行错误沿用 §4、§6。
+  - [x] **复核新版 T01**：确认 §2、§3、§7、§8 的 18 项目录（含四个编码因子的 `REMOTE_SELECT + lookupType`）、16/2 作用域、VISUAL/EXPRESSION 写入互斥、空值语义与样例 A/B，以及多账号场次归并。采购商独立试算及执行错误沿用 §4、§6。
   - [x] **给出 3 套请求/返回 JSON 样例**：分别覆盖①管理端配置与 `/preview` 试算、②电影服务内部价格 RPC、③公开场次列表接口。 因子目录与可提交草稿见 §7.1、§8.1，交易摘要的项目与场次定位见 §8.2 B-3。
   - [x] **列出待清理旧代码清单**：清点需要直接删除或替换的旧 `/national` 接口、选品隐式发模板代码及旧区域规则逻辑。
 - **怎么算完成**：
@@ -150,7 +150,7 @@ flowchart LR
 - **涉及范围**：供应链库迁移 [073-movie-pricing-template.sql](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/resources/db/changelog/releases/1.0.0/073-movie-pricing-template.sql)、对应 DO 与 Mapper；详见详细设计 §2 与业务方案 §7.1。
 - **具体工作**：
   - [x] **直接更新 `073-movie-pricing-template.sql` 为最新五表**：保留 `sc_movie_pricing_template`（模板主体）和 `sc_movie_pricing_template_version`（模板版本，`schema_version=1`），移除旧区域表 `sc_movie_pricing_rule`，不再另建增量补丁。
-  - [ ] **修订表达式规则表与 MoviePricingExpressionRuleDO**：原地更新 073，仅在 VISUAL 存 visual_schema_version=1 及对象 visual_config_json，EXPRESSION 两列均为 SQL NULL。清除旧三列，DDL COMMENT 与 DO 中文注释逐字一致。保留三式、版本级唯一索引及完整附属配置。
+  - [x] **修订表达式规则表与 MoviePricingExpressionRuleDO**：原地更新 073，仅在 VISUAL 存 visual_schema_version=1 及对象 visual_config_json，EXPRESSION 两列均为 SQL NULL。清除旧三列，DDL COMMENT 与 DO 中文注释逐字一致。保留三式、版本级唯一索引及完整附属配置。
   - [x] **建表并实现项目基础公式主表与版本表数据层**：新增 `sc_movie_project_pricing`（按 `listing` 唯一关联、记录当前生效公式版本和乐观锁）和 `sc_movie_project_pricing_version`（存版本号、完整 `PricingConfig` 和发布人/时间）及对应 DO/Mapper。
   - [x] **守住建表与数据层规范**：不建物理外键，DO 字段注释和 DDL `COMMENT` 含义一致，Mapper 继承 `BaseMapperX` 并使用 Lambda 写法；物理表本期只建电影专用表；旧 `MoviePricingRuleDO`/`MoviePricingRuleMapper` 标 `@Deprecated(forRemoval = true)` 暂留以维持 `MoviePricingService` 编译，待 `T05` 物理删除。
 - **怎么算完成**：
@@ -159,15 +159,19 @@ flowchart LR
 
 **2026-11-24 T02 验收通过。** `MoviePricingLiquibaseTest`（5/5）、`MoviePricingAmountBoundaryTest`（7/7）、`SupplyChainModuleArchitectureTest`（32/32）与真实 MySQL 8.0.46 集成测试 `MoviePricingSchemaIntegrationTest`（12/12）、`SupplyChainLiquibaseIntegrationTest`（3/3）全部通过，失败/错误/跳过均为 0。[T02 验收记录](../../集成测试.md#movie-pricing-t02-verify)
 
+**2026-11-25 阶段二 T02 对齐验收通过。** 已原地更新 `073`（`rule_mode` `utf8mb4_0900_as_cs`、`visual_schema_version`、`visual_config_json`、`JSON_TYPE = 'OBJECT'` `CHECK`，移除旧三列）与 `MoviePricingExpressionRuleDO`；`MoviePricingLiquibaseTest`（5/5）与独立空 MySQL 8.0.46 库 `MoviePricingSchemaIntegrationTest`（12/12）、`SupplyChainLiquibaseIntegrationTest`（3/3）全部通过，0 失败/错误/跳过。[阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)
+
 ---
 
 #### T03：实现多场景通用的表达式计算内核 `[供应链后端]` `前置：T01 执行规格` `节点 1`
 
-- [ ] **评分事实门禁修订**：完整宽因子落地时，Schema 仅接受 null 或合法正评分；事实归一化由 T09/T10/T11 的装载器完成，条件阈值保留字面量。测试覆盖非正值变未知、正值精度、低分条件与 NE/NOT_IN 的空值保护。设计见 §3.3 评分事实语义。
+- [x] **评分事实门禁修订（T03 内核部分已完成；装载器归一化仍归 T09/T10/T11）**：完整宽因子落地，T03 Schema 对 `filmScore` 事实仅接受 `null` 或合法正 `DECIMAL(3,1)`，条件阈值保留字面量；覆盖非正值拒绝/未知、正值精度、低分条件与 `NE/NOT_IN` 的空值保护。事实归一化仍由 `T09`/`T10`/`T11` 的装载器完成。设计见 §3.3 评分事实语义。
 
 - [x] **文本包含匹配增量（2026-11-25 已完成）**：完成三个 String 因子、containsText、字段/关键词 AST 门禁、PricingTextOperator 叶子编译、原型运算符与真实 QLExpress 测试。四个供应链测试类 141/141 通过，详见 [包含匹配验收](../../集成测试.md#movie-pricing-text-contains-verify)。其余宽因子与完整 VISUAL 编译按下条执行。
 
-- [ ] **本轮 T03 修订（待确认）**：PricingVariableSpec / PricingSceneSchema / MoviePricingSceneSchema 提供 18 项元数据（含封闭控件 `TEXT/NUMBER/SELECT/REMOTE_SELECT` 与互斥 `lookupType`：`CITY/CINEMA/FILM/MOVIE_SKU`）、Boolean、可空强类型标量、金额与评分分开校验；纯域编译两层 AND/OR、受限多选与两个价格公式，经现有 QLExpress 4.1.4 AST 与预编译。以边界测试覆盖控件与查找类型互斥约束、空值 NE/NOT_IN、50/51 项、转义、类型、实际长度/深度、字符串保真、确定性、成本依赖及纯域隔离。
+- [x] **本轮 T03 修订（2026-11-25 阶段二已完成）**：`PricingVariableSpec` / `PricingSceneSchema` / `MoviePricingSceneSchema` 提供 18 项元数据（含封闭控件 `TEXT/NUMBER/SELECT/REMOTE_SELECT` 与互斥 `lookupType`：`CITY/CINEMA/FILM/MOVIE_SKU`）、Boolean、可空强类型标量、金额与评分分开校验；纯域 `PricingVisualRule`/`PricingVisualRuleCompiler` 编译两层 AND/OR、受限多选与两个价格公式，经现有 QLExpress 4.1.4 AST 与预编译，并递增 `PricingRuleEngine.ENGINE_POLICY_VERSION = 3`。边界测试覆盖控件与查找类型互斥约束、空值 NE/NOT_IN、50/51 项、转义、类型、实际长度/深度、字符串保真、确定性、成本依赖及纯域隔离。
+
+**2026-11-25 阶段二 T03 对齐验收通过。** `PricingRuleEngineTest`（81/81）、`PricingTextConditionTest`（39/39）、`MoviePricingRuleEngineConfigurationTest`（1/1）、`SupplyChainModuleArchitectureTest`（34/34）全部通过，0 失败/错误/跳过。[阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)
 
 - **目标**：写一个不依赖 Spring 和数据库的纯计算模块，用 `QLExpress 4` 安全、快速地跑定价规则；本期给电影用，同时预留好扩展口，以后点餐、景区门票直接复用。
 - **涉及范围**：新增纯领域包 `tradecore.catalog.pricing.rule`、架构测试 `SupplyChainModuleArchitectureTest`；详见业务方案 §9.1–§9.4。

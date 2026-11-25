@@ -1,8 +1,8 @@
 # 电影可选定价模板、项目实时公式与 QLExpress 重构设计
 
 > **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径；2026-11-24 边界修订：确立「标准定价/卡券零侵入」红线）
-> **2026-11-25 修订稿。** 文本包含增量已按用户本轮指令执行，结果见 docs/集成测试.md#movie-pricing-text-contains-verify；完整 VISUAL 方案继续待确认。 本文描述 VISUAL/EXPRESSION 目标契约。T02 新列及 T03 完整宽因子/VISUAL 编译验收继续待实施；本轮 141 项通过记录覆盖文本包含增量及受影响回归。T05、事实 RPC、管理端接口及实际页面各按任务排期。
-> **此前记录**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并新增双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证。
+> **2026-11-25 阶段二对齐已落地（`T02` / `T03`）**：阶段一设计已确认并提交（commit `c4ac2a2f`）；阶段二已按本文口径完成 `073` DDL、`MoviePricingExpressionRuleDO`、`PricingVariableSpec` 18 项宽因子元数据、`PricingVisualRule`/`PricingVisualRuleCompiler` 与 `PricingRuleEngine` v3 对齐及自动化验证（Surefire 160/160 + 独立空 MySQL 8.0.46 库 12/12 + 3/3 全部通过，见 [阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)）。`T04`–`T13`、`H01`、事实 RPC、管理端接口及前端页面继续按各自任务排期推进。
+> **此前记录**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并新增双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证；文本包含增量见 [包含匹配验收](../../集成测试.md#movie-pricing-text-contains-verify)。
 > **关联文档**：
 > - 业务实现方案：[电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md)
 > - 重构任务清单：[2026-11-23-movie-pricing-template-refactor.md](../plans/2026-11-23-movie-pricing-template-refactor.md)

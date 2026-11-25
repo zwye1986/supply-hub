@@ -44,10 +44,9 @@ CREATE TABLE sc_movie_pricing_expression_rule (
     rule_code VARCHAR(64) COLLATE utf8mb4_bin NOT NULL COMMENT '规则业务编码，模板版本内唯一',
     rule_name VARCHAR(128) NOT NULL COMMENT '规则展示名称',
     priority INT NOT NULL COMMENT '规则匹配优先级，正整数，数值越小越先匹配，模板版本内唯一',
-    rule_mode VARCHAR(16) NOT NULL COMMENT '规则录入方式：PRESET预设参数表单，EXPRESSION手写表达式',
-    preset_code VARCHAR(64) COLLATE utf8mb4_bin NULL COMMENT '预设规则编码，PRESET模式必填，EXPRESSION模式为空',
-    preset_version INT NULL COMMENT '预设规则定义版本号，PRESET模式必填且大于等于1，EXPRESSION模式为空',
-    params_json JSON NULL COMMENT '预设参数快照JSON，PRESET模式必填，EXPRESSION模式为空',
+    rule_mode VARCHAR(16) COLLATE utf8mb4_0900_as_cs NOT NULL COMMENT '规则录入方式：VISUAL可视化条件组，EXPRESSION手写表达式',
+    visual_schema_version INT NULL COMMENT '可视化配置结构版本号，VISUAL模式为1，EXPRESSION模式为空',
+    visual_config_json JSON NULL COMMENT '可视化条件组与两项单票公式配置JSON，VISUAL模式为对象，EXPRESSION模式为空',
     condition_expression TEXT NOT NULL COMMENT 'QLExpress条件表达式，返回Boolean，仅允许场次与订单级白名单变量',
     distribution_price_expression TEXT NOT NULL COMMENT 'QLExpress单票分销价表达式，返回数值，单位人民币元',
     sales_price_expression TEXT NOT NULL COMMENT 'QLExpress单票销售价表达式，返回数值，单位人民币元',
@@ -58,8 +57,9 @@ CREATE TABLE sc_movie_pricing_expression_rule (
     UNIQUE KEY uk_sc_movie_expr_rule_priority (template_version_id, priority),
     CONSTRAINT ck_sc_movie_expr_rule_priority CHECK (priority >= 1),
     CONSTRAINT ck_sc_movie_expr_rule_mode CHECK (
-        (rule_mode = 'PRESET' AND preset_code IS NOT NULL AND preset_code <> '' AND preset_version IS NOT NULL AND preset_version >= 1 AND params_json IS NOT NULL)
-        OR (rule_mode = 'EXPRESSION' AND preset_code IS NULL AND preset_version IS NULL AND params_json IS NULL)
+        (rule_mode = 'VISUAL' AND visual_schema_version IS NOT NULL AND visual_schema_version = 1
+         AND visual_config_json IS NOT NULL AND JSON_TYPE(visual_config_json) = 'OBJECT')
+        OR (rule_mode = 'EXPRESSION' AND visual_schema_version IS NULL AND visual_config_json IS NULL)
     )
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='电影定价表达式规则';
 

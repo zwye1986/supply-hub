@@ -19,8 +19,8 @@ import java.util.function.LongSupplier;
  * 见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md §3.5。
  */
 public final class PricingRuleEngine {
-    /** 变量、函数或语法策略发生不兼容变化时递增。 */
-    private static final int ENGINE_POLICY_VERSION = 2;
+    /** 变量、函数或语法策略发生不兼容变化时递增（v3: 18 项电影宽因子与 VISUAL 确定性编译器）。 */
+    public static final int ENGINE_POLICY_VERSION = 3;
     private record CacheKey(long templateVersionId, int enginePolicyVersion) {}
 
     private final PricingScene scene;
@@ -42,6 +42,47 @@ public final class PricingRuleEngine {
         this.schema = PricingSceneSchema.forScene(scene);
         this.limits = Objects.requireNonNull(limits);
         this.nanoTime = Objects.requireNonNull(nanoTime);
+    }
+
+    /** 返回当前引擎绑定的场景变量目录。 */
+    public PricingSceneSchema schema() {
+        return schema;
+    }
+
+    /** 返回当前引擎的资源与预算上限。 */
+    public PricingEngineLimits limits() {
+        return limits;
+    }
+
+    /**
+     * 确定性编译 VISUAL 规则原稿，并以隔离 Runner 走完整词法、AST 白名单、实测深度与预编译校验。
+     * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#34-可视化条件组与手写表达式。
+     */
+    public PricingVisualExpressions compileVisual(Integer visualSchemaVersion, PricingVisualRule config) {
+        PricingVisualExpressions compiled = PricingVisualRuleCompiler.compile(schema, visualSchemaVersion, config, limits);
+        Express4Runner runner = newIsolatedRunner();
+        try {
+            PricingExpressionCompiler.compile(runner, compiled.conditionExpression(),
+                    schema.conditionVariableNames(), java.util.Set.of(), schema.textConditionVariableNames(), limits);
+            PricingExpressionCompiler.compile(runner, compiled.distributionPriceExpression(),
+                    schema.priceVariableNames(), java.util.Set.of(), schema.textConditionVariableNames(), limits);
+            PricingExpressionCompiler.compile(runner, compiled.salesPriceExpression(),
+                    schema.priceVariableNames(), java.util.Set.of(), schema.textConditionVariableNames(), limits);
+        } catch (PricingRuleException rejected) {
+            throw rejected;
+        } catch (RuntimeException failure) {
+            throw new PricingRuleException(PricingRuleException.Kind.INVALID_RULE,
+                    "可视化规则编译校验失败", failure);
+        }
+        return compiled;
+    }
+
+    /** 编译 VISUAL 规则并装配为可直接参与版本编译的无参数 PricingRule。 */
+    public PricingRule toPricingRule(String ruleCode, int priority,
+                                    Integer visualSchemaVersion, PricingVisualRule config) {
+        PricingVisualExpressions compiled = compileVisual(visualSchemaVersion, config);
+        return new PricingRule(ruleCode, priority, compiled.conditionExpression(),
+                compiled.distributionPriceExpression(), compiled.salesPriceExpression(), java.util.Map.of());
     }
 
     /** 保存、发布前校验以及草稿试算均使用隔离 Runner。 */
@@ -94,10 +135,7 @@ public final class PricingRuleEngine {
             throw PricingRuleException.invalid("版本规则列表为空值、含空规则或超出条数限制");
         }
         var sorted = rules.stream().sorted(Comparator.comparingInt(PricingRule::priority)).toList();
-        var runner = new Express4Runner(InitOptions.builder().classSupplier(name -> null)
-                .interpolationMode(InterpolationMode.DISABLE).build());
-        runner.addVarArgsFunction(PricingExpressionCompiler.DIVIDE_MONEY, CompiledPricingRules::divideMoney);
-        runner.addVarArgsFunction(PricingExpressionCompiler.CONTAINS_TEXT, CompiledPricingRules::containsText);
+        var runner = newIsolatedRunner();
         var compiled = new ArrayList<CompiledPricingRules.Rule>(sorted.size());
         var codes = new HashSet<String>();
         var priorities = new HashSet<Integer>();
@@ -125,5 +163,13 @@ public final class PricingRuleEngine {
             }
         }
         return new CompiledPricingRules(scene, versionId, runner, compiled, limits.expressionTimeoutMs(), nanoTime);
+    }
+
+    private static Express4Runner newIsolatedRunner() {
+        var runner = new Express4Runner(InitOptions.builder().classSupplier(name -> null)
+                .interpolationMode(InterpolationMode.DISABLE).build());
+        runner.addVarArgsFunction(PricingExpressionCompiler.DIVIDE_MONEY, CompiledPricingRules::divideMoney);
+        runner.addVarArgsFunction(PricingExpressionCompiler.CONTAINS_TEXT, CompiledPricingRules::containsText);
+        return runner;
     }
 }
