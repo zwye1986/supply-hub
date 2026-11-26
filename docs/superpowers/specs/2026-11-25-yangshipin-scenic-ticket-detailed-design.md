@@ -87,7 +87,7 @@
 | 数据 | 新增 `074-yangshipin-scenic-ticket`，三张目录表及 `sc_scenic_order`、`sc_scenic_ticket`、`sc_scenic_operation`；`scenic_project_key` 独立承担 `(project_id,pay_order_no)` 永久键，CARD 与其他场景保留原键。逐票保存 `ticket_mode` 快照，电子票二维码密文必填。 |
 | 目录 | `tradecore.catalog.scenic` 从有效 PLT、BPD、启用 SKU 和已发布项目结算版本裁剪票档，再构建稳定编码树。锁票沿用同一 `ScenicCatalogService`；历史订单只读冻结快照。项目结算金额使用已发布 B 端结算单价，不执行资金扣减。 |
 | 交易 | `ScenicTicketOrderCreationCoordinator` 事务外取号，`ScenicTicketLifecycle` 原子建单、CAS 竞争及提交结果；`YangshipinScenicTicketFacade` 在事务外调用 SPI。锁票/释放/出票异常和部分票券均为待核实，不换号重发；迟到支付显式提交人工处置后返回冲突。 |
-| 协议 | `interfaceapi.open.yangshipin` 提供 `/open-api/yangshipin/v1` 下五个接口和 `status/message/data` 信封。`application-yangshipin-gateway.yaml` 是可选精确路由，默认主配置不含公开路由。Q8 未定的 HTTP/业务码集中由协议 Advice 映射。 |
+| 协议 | `interfaceapi.open.yangshipin` 提供 `/open-api/yangshipin/v1` 下五个接口和 `status/message/data` 信封。央视频精确路由与既有路由统一维护在主配置唯一 `spring.cloud.gateway.server.webflux.routes` 列表，通过 `aifuli.gateway.yangshipin.routes.enabled` 控制，默认关闭；不得从导入文件再次声明同名数组，避免覆盖既有网关路由。Q8 未定的 HTTP/业务码集中由协议 Advice 映射。 |
 | 认证 | `YangshipinAuthProperties.enabled` 默认 `false`，无匿名生产回退。`YangshipinCandidateSigner` 只实现候选 PDF 原文 MD5 规则，固定读取 CURRENT 密钥；Q6 的动作绑定、轮换与双方测试向量未关闭前不得启用生产入口。 |
 | 供应商 | `ScenicTicketSupplier` 是 lock/release/issue/query 的唯一强类型 SPI，生产代码无模拟实现，未配置时明确拒绝交易。可控适配器只存在于 `src/test`。身份证票/纸质票无二维码时仍拒绝出票结果，不虚构 `code_image`。 |
 
