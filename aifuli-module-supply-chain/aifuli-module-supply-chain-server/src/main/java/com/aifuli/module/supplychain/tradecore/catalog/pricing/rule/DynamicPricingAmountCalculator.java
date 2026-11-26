@@ -26,13 +26,11 @@ public final class DynamicPricingAmountCalculator {
         requireArgument(zone, "分区事实不能为空");
         requireArgument(config, "基础定价配置不能为空");
         BigDecimal marketPrice = zone.marketPrice();
-        if (marketPrice == null || marketPrice.signum() < 0 || marketPrice.stripTrailingZeros().scale() > 2) {
-            throw PricingRuleException.failed("基础公式需要非负且精确到分的市场价");
-        }
+        validateMarketPrice(marketPrice);
         try {
             ZonePrice raw = new ZonePrice(zone, config.distributionRule().evaluate(marketPrice),
                     config.salesRule().evaluate(marketPrice));
-            return calculateZone(raw, config.hideRule());
+            return settleZone(raw, config.hideRule());
         } catch (ArithmeticException ex) {
             throw new PricingRuleException(PricingRuleException.Kind.EXECUTION_FAILED, "基础公式运算失败", ex);
         }
@@ -53,8 +51,14 @@ public final class DynamicPricingAmountCalculator {
     public static ZoneAmount calculateZone(ZonePrice price, DynamicHideRule hideRule) {
         requireArgument(price, "分区原始价格不能为空");
         requireArgument(hideRule, "利润隐藏规则不能为空");
+        requireArgument(price.zone(), "分区事实不能为空");
+        validateMarketPrice(price.zone().marketPrice());
+        return settleZone(price, hideRule);
+    }
+
+    /** 两种单价来源均先校验市场价，再判断成本依赖并按分区结算。 */
+    private static ZoneAmount settleZone(ZonePrice price, DynamicHideRule hideRule) {
         Zone zone = price.zone();
-        requireArgument(zone, "分区事实不能为空");
         BigDecimal supplyPrice = zone.supplyPrice();
         // 分区可以直接传入金额内核。先拒绝非法成本，仅对未知成本和真实零成本保留依赖缺失状态。
         if (supplyPrice != null && (supplyPrice.signum() < 0 || supplyPrice.stripTrailingZeros().scale() > 2)) {
@@ -127,6 +131,13 @@ public final class DynamicPricingAmountCalculator {
                     config.serviceFeeRule(), config.taxMetadata());
         } catch (ArithmeticException ex) {
             throw new PricingRuleException(PricingRuleException.Kind.EXECUTION_FAILED, "整单金额超出人民币分表示范围", ex);
+        }
+    }
+
+    /** 分区市场价必填且须能精确到分，见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#52-单区与跨价格区整单计算顺序。 */
+    private static void validateMarketPrice(BigDecimal marketPrice) {
+        if (marketPrice == null || marketPrice.signum() < 0 || marketPrice.stripTrailingZeros().scale() > 2) {
+            throw PricingRuleException.failed("分区市场价必须非负且精确到分");
         }
     }
 

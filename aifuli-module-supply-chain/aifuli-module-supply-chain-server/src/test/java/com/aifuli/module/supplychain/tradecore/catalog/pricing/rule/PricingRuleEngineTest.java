@@ -837,13 +837,57 @@ class PricingRuleEngineTest {
                     PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
                             new BigDecimal("0.85123"), PricingVisualRule.FormulaOperator.ADD, BigDecimal.ZERO),
                     PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                            new BigDecimal("1000000.0001"), PricingVisualRule.FormulaOperator.ADD, BigDecimal.ZERO),
+                    PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                            new BigDecimal("1000001"), PricingVisualRule.FormulaOperator.ADD, BigDecimal.ZERO),
+                    PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
                             BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, new BigDecimal("-0.01")),
                     PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
-                            BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, new BigDecimal("1.001")))) {
+                            BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, new BigDecimal("1.001")),
+                    PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                            BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, new BigDecimal("1000000000.01")),
+                    PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                            BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, new BigDecimal("140737488355328.01")))) {
                 assertThrows(PricingRuleException.class, () -> engine.compileVisual(1,
                         new PricingVisualRule(PricingVisualRule.ConditionMode.ALWAYS_TRUE,
                                 PricingVisualRule.LogicalJoin.AND, List.of(), badFormula, directFormula())));
             }
+
+            // 正指数超大 BigDecimal 必须在调用 toPlainString() 展开分配大数组之前被上界与长度预算拦截
+            for (BigDecimal hugeExponent : List.of(new BigDecimal("1E+100000000"), new BigDecimal("1E+2000000000"))) {
+                assertEquals(PricingRuleException.Kind.INVALID_RULE, assertThrows(PricingRuleException.class,
+                        () -> engine.compileVisual(1, new PricingVisualRule(PricingVisualRule.ConditionMode.ALWAYS_TRUE,
+                                PricingVisualRule.LogicalJoin.AND, List.of(),
+                                PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                                        hugeExponent, PricingVisualRule.FormulaOperator.ADD, BigDecimal.ZERO),
+                                directFormula()))).kind());
+                assertEquals(PricingRuleException.Kind.INVALID_RULE, assertThrows(PricingRuleException.class,
+                        () -> engine.compileVisual(1, new PricingVisualRule(PricingVisualRule.ConditionMode.ALWAYS_TRUE,
+                                PricingVisualRule.LogicalJoin.AND, List.of(),
+                                PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                                        BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, hugeExponent),
+                                directFormula()))).kind());
+            }
+
+            // 紧缩长度预算时，展开前长度估算应直接拒绝超出预算的合法十进制数字
+            var tinyLengthEngine = new PricingRuleEngine(PricingScene.MOVIE, new PricingEngineLimits(5000, 10, 32, 100, 2));
+            assertEquals(PricingRuleException.Kind.INVALID_RULE, assertThrows(PricingRuleException.class,
+                    () -> tinyLengthEngine.compileVisual(1, new PricingVisualRule(PricingVisualRule.ConditionMode.ALWAYS_TRUE,
+                            PricingVisualRule.LogicalJoin.AND, List.of(),
+                            PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                                    BigDecimal.ONE, PricingVisualRule.FormulaOperator.ADD, new BigDecimal("1E+9")),
+                            directFormula()))).kind());
+
+            // 最大无损边界值可正常编译并通过 QLExpress 4.1.4 预编译
+            PricingVisualExpressions maxBoundary = engine.compileVisual(1, new PricingVisualRule(
+                    PricingVisualRule.ConditionMode.ALWAYS_TRUE, PricingVisualRule.LogicalJoin.AND, List.of(),
+                    PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.MARKET_PRICE,
+                            new BigDecimal("999999.9999"), PricingVisualRule.FormulaOperator.ADD, new BigDecimal("999999999.99")),
+                    PricingVisualRule.PriceFormula.formula(PricingVisualRule.PriceBase.SUPPLY_PRICE,
+                            PricingVisualRuleCompiler.MAX_FACTOR, PricingVisualRule.FormulaOperator.SUBTRACT,
+                            PricingVisualRuleCompiler.MAX_OPERAND)));
+            assertEquals("marketPrice * 999999.9999 + 999999999.99", maxBoundary.distributionPriceExpression());
+            assertEquals("supplyPrice * 1000000 - 1000000000", maxBoundary.salesPriceExpression());
         }
     }
 
@@ -878,6 +922,23 @@ class PricingRuleEngineTest {
                             ExplainMode.NONE).artifact().matchedRuleCode());
                 }
             }
+        }
+
+        /** 对 §7.2 的冲突制式事实，分别验证可视化保护与运营手写的空值判断。 */
+        @Test
+        void evaluatesVisualAndHandwrittenRulesForUnknownVersionType() {
+            // 两个 RPC 的共同输入契约是显式 null，真实场次归并由 T09 联调。
+            var facts = movieFacts(Collections.singletonMap("versionType", null));
+            var visual = engine.toPricingRule("VISUAL_NE", 1, 1, singleLeafVisual(
+                    new PricingVisualRule.ConditionLeaf("versionType", PricingConditionOperator.NE, "IMAX")));
+            // 逐条独立试算，防止前一条命中使后面的条件跳过求值。
+            assertNull(engine.compileDraft(List.of(visual)).evaluate(facts, ExplainMode.NONE).artifact().matchedRuleCode());
+            for (String condition : List.of("versionType == null", "versionType != \"IMAX\"")) {
+                var compiled = engine.compileDraft(List.of(rule(condition, "marketPrice")));
+                assertEquals("RULE", compiled.evaluate(facts, ExplainMode.NONE).artifact().matchedRuleCode(), condition);
+            }
+            var guarded = engine.compileDraft(List.of(rule("versionType != null && versionType != \"IMAX\"", "marketPrice")));
+            assertNull(guarded.evaluate(facts, ExplainMode.NONE).artifact().matchedRuleCode());
         }
 
         @Test

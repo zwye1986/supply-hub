@@ -309,17 +309,33 @@ public interface SupplyChainErrorCodeConstants {
     /** 当日永久预留容量不足；次日或容量问题处理后使用原幂等键重试。 */
     ErrorCode ORDER_NO_CAPACITY_EXHAUSTED = error(1_050_001_181, "当日订单编号可预留容量不足");
 
-    /** 电影三表定价与模板继承错误，设计见电影定价设计 §7（2026-11-10）。 */
-    ErrorCode MOVIE_PRICING_TEMPLATE_NOT_FOUND = error(1_050_001_182, "电影定价模板不存在");
+    /**
+     * 电影定价模板、基础公式与规则错误，设计见
+     * {@code docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#42-核心封闭枚举与错误码目录}。
+     * 原 182/184/185/186 与历史业务重号，趁开发期按方案 A 重编号至 199..202。
+     */
+    ErrorCode MOVIE_PRICING_TEMPLATE_NOT_FOUND = error(1_050_001_199, "电影定价模板不存在");
+    /**
+     * @deprecated 采购商强制前置已取消，待 T08 随旧选品强校验一并物理删除；删除时严禁移除 RETRY_DIRECTIVES 中归属 SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT 的 1_050_001_183。
+     */
+    @Deprecated(forRemoval = true)
     ErrorCode MOVIE_PRICING_PARENT_REQUIRED = error(1_050_001_183, "所属采购商必须有同电影SPU的可用定价模板");
-    ErrorCode MOVIE_PRICING_SCOPE_INVALID = error(1_050_001_184, "电影定价模板归属或服务商品不匹配");
-    ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_185, "电影定价模板已变化，请刷新后重试");
-    ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_186, "电影定价规则不合法：{}");
+    ErrorCode MOVIE_PRICING_SCOPE_INVALID = error(1_050_001_200, "电影定价模板归属或服务商品不匹配");
+    ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_201, "电影定价模板已变化，请刷新后重试");
+    ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_202, "电影定价规则不合法：{}");
     ErrorCode MOVIE_PRICING_USE_TEMPLATE = error(1_050_001_187, "电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价");
     ErrorCode MOVIE_PRICING_VERSION_INVALID = error(1_050_001_188, "电影模板版本缺失、未发布或内容不完整");
     ErrorCode MOVIE_PRICING_PRODUCT_NOT_SELECTED = error(1_050_001_189, "采购商或项目尚未开通该电影服务商品");
     /** 有选品或供给引用时禁止跨电影定价边界改类型，避免绕过采购商模板准入。 */
     ErrorCode MOVIE_PRICING_TYPE_CHANGE_BLOCKED = error(1_050_001_190, "商品已有供给或选品引用，不能在电影与非电影类型之间切换");
+    /** 项目电影商品缺少所需的基础公式。 */
+    ErrorCode MOVIE_PRICING_BASE_FORMULA_NOT_FOUND = error(1_050_001_195, "项目电影商品尚未配置基础公式");
+    /** 电影定价求值或金额计算失败，占位符提供具体原因。 */
+    ErrorCode MOVIE_PRICING_EXECUTION_FAILED = error(1_050_001_196, "电影定价规则执行失败：{}");
+    /** 下单验价要求可售时，返回当前定价不可用的原因。 */
+    ErrorCode MOVIE_PRICING_UNAVAILABLE = error(1_050_001_197, "电影商品当前定价不可用：{}");
+    /** 所选座位无法匹配排期的价格分区。 */
+    ErrorCode MOVIE_PRICING_AREA_NOT_FOUND = error(1_050_001_198, "所选座位价格区在排期分区中不存在");
 
     // SKU 路由配置契约，见 2026-11-09-routing-sku-configuration-detailed-design.md §4.4。
     ErrorCode ROUTING_RULE_PRODUCTS_REQUIRED = error(1_050_001_191, "普通路由规则必须选择至少一个商品SKU");
@@ -339,10 +355,18 @@ public interface SupplyChainErrorCodeConstants {
             entry(BUYER_CATALOG_IDENTITY_RACE, RetryDirective.RETRY_SAME_KEY),
             entry(BUYER_CATALOG_REFRESH_FAILED, RetryDirective.RETRY_SAME_KEY),
             entry(PLATFORM_SKU_PRICING_NOT_ALLOWED, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_TEMPLATE_NOT_FOUND, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_SCOPE_INVALID, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_VERSION_CONFLICT, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_RULE_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(MOVIE_PRICING_USE_TEMPLATE, RetryDirective.DO_NOT_RETRY),
             entry(MOVIE_PRICING_VERSION_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(MOVIE_PRICING_PRODUCT_NOT_SELECTED, RetryDirective.DO_NOT_RETRY),
             entry(MOVIE_PRICING_TYPE_CHANGE_BLOCKED, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
+            entry(MOVIE_PRICING_BASE_FORMULA_NOT_FOUND, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_EXECUTION_FAILED, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_UNAVAILABLE, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_AREA_NOT_FOUND, RetryDirective.DO_NOT_RETRY),
             entry(FREQUENCY_RESOURCE_NOT_FOUND, RetryDirective.DO_NOT_RETRY),
             entry(FREQUENCY_VERSION_CONFLICT, RetryDirective.DO_NOT_RETRY),
             entry(FREQUENCY_STATE_INVALID, RetryDirective.DO_NOT_RETRY),

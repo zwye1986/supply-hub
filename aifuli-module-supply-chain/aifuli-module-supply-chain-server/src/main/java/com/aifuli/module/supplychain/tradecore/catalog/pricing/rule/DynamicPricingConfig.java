@@ -46,17 +46,30 @@ public record DynamicPricingConfig(DynamicFormulaRule distributionRule, DynamicF
     public enum FixedOperator {
         ADD, SUBTRACT, MULTIPLY, DIVIDE;
 
-        /** 校验百分数与固定值的精度，加减的单位为元，乘除的单位为系数。 */
+        /**
+         * 百分数与固定值的无损持久化上界（确保在 MySQL JSON double 存储下无损往返），
+         * 见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#23-json-列协议与持久化边界、#51-单票来源与舍入前负值拦截。
+         */
+        public static final BigDecimal MAX_PERCENTAGE = new BigDecimal("100000000");
+        public static final BigDecimal MAX_AMOUNT_OPERAND = new BigDecimal("1000000000");
+        public static final BigDecimal MAX_COEFFICIENT_OPERAND = new BigDecimal("1000000");
+
+        /** 校验百分数与固定值的上界和精度，加减的单位为元，乘除的单位为系数。 */
         private static void validate(BigDecimal percentage, FixedOperator operator, BigDecimal operand) {
-            if (percentage == null || percentage.signum() <= 0 || percentage.stripTrailingZeros().scale() > 2) {
-                throw PricingRuleException.invalid("百分比必须为正数且最多两位小数");
+            if (percentage == null || percentage.signum() <= 0 || percentage.compareTo(MAX_PERCENTAGE) > 0
+                    || percentage.stripTrailingZeros().scale() > 2) {
+                throw PricingRuleException.invalid("百分比必须为正数、不超过 " + MAX_PERCENTAGE + " 且最多两位小数");
             }
             if (operator == null || operand == null || operand.signum() < 0) {
                 throw PricingRuleException.invalid("必须指定运算符与非负固定值");
             }
-            int allowedScale = operator == ADD || operator == SUBTRACT ? 2 : 4;
-            if (operand.stripTrailingZeros().scale() > allowedScale || (operator == DIVIDE && operand.signum() == 0)) {
-                throw PricingRuleException.invalid("固定值超出运算精度或除数为零");
+            boolean amountMode = operator == ADD || operator == SUBTRACT;
+            int allowedScale = amountMode ? 2 : 4;
+            BigDecimal maxOperand = amountMode ? MAX_AMOUNT_OPERAND : MAX_COEFFICIENT_OPERAND;
+            if (operand.compareTo(maxOperand) > 0
+                    || operand.stripTrailingZeros().scale() > allowedScale
+                    || (operator == DIVIDE && operand.signum() == 0)) {
+                throw PricingRuleException.invalid("固定值超出允许范围、运算精度或除数为零");
             }
         }
 
@@ -75,12 +88,19 @@ public record DynamicPricingConfig(DynamicFormulaRule distributionRule, DynamicF
     /** 单项基础公式，percentage 使用管理端百分数协议。 */
     public record DynamicFormulaRule(PriceMode mode, PriceBase base, BigDecimal percentage,
                                      FixedOperator operator, BigDecimal operand) {
-        /** 显式市场价无需运算参数，自定义公式必须指定市场价基数和完整参数。 */
+        /**
+         * 直接市场价只保存模式，防止未参与计算的参数进入版本快照；自定义公式校验基数及运算参数。
+         * 见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#51-单票来源与舍入前负值拦截。
+         */
         public DynamicFormulaRule {
             if (mode == null) {
                 throw PricingRuleException.invalid("必须显式指定基础公式模式");
             }
-            if (mode == PriceMode.CUSTOM) {
+            if (mode == PriceMode.DIRECT_MARKET_PRICE) {
+                if (base != null || percentage != null || operator != null || operand != null) {
+                    throw PricingRuleException.invalid("直接市场价模式的基数、百分比、运算符和固定值必须为空");
+                }
+            } else {
                 if (base != PriceBase.MARKET_PRICE) {
                     throw PricingRuleException.invalid("自定义基础公式必须指定市场价基数");
                 }

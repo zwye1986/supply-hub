@@ -1,6 +1,6 @@
 # 电影可选定价模板、项目实时公式与 QLExpress 重构设计
 
-> **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径；2026-11-24 边界修订：确立「标准定价/卡券零侵入」红线）
+> **日期**：2026-11-17（2026-11-24 按 `T01` 补齐定稿，同步 2026-11-23 已拍板口径；2026-11-24 边界修订：确立「标准定价/卡券零侵入」红线；2026-11-26 范围修订：移除景区门票扩展规划，内核仅面向电影及后续点餐）
 > **2026-11-25 阶段二对齐已落地（`T02` / `T03`）**：阶段一设计已确认并提交（commit `c4ac2a2f`）；阶段二已按本文口径完成 `073` DDL、`MoviePricingExpressionRuleDO`、`PricingVariableSpec` 18 项宽因子元数据、`PricingVisualRule`/`PricingVisualRuleCompiler` 与 `PricingRuleEngine` v3 对齐及自动化验证（Surefire 160/160 + 独立空 MySQL 8.0.46 库 12/12 + 3/3 全部通过，见 [阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)）。`T04`–`T13`、`H01`、事实 RPC、管理端接口及前端页面继续按各自任务排期推进。
 > **此前记录**：2026-11-24 完成 T01 文档复验，5 个阻塞问题与 3 处字段、样例问题均已修正；同日收口 `T04` 为 `tradecore.catalog.pricing.rule` 独立动态金额计算器，严禁修改 `GenericPricingCalculator.java`，并新增双向 ArchUnit 门禁。[八项复验记录](../../集成测试.md#movie-pricing-t01-review)列有静态结果与后续运行验证；文本包含增量见 [包含匹配验收](../../集成测试.md#movie-pricing-text-contains-verify)。
 > **关联文档**：
@@ -25,7 +25,7 @@
 | 选品准入 | **无模板即可选品**；不依赖采购商上级模板，不存在行内改价隐式发模板；项目按快/慢票 `listing` 独立维护实时基础公式 |
 | 规则形态 | 模板为可选能力；支持按 `priority` 排序的多条 `QLExpress 4` 规则（`VISUAL` 可视化条件组 + `EXPRESSION` 手写表达式），允许空规则集、全国 `true` 规则非必填 |
 | 场次起价 | 保留 `standardSalePriceYuan` 原义，补传 `platformSkuCode` 并实时按唯一规则逐区算价与利润隐藏，输出脱敏项目最低可售单票起价 `projectSalePriceYuan` |
-| 内核复用 | 规则计算内核与动态场景金额计算器均收口于 `tradecore.catalog.pricing.rule` 纯域，预留点餐（`DINING`）、景区门票（`SCENIC_TICKET`）扩展口；**严禁修改标准定价 `GenericPricingCalculator` 及卡券标品主流程**；物理表本期只建电影专用表 |
+| 内核复用 | 规则计算内核与动态场景金额计算器均收口于 `tradecore.catalog.pricing.rule` 纯域，预留点餐（`DINING`）扩展口（不含景区门票）；**严禁修改标准定价 `GenericPricingCalculator` 及卡券标品主流程**；物理表本期只建电影专用表 |
 
 ### 1.2 四条已拍板核心业务口径
 
@@ -184,12 +184,13 @@ CREATE TABLE sc_movie_project_pricing_version (
      "taxMetadata": {"taxIncluded": false, "taxRateCode": "NON_TAXABLE", "taxRateLabel": "不征税"}
    }
    ```
-   - 序列化/反序列化使用严格独立 `ObjectMapper`（禁用未知字段、禁止重复键、禁止枚举数字与标量隐式强转）。
-2. **`visual_config_json`** 与 `visual_schema_version` 成对存储。v1 根对象字段、互斥模式与编译规则见 §3.4。DDL 拒绝 SQL NULL 组合错误、JSON null、数组及非 v1；应用负责树结构、类型、精度和预算。原始配置和三式同属一个版本，开发期原地修订 073。已执行旧 073 的库不会因文件修改而自动新增字段；T02 用独立空库从头执行 Liquibase 复验，旧版通过记录不能作为新结构证据。
+   - 序列化/反序列化使用严格独立 `ObjectMapper`（禁用未知字段、禁止重复键、禁止枚举数字与标量隐式强转；反序列化树比对必须启用 `DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS`）。
+2. **`visual_config_json`** 与 `visual_schema_version` 成对存储。v1 根对象字段、互斥模式与编译规则见 §3.4。DDL 拒绝 SQL NULL 组合错误、JSON null、数组及非 v1；应用负责树结构、类型、精度、无损数值上界和预算。原始配置和三式同属一个版本，开发期原地修订 073。已执行旧 073 的库不会因文件修改而自动新增字段；T02 用独立空库从头执行 Liquibase 复验，旧版通过记录不能作为新结构证据。
 
 3. **`pricing_config_json`（`sc_movie_project_pricing_version`，`schema_version = 1`）**：保存完整五组动态基础定价配置 JSON（字段结构与 §8 管理端 JSON 契约同构，由 `tradecore.catalog.pricing.rule` 动态定价组件独立校验与求值，不修改 `GenericPricingCalculator`）。电影基础公式约束：`distributionRule` 与 `salesRule` 仅允许 `mode = DIRECT_MARKET_PRICE` 或 `mode = CUSTOM` 且 `base = MARKET_PRICE`（禁止 `SUGGESTED_SALE_PRICE` 与 `SUPPLY_PRICE`，成本加价规则统一通过模板表达）。
+   - **MySQL `JSON` 数值无损持久化边界**：MySQL 8 解析 JSON 文本中的非整数十进制数值时使用 IEEE 754 `double`（`Json_double`）存储，超过 `double` 约 15 位有效数字精度上限的值（如 `140737488355328.01`）会在落库时发生舍入漂移。因此所有写入 `visual_config_json`、`ancillary_config_json`、`pricing_config_json` 的十进制配置项均须在纯域与应用层施加显式无损上界（详见 §3.4、§5.1），确保有效数字远低于 `double` 15 位无损往返上限；集成测试须启用 `USE_BIG_DECIMAL_FOR_FLOATS` 并断言读回反序列化重编所得三式与落库三式逐字一致。
 4. **严格不污染标品表**：基础公式不写入 `sc_project_listing.current_version_id`、`sc_project_listing_version`、`sc_project_sku_pricing`，也不落盘任何场次计算结果或临时报价。
-5. **多场景持久化策略**：代码内核通用化、物理表本期仅建电影专用表，不为尚未定版的点餐或景区强行合表。
+5. **多场景持久化策略**：代码内核通用化、物理表本期仅建电影专用表，不为尚未定版的点餐强行合表。
 
 ---
 
@@ -214,7 +215,7 @@ flowchart LR
 
 | 抽象类型 | 职责与核心字段 |
 | --- | --- |
-| `PricingScene` | 封闭枚举：`MOVIE`（本期落地）、`DINING`（预留点餐）、`SCENIC_TICKET`（预留景区门票） |
+| `PricingScene` | 封闭枚举：`MOVIE`（本期落地）、`DINING`（预留点餐） |
 | `PricingExecutionMode` | `LIVE_BROWSE`（线上高频列表）、`LIVE_ORDER`（选座复算/下单验价）、`ADMIN_PREVIEW`（管理端试算） |
 | `ExplainMode` | `NONE` / `SUMMARY` / `TRACE`（详见 §3.2） |
 | `PricingVariableScope` | `CONDITION_AND_PRICE`（条件与价格均可使用）、`PRICE_ONLY`（仅价格表达式可使用，条件表达式严禁引用） |
@@ -274,7 +275,7 @@ flowchart LR
 
 <a id="movie-pricing-factor-lookup"></a>
 
-**管理端控件与远程查找语义（方案 A，2026-11-25 修订）。** `PricingVariableSpec` 在纯域静态注册每个因子的前端控件 `control`（封闭枚举：`TEXT`、`NUMBER`、`SELECT`、`REMOTE_SELECT`）与远程查找类型 `lookupType`（封闭枚举：`CITY`、`CINEMA`、`FILM`、`MOVIE_SKU`，供后续点餐/景区扩展）。强约束：当且仅当 `control == REMOTE_SELECT` 时 `lookupType` 非空且 `enumValues` 为空；非 `REMOTE_SELECT` 时 `lookupType` 恒为 `null`；`PRICE_ONLY` 因子仅允许 `NUMBER` 且 `lookupType = null`。电影场景中 4 个标准编码因子（`platformSkuCode -> MOVIE_SKU`、`cityCode -> CITY`、`cinemaCode -> CINEMA`、`filmCode -> FILM`）声明为 `REMOTE_SELECT`，其余 14 个因子 `lookupType = null`。无论单选或多选，规则写入与求值契约仍只接收标准业务编码字符串，不触发规则引擎层的远程查库。
+**管理端控件与远程查找语义（方案 A，2026-11-25 修订）。** `PricingVariableSpec` 在纯域静态注册每个因子的前端控件 `control`（封闭枚举：`TEXT`、`NUMBER`、`SELECT`、`REMOTE_SELECT`）与远程查找类型 `lookupType`（封闭枚举：`CITY`、`CINEMA`、`FILM`、`MOVIE_SKU`，供后续点餐扩展）。强约束：当且仅当 `control == REMOTE_SELECT` 时 `lookupType` 非空且 `enumValues` 为空；非 `REMOTE_SELECT` 时 `lookupType` 恒为 `null`；`PRICE_ONLY` 因子仅允许 `NUMBER` 且 `lookupType = null`。电影场景中 4 个标准编码因子（`platformSkuCode -> MOVIE_SKU`、`cityCode -> CITY`、`cinemaCode -> CINEMA`、`filmCode -> FILM`）声明为 `REMOTE_SELECT`，其余 14 个因子 `lookupType = null`。无论单选或多选，规则写入与求值契约仍只接收标准业务编码字符串，不触发规则引擎层的远程查库。
 
 ### 3.4 可视化条件组与手写表达式
 
@@ -285,11 +286,11 @@ flowchart LR
 | conditionMode / groupJoin / groups | CONDITIONS 需要 1…8 组，groupJoin 为 AND 或 OR；ALWAYS_TRUE 只允许 groupJoin=AND、groups=[]，编译为常量 true。 |
 | groups[].join / conditions | 每组 join 为 AND 或 OR，含 1…8 个条件，叶子只含 field、op、value。仅支持组间和组内两层，拒绝空组、任意脚本或递归子组。 |
 | field / op / value | 只能选择 CONDITION_AND_PRICE。String 支持 EQ、NE、IN、NOT_IN，其中 filmType、versionType、hallName 另支持 CONTAINS、NOT_CONTAINS；Boolean 支持 EQ、NE；Long 与 BigDecimal 另支持 GT、GE、LT、LE 及前述四种等值/多选运算。标量须与目录类型一致；IN/NOT_IN 为 1…50 项同型非空 JSON 数组，拒绝重复项（数值按数值相等），其余 op 只取一个非 null 标量。 |
-| distributionFormula / salesFormula | 两项分别必填。直接市场价严格为 `{"mode":"DIRECT_MARKET_PRICE"}`；自定义为 `{"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2}`。base 为 MARKET_PRICE 或 SUPPLY_PRICE，factor 为正十进制系数（最多 4 位小数），operator 为 ADD 或 SUBTRACT，operand 为非负元金额（最多 2 位小数）。禁止无关字段。项目基础公式沿用 §2.3 的百分数协议。 |
+| distributionFormula / salesFormula | 两项分别必填。直接市场价严格为 `{"mode":"DIRECT_MARKET_PRICE"}`；自定义为 `{"mode":"FORMULA","base":"MARKET_PRICE","factor":0.85,"operator":"ADD","operand":2}`。base 为 MARKET_PRICE 或 SUPPLY_PRICE，factor 为正十进制系数（范围 `(0, 1_000_000]`，最多 4 位小数），operator 为 ADD 或 SUBTRACT，operand 为非负元金额（范围 `[0, 1_000_000_000]`，最多 2 位小数），确保在 MySQL `JSON` `double` 下无损往返。禁止无关字段。项目基础公式沿用 §2.3 的百分数协议。 |
 
 **确定性编译（T03 纯域）。** DTO 在边界以严格 JSON 解析成有类型的值对象，纯域不依赖 Jackson、Spring、MyBatis 或电影进程。按以下顺序生成文本，保存草稿与发布时分别从同一份原稿重新编译并走 §3.5 的 AST 校验与预编译；发布固化当次校验的三式与配置在同一事务。运行时只从版本读三式，表达式中所有配置值均已成为字面量，线上不重编条件树，不绑定表单参数。TRACE 中的 ruleMode 和结构版本由编排层按命中记录关联回显，执行器不据此分支。
 
-1. 字段、运算符、基价均从目录/封闭映射取值。String 使用双引号字面量，反斜线及双引号逐字符转义，拒绝控制字符及不成对代理项；沿用 T03 禁用字符串插值。Boolean 输出 true/false，Long 输出十进制整数，小数用 BigDecimal 去无意义尾零后 toPlainString（零为 0）。所有运算符两侧各一个空格。
+1. 字段、运算符、基价均从目录/封闭映射取值。String 使用双引号字面量，反斜线及双引号逐字符转义，拒绝控制字符及不成对代理项；沿用 T03 禁用字符串插值。Boolean 输出 true/false，Long 输出十进制整数，小数先检查数值上界，再按 `precision` 与 `scale` 估算纯十进制展开后的字符数——若仅数值自身或已累计表达长度超出单表达式字符预算（默认 4096）则在调用 `BigDecimal.toPlainString()` 前直接返回 `INVALID_RULE`（禁止先展开超大指数十进制数再检查长度造成大内存分配），通过后再用去无意义尾零后 `toPlainString()` 输出（零为 0）。所有运算符两侧各一个空格。
 2. EQ/NE/GT/GE/LT/LE 分别成为 ==、!=、>、>=、<、<=。IN 展开同字段相等判定的 OR，NOT_IN 展开不等判定的 AND。**所有可空叶子，包括 NE、NOT_IN，统一包一层非空保护**，如 `(filmScore != null && filmScore >= 8.5)`。短路后原子为 false，其他分支仍按组逻辑匹配。仅 VISUAL 自动加保护；手写规则如需同一语义应显式写保护，运行错误不得按未命中兜底。
 3. 多选、组内和组间均保持输入顺序构造平衡二叉组合：单项直接输出；多项取前 floor(n/2) 项及余项分别递归生成，组合为 `(左 && 右)` 或 `(左 || 右)`。IN/NOT_IN 展开不依赖额外函数。编译器对输出逐式检查实际配置的字符预算，再以 T03 的词法及 AST 实测深度为准（默认 4096 字符、32 层）。50 是选项上限，整棵树超预算则拒绝该规则并提示缩减；不截断、不拆成多条有不同优先级的规则。
 4. 直接市场价输出 `marketPrice`；FORMULA 按基价、系数、符号、金额固定输出如 `supplyPrice * 1 - 2`，保留乘一、加零等结构，使两个公式独立提取成本依赖。手写走相同的变量位置、QLExpress 4.1.4 AST、预编译与运行预算，不接收额外变量。
@@ -390,13 +391,15 @@ flowchart LR
 
 #### 2) 供应链业务错误码（`SupplyChainErrorCodeConstants`）
 
+> **重号清理与新号段决策（2026-11-25 拍板走方案 A）**：旧版 `1_050_001_182`～`1_050_001_186` 与项目结算方不可变（`182`）、供应商外部 SKU 冲突（`183`）、分类禁用/祖先不可用（`184`/`185`）及商品类型禁用（`186`）存在历史重号（参见 `docs/集成测试.md` §T10/T11 后续修复记录）。趁当前电影新版处于开发期且尚无外部硬编码，保留商品中心/项目管理原有的 `182`～`186` 零改动，将冲突的 4 个电影定价错误码重编号至连续未占用号段 `1_050_001_199`～`1_050_001_202`，并在 `RETRY_DIRECTIVES` 中全部显式登记为 `RetryDirective.DO_NOT_RETRY`；已废弃的 `MOVIE_PRICING_PARENT_REQUIRED`（`1_050_001_183`）不再分配新码，待 `T08` 物理删除该常量（严禁删去 `RETRY_DIRECTIVES` 中归属 `SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT` 的 `1_050_001_183` 条目）。
+
 | 常量名 | 错误码 | 处置 | 语义与文案 |
 | --- | --- | --- | --- |
-| `MOVIE_PRICING_TEMPLATE_NOT_FOUND` | `1_050_001_182` | 沿用 | 电影定价模板不存在 |
-| `MOVIE_PRICING_PARENT_REQUIRED` | `1_050_001_183` | **废弃删除** | 采购商强制前置已取消，不再使用 |
-| `MOVIE_PRICING_SCOPE_INVALID` | `1_050_001_184` | 沿用 | 电影定价模板归属或服务商品不匹配 |
-| `MOVIE_PRICING_VERSION_CONFLICT` | `1_050_001_185` | 沿用 | 电影定价模板或基础公式已变化，请刷新后重试 |
-| `MOVIE_PRICING_RULE_INVALID` | `1_050_001_186` | 沿用 | 电影定价规则不合法：`{}`（语法错误、条件写价格变量、未知变量、可视化条件或公式非法、优先级/编码重复、`true` 非末位、税率非法等） |
+| `MOVIE_PRICING_TEMPLATE_NOT_FOUND` | `1_050_001_199` | **重编号**（原 `182` 重号） | 电影定价模板不存在 |
+| `MOVIE_PRICING_PARENT_REQUIRED` | `1_050_001_183` | **废弃删除** | 采购商强制前置已取消，不再使用（`T08` 删除常量，保留 `183` 供外部 SKU 冲突使用） |
+| `MOVIE_PRICING_SCOPE_INVALID` | `1_050_001_200` | **重编号**（原 `184` 重号） | 电影定价模板归属或服务商品不匹配 |
+| `MOVIE_PRICING_VERSION_CONFLICT` | `1_050_001_201` | **重编号**（原 `185` 重号） | 电影定价模板或基础公式已变化，请刷新后重试 |
+| `MOVIE_PRICING_RULE_INVALID` | `1_050_001_202` | **重编号**（原 `186` 重号） | 电影定价规则不合法：`{}`（语法错误、条件写价格变量、未知变量、可视化条件或公式非法、优先级/编码重复、`true` 非末位、税率非法等） |
 | `MOVIE_PRICING_USE_TEMPLATE` | `1_050_001_187` | 沿用（更新文案） | 电影商品请使用电影基础公式或电影定价模板，不支持标准商品定价或L2/L3调价 |
 | `MOVIE_PRICING_VERSION_INVALID` | `1_050_001_188` | 沿用 | 电影模板或基础公式版本缺失、未发布、结构版本不兼容或内容损坏 |
 | `MOVIE_PRICING_PRODUCT_NOT_SELECTED` | `1_050_001_189` | 沿用 | 采购商或项目尚未开通该电影服务商品 |
@@ -406,7 +409,7 @@ flowchart LR
 | `MOVIE_PRICING_UNAVAILABLE` | `1_050_001_197` | **新增** | 电影商品当前定价不可用：`{}`（用于强要求可售的下单验价边界） |
 | `MOVIE_PRICING_AREA_NOT_FOUND` | `1_050_001_198` | **新增** | 所选座位价格区在排期分区中不存在 |
 
-所有上述新增错误码在 `RETRY_DIRECTIVES` 中登记为 `RetryDirective.DO_NOT_RETRY`。
+上述重编号及新增错误码（`1_050_001_195`～`1_050_001_202`）全部在 `RETRY_DIRECTIVES` 中显式登记为 `RetryDirective.DO_NOT_RETRY`，由 `SupplyChainErrorMappingTest` 校验全目录整数码唯一性与独立重试策略契约。
 
 ### 4.3 选品解耦与同事务基础公式写入
 
@@ -442,10 +445,11 @@ flowchart LR
 1. **两种单票原始值来源（均产出 `BigDecimal` 人民币元）**：
    - **模板规则来源**：`QLExpress 4`（`precise(true)`）分别执行 `distributionPriceExpression` 和 `salesPriceExpression`，仅接受数值结果转为 `BigDecimal`（拒绝字符串/布尔/`null`/`NaN`/`Infinity`）。
    - **项目基础公式来源**：Java 按动态五组配置 `DynamicPricingConfig`（JSON 字段结构与 §8 管理端契约同构）的 `distributionRule` / `salesRule` 实时计算：
-     - `DIRECT_MARKET_PRICE`：直接返回 `marketPrice`（元）；
+     - `DIRECT_MARKET_PRICE`：直接返回 `marketPrice`（元）。分销、销售基础公式的 `base`、`percentage`、`operator`、`operand` 均须省略或为 `null`。构造 `DynamicFormulaRule` 时，只要有一项非空（含数值零）即返回 `INVALID_RULE`，在配置进入版本 JSON 前拒绝无效原稿。
      - `CUSTOM`（`base = MARKET_PRICE`）：`baseYuan.multiply(percentage).divide(100)` 后按 `operator` 与 `operand` 运算（`DIVIDE` 固定 12 位小数 `HALF_UP`）。`percentage`（如 `95`）只除以一次 `100`，绝不重复换算。
+     - 为保证落入 `ancillary_config_json` 与 `pricing_config_json` 的配置在 MySQL `JSON` 列 `double` 存储下无损往返，`DynamicPricingConfig.FixedOperator` 对参数施加对称无损上界：`percentage` ∈ `(0, 100_000_000]`（最多 2 位小数）、`ADD/SUBTRACT` 的 `operand` ∈ `[0, 1_000_000_000]`（最多 2 位小数）、`MULTIPLY/DIVIDE` 的 `operand` ∈ `[0, 1_000_000]`（除法时严格大于 `0`，最多 4 位小数）。
 2. **动态场景独立纯金额计算器与舍入前负值强制拦截（不修改 `GenericPricingCalculator`）**：
-   - 在纯领域包 `tradecore.catalog.pricing.rule` 新增独立纯金额计算器 `DynamicPricingAmountCalculator` 及包内独立不可变值对象（`DynamicFormulaRule`、`DynamicServiceFeeRule`、`DynamicHideRule`、`DynamicTaxMetadata`、`DynamicPricingConfig` 等，JSON 字段与 §8 管理端契约完全同构），供电影及后续点餐/景区门票复用；**标准定价 `GenericPricingCalculator.java` 保持原封不动、一行不改**（卡券标品不受影响）；`T05`/`T10` 切换旧 `MoviePricingService` / `MoviePricingAdminController` 时，同步将电影侧算价与配置校验迁移至动态金额计算器。
+   - 在纯领域包 `tradecore.catalog.pricing.rule` 新增独立纯金额计算器 `DynamicPricingAmountCalculator` 及包内独立不可变值对象（`DynamicFormulaRule`、`DynamicServiceFeeRule`、`DynamicHideRule`、`DynamicTaxMetadata`、`DynamicPricingConfig` 等，JSON 字段与 §8 管理端契约完全同构），供电影及后续点餐复用；**标准定价 `GenericPricingCalculator.java` 保持原封不动、一行不改**（卡券标品不受影响）；`T05`/`T10` 切换旧 `MoviePricingService` / `MoviePricingAdminController` 时，同步将电影侧算价与配置校验迁移至动态金额计算器。
    - **必须先检查原始元值 `rawYuan.signum() < 0`**，若严格小于 0（例如 `-0.001` 元）直接抛出非法金额异常（映射为 `MOVIE_PRICING_EXECUTION_FAILED`），**严禁先 `HALF_UP` 舍入成 `0` 分后放行**。
    - 非负原始元值按 `rawYuan.movePointRight(2).setScale(0, RoundingMode.HALF_UP).longValueExact()` 转为精确 `long` 人民币分（防止超 `Long.MAX_VALUE` 静默溢出）。
    - 合法算出的 `0.00` 元（`0` 分）仍必须继续走供应成本依赖校验与利润隐藏判定。
@@ -457,7 +461,7 @@ flowchart LR
 调用金额计算器时，分区、原始价格对象、分区集合、当前生效配置和利润规则都是必需参数。参数或集合元素为空时抛出带参数说明的 `EXECUTION_FAILED`。可空的供应成本和成本型公式原始单价按下述业务状态处理。
 
 对本次请求的每个分区 `z ∈ zones`（`seatCount >= 1`）：
-1. 分区金额入口先校验 §3.3 的成本事实。负成本或去掉末尾零后超过两位小数的成本均为 `EXECUTION_FAILED`，适用于直接传入分区和整单调用。仅当 `supplyPrice` 为 `null` 或数值为零时按依赖缺失处理：
+1. 基础公式与模板的单区、整单入口均校验 §3.3 的价格事实。`marketPrice` 必填、非负，去掉末尾零后最多两位小数；违反任一条件即抛出 `EXECUTION_FAILED`，即使同时缺成本也按市场价错误处理。负成本或去掉末尾零后超过两位小数的成本同样为 `EXECUTION_FAILED`。市场价合法且 `supplyPrice` 为 `null` 或数值为零时按依赖缺失处理：
    - 成本型公式在依赖缺失时短路本区单价为 `null`；市场价公式仍可算出单价供内部诊断，但该区状态必为 `DEPENDENCY_MISSING`（`EFFECTIVE_SUPPLY_PRICE_MISSING` 或 `EFFECTIVE_SUPPLY_PRICE_ZERO`）。
 2. 单票先舍入到分：`distUnitCents = toCents(rawDistYuan)`、`salesUnitCents = toCents(rawSalesYuan)`（如 `10.005` 元 → `1001` 分，3 张 = `3003` 分即 `30.03` 元）。
 3. 本区小计：`zoneDistSubtotalCents = Math.multiplyExact(distUnitCents, seatCount)`、`zoneSalesSubtotalCents = Math.multiplyExact(salesUnitCents, seatCount)`。
@@ -539,6 +543,7 @@ flowchart LR
 | 方法与路径 | 权限表达式 | 变更类型 | 说明 |
 | --- | --- | --- | --- |
 | `GET /factors` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 返回电影场景的完整因子目录与各项编辑元数据 |
+| `GET /lookups/movie-skus` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 电影服务 SKU 只读搜索选单（固定 `productType=MOVIE`，仅返回启用 SKU/SPU 的 `skuCode` 与 `skuName`） |
 | `GET /templates` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 按 `buyerId`（必填）、`projectId`（可选）、`platformSpuId`（可选）查模板及表达式规则；取消项目必须有上级模板的前置 |
 | `GET /templates/{templateCode}` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 返回模板身份、`currentVersion`（可空）、`drafts` 与已发布版本索引 `publishedVersions` |
 | `GET /templates/{templateCode}/versions/{versionId}` | `MOVIE_PRICING_QUERY_EXPRESSION` | **新增** | 完整还原指定历史已发布版本或草稿的表达式规则、可视化配置与附属配置 |
@@ -553,7 +558,9 @@ flowchart LR
 
 **因子目录 `GET /factors`。** 无请求参数，返回 `CommonResult<List<FactorView>>`。完整返回 §3.3 的 18 项，按注册展示顺序；`code/name/type/scope/nullable/unit/operators/control/lookupType/enumValues` 全量返回（共 10 个固定键）。无单位为 `null`，非远程选择控件的 `lookupType` 为 `null`，无固定枚举为 `[]`。类型为 `STRING`、`LONG`、`DECIMAL`、`BOOLEAN`。控件类型封闭为四项：`TEXT`（单行文本）、`NUMBER`（按目录类型精确数值输入）、`SELECT`（静态闭合字典，使用有类型的 `value/label`）、`REMOTE_SELECT`（远程搜索/选择器，通过非空 `lookupType` 指示数据源类型，`enumValues` 恒为 `[]`）。电影场景下四个编码因子的映射固定为：`platformSkuCode` → `MOVIE_SKU`、`cityCode` → `CITY`、`cinemaCode` → `CINEMA`、`filmCode` → `FILM`；`IN / NOT_IN` 运算符下远程选择器支持多选并最终提交标准业务编码数组（1..50 项）。布尔及星期使用 `SELECT` 闭合字典；行政区、影片类型、制式与影厅名称保留 `TEXT` 原文输入；价格专用项的 `operators=[]`、`lookupType=null`，不能在条件选择器中出现。
 
-**管理端远程查找数据源边界（T10 / T12 协同）。** `GET /factors` 仅返回静态控件语义与 `lookupType` 标识，不附带城市/影院/影片全量数据。管理端前端按 `lookupType` 挂载搜索选择器：`MOVIE_SKU` 直接复用供应链已有管理端接口 `GET /supply-chain/products/skus?productType=MOVIE`；`CITY`、`CINEMA`、`FILM` 在 `T10` 管理端接口接线时由供应链经显式注册的电影只读 RPC（如既有 `MovieBrowseApi` 或电影侧补充的只读主数据查询 RPC）提供带 `@PreAuthorize(MOVIE_PRICING_QUERY_EXPRESSION)` 的管理端选单接口，严禁供应链跨库直查 `movie_*` 表，也不得让管理端前端直连 ToC 开放接口。下例节选五个不同作用域与控件类型的条目。
+**管理端远程查找数据源边界（T10 / T12 协同）。** `GET /factors` 仅返回静态控件语义与 `lookupType` 标识，不附带城市/影院/影片/SKU 全量数据。管理端前端按 `lookupType` 挂载搜索选择器：
+- **`MOVIE_SKU` 选单契约（2026-11-25 修订）**：由于原有 `GET /supply-chain/products/skus` 受 `SupplyChainAdminPermissionService.canQueryPlatformSku` 约束（要求 `ADMIN` 或 `SUPPLIER_QUERY` / `BUYER_QUERY` / `PROJECT_QUERY` 之一，且响应包含全品类标品及 `supplyPriceCents`），仅有 `MOVIE_PRICING_QUERY` / `MOVIE_PRICING_UPDATE` 权限的电影定价运营账号无权访问。因此 `T10` 新增电影定价专属只读选单 `GET /supply-chain/movie/pricing/lookups/movie-skus`（`@PreAuthorize(MOVIE_PRICING_QUERY_EXPRESSION)`），接收可选分页/关键词参数 `keyword`（包含匹配电影 SKU/SPU 编码与名称）、`pageNo`（默认 `1`）、`pageSize`（默认 `20`，上限 `100`），后端固定按 `productType = "MOVIE"` 仅查询启用 SKU 与启用 SPU，返回 `CommonResult<PageResult<MovieSkuLookupItemView>>`（每项**仅含 `skuCode`、`skuName` 两个字段**，绝不返回非电影标品或供货价/成本）。
+- **`CITY`、`CINEMA`、`FILM` 选单契约**：在 `T10` 管理端接口接线时由供应链经显式注册的电影只读 RPC（如既有 `MovieBrowseApi` 或电影侧补充的只读主数据查询 RPC）提供带 `@PreAuthorize(MOVIE_PRICING_QUERY_EXPRESSION)` 的管理端选单接口，严禁供应链跨库直查 `movie_*` 表，也不得让管理端前端直连 ToC 开放接口。下例节选五个不同作用域与控件类型的条目。
 
 ```json
 {
@@ -706,7 +713,9 @@ flowchart LR
 
 **场次级宽事实（两个 RPC 同构）。** 批量接口放在 `data.schedules[]`，精确核价放在 `data`，均在 offers 外与 cityCode、cinemaCode、filmCode、showTime 同层返回 §3.3 的 11 个扩展字段，未知显式为 null；评分原值为 null 或 <=0 时统一透传 filmScore=null。platformSkuCode 与 quantity 由供应链装载，价格只放在 offers[].zones[]；不允许单个候选或单区覆盖条件。两个入口复用电影端的批量主数据查找、上海时区派生与场次归并。同一次装载对每个 showGroupId 构造一次条件快照，交易可按新快照复算。
 
-**同场多账号待确认口径。** `MovieScheduleConverter.create` 的分组键由影院、影片、归一后的厅名、开场时刻构成，未含 versionType，原始厅名也可能不同。建议以当前有效 LX 快票全体候选为范围，逐字段比较原串。hallName 或 versionType 缺失、空白或任一候选有分歧，仅该字段置 null；一致时原样返回。精确核价即使只返回所选候选的价格，也从同组全体有效 LX 快票得到相同的条件事实。必填编码相互冲突按损坏事实处理。举例：两候选分别为“国语2D”“国语3D”时，两个接口的 versionType 均为 null，版本条件在所有分区均不命中。
+**同场多账号归并口径（2026-11-25 已确认）。** `MovieScheduleConverter.create` 的分组键由影院、影片、归一后的厅名、开场时刻构成，未含 `versionType`，原始厅名也可能不同。两条内部价格事实 RPC 统一以当前有效 LX 快票全体候选为范围，逐字段比较原串：`hallName` 或 `versionType` 缺失、空白或任一候选有分歧时，仅该字段置 `null`；全部一致时原样返回。精确核价（`POST /rpc-api/movie/pricing-facts/schedule/zones`）即使只返回所选候选的价格，也必须从同组全体有效 LX 快票得到完全相同的条件事实；必填编码相互冲突按损坏事实处理。
+
+**共用验收场景（`T09` / `T11` / `H01`）**。同一逻辑场次的两个有效 LX 账号分别返回“国语2D”和“国语3D”时，批量场次列表与精确分区核价两条 RPC 都返回 `versionType = null`。用两端各自的事实分别试算同一条规则，结果须一致。单条件 VISUAL 规则 `versionType NE "IMAX"` 因可空保护未命中。手写规则按 §3.4 的表达式求值；同一事实下，`versionType == null` 和 `versionType != "IMAX"` 各自命中，`versionType != null && versionType != "IMAX"` 未命中。
 
 **LX 渠道 Mongo `cinema_schedule` → 内部价格事实映射规则**
 
@@ -1964,13 +1973,13 @@ flowchart LR
 | `tradecore/catalog/movie/MoviePricingModels.java` | `RegionType`、`RegionRule`、`NationalCommand`、旧强绑定全国配置的 `ResolvedPricing` 与单区 `PreviewCommand/PreviewResult` | `T05` / `T10` |
 | `tradecore/catalog/dal/dataobject/MoviePricingRuleDO.java` | 标废弃后整文件删除（旧区域规则已从 `073` 移除，因 `MoviePricingService` 在 `T05` 切换前仍依赖，先标 `@Deprecated(forRemoval = true)`） | `T02 标废弃 / T05 物理删除` |
 | `tradecore/catalog/dal/mysql/MoviePricingRuleMapper.java` | 标废弃后整文件删除（旧区域规则已从 `073` 移除，因 `MoviePricingService` 在 `T05` 切换前仍依赖，先标 `@Deprecated(forRemoval = true)`） | `T02 标废弃 / T05 物理删除` |
-| `error/SupplyChainErrorCodeConstants.java` | 删除不再触发的 `MOVIE_PRICING_PARENT_REQUIRED`（`1_050_001_183`）及其 `RETRY_DIRECTIVES` 条目 | `T08` |
+| `error/SupplyChainErrorCodeConstants.java` | 删除不再触发的 `MOVIE_PRICING_PARENT_REQUIRED`（`1_050_001_183`）常量；**保留** `RETRY_DIRECTIVES` 中归属 `SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT` 的 `1_050_001_183` 条目 | `T08` |
 
 ### 9.2 需改造替换的供应链与电影后端代码
 
 | 文件 | 改造要点 | 对应任务 |
 | --- | --- | --- |
-| `tradecore/catalog/pricing/rule/`（新增 `DynamicPricingAmountCalculator` 及配套纯值对象） | **零修改 `GenericPricingCalculator.java`**；在纯领域包独立实现两种单价来源、舍入前负值校验、单区/跨区汇总防溢出、整单一次服务费与逐区利润隐藏，供电影及后续点餐/景区复用 | `T04` |
+| `tradecore/catalog/pricing/rule/`（新增 `DynamicPricingAmountCalculator` 及配套纯值对象） | **零修改 `GenericPricingCalculator.java`**；在纯领域包独立实现两种单价来源、舍入前负值校验、单区/跨区汇总防溢出、整单一次服务费与逐区利润隐藏，供电影及后续点餐复用 | `T04` |
 | `tradecore/catalog/application/BuyerProductSelectionBatchTransactionalWorker.java` | 仅调整既有电影 `isMovieSku` 隔离分支，严禁修改卡券/标品分支：删除 `moviePricingService.onBuyerProductSelected(...)`；电影行若传 `pricingOverrides` 直接拒绝 `MOVIE_PRICING_USE_TEMPLATE`，纯选品直接落 `BuyerProductDO` | `T08` |
 | `tradecore/catalog/application/ProjectListingCommandService.java` | 仅调整既有电影 `isMovieSku` 隔离分支，严禁修改卡券/标品分支：删除 `requireBuyerTemplate` 强制循环与 `onProjectProductSelected`；`ListingLine` 新增可选 `movieBasePricing` 同事务落库基础公式；拒绝电影行传旧 `pricingOverrides` | `T08` |
 | `interfaceapi/admin/BuyerAdminController.java`、`ProjectAdminController.java` | 清理旧注释中“选品生成采购商模板/复制上级模板”表述；`ProjectProductItemReqVO` 新增可选 `movieBasePricing` | `T08` / `T10` |

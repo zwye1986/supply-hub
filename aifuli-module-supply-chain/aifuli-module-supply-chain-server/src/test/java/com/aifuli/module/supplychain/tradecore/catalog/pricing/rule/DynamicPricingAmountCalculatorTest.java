@@ -156,6 +156,29 @@ class DynamicPricingAmountCalculatorTest {
         assertExecutionFailureWithContext(() -> calculateBaseOrder(List.of(zone), config), "供应成本");
     }
 
+    /** 模板单区及整单都要拒绝非法市场价，成本缺失或为零也不能掩盖市场价错误。 */
+    @ParameterizedTest
+    @CsvSource(nullValues = "缺", value = {"缺, 1", "-1, 1", "1.001, 1", "-1, 缺", "1.001, 0"})
+    void rejectsInvalidMarketPriceBeforeCostDependency(String market, String cost) {
+        // 使用合法的原始单价，确保错误只来自分区事实。
+        var zone = zone("普通", 1, market, cost);
+        var raw = new ZonePrice(zone, BigDecimal.TWO, BigDecimal.TWO);
+        var config = new DynamicPricingConfig(DIRECT, DIRECT, ONE_PERCENT, NO_THRESHOLD, TAX);
+        assertExecutionFailureWithContext(() -> calculateZone(raw, NO_THRESHOLD), "市场价");
+        assertExecutionFailureWithContext(() -> calculateOrder(List.of(raw), config.ancillaryConfig()), "市场价");
+        assertExecutionFailureWithContext(() -> calculateBaseZone(zone, config), "市场价");
+        assertExecutionFailureWithContext(() -> calculateBaseOrder(List.of(zone), config), "市场价");
+    }
+
+    /** 零市场价和带末尾零的整分市场价均可用于模板结算。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"0.000", "1.2300"})
+    void acceptsMarketPricesRepresentableInCents(String market) {
+        var raw = new ZonePrice(zone("普通", 1, market, "1"), BigDecimal.TWO, BigDecimal.TWO);
+        assertThat(calculateZone(raw, NO_THRESHOLD).zoneStatus()).isEqualTo(Status.READY);
+        assertThat(calculateOrder(List.of(raw), terms(ONE_PERCENT, NO_THRESHOLD)).pricingStatus()).isEqualTo(Status.READY);
+    }
+
     /** 额外的十进制末尾零不影响成本精度，真实零成本仍走缺依赖状态。 */
     @Test
     void acceptsSupplyPricesWithInsignificantTrailingZeros() {
@@ -235,17 +258,47 @@ class DynamicPricingAmountCalculatorTest {
         assertExecutionFailure(() -> calculateOrder(List.of(), terms(ONE_PERCENT, NO_THRESHOLD)));
     }
 
-    /** 校验发布配置的模式、不可为零的除数、百分数精度、阈值、服务费文案及快照结构。 */
+    /** 直接市场价只接受模式本身，回归会在版本 JSON 中丢失一分钱的原始固定金额。 */
+    @ParameterizedTest
+    @CsvSource({
+            "MARKET_PRICE,,,",
+            ",100,,",
+            ",,ADD,",
+            ",,,0",
+            ",,,140737488355328.01"
+    })
+    void rejectsExtraDirectMarketPriceParameters(PriceBase base, BigDecimal percentage,
+                                                FixedOperator operator, BigDecimal operand) {
+        // 每次只提供一个多余字段，断言在构造配置时就收到规则错误。
+        assertInvalid(() -> new DynamicFormulaRule(PriceMode.DIRECT_MARKET_PRICE, base, percentage, operator, operand));
+    }
+
+    /** 校验发布配置的模式、不可为零的除数、百分数与固定值无损上界及精度、阈值、服务费文案及快照结构。 */
     @Test
     void rejectsIncompleteOrInvalidConfiguration() {
         assertInvalid(() -> new DynamicFormulaRule(null, null, null, null, null));
         assertInvalid(() -> new DynamicFormulaRule(PriceMode.CUSTOM, null, BigDecimal.ONE, FixedOperator.ADD, BigDecimal.ZERO));
         assertInvalid(() -> formula("100", FixedOperator.DIVIDE, "0"));
         assertInvalid(() -> formula("0.001", FixedOperator.ADD, "0"));
+        assertInvalid(() -> formula("100000000.01", FixedOperator.ADD, "0"));
+        assertInvalid(() -> formula("100", FixedOperator.ADD, "140737488355328.01"));
+        assertInvalid(() -> formula("100", FixedOperator.SUBTRACT, "1000000000.01"));
+        assertInvalid(() -> formula("100", FixedOperator.MULTIPLY, "1000000.0001"));
+        assertInvalid(() -> formula("100", FixedOperator.DIVIDE, "1000001"));
         assertInvalid(() -> new DynamicHideRule(null, new BigDecimal("100.01")));
         assertInvalid(() -> new DynamicServiceFeeRule(BigDecimal.ONE, FixedOperator.ADD, BigDecimal.ZERO, false, null));
+        assertInvalid(() -> new DynamicServiceFeeRule(new BigDecimal("100000000.01"), FixedOperator.ADD, BigDecimal.ZERO, true, null));
         assertInvalid(() -> new DynamicTaxMetadata(false, "RATE_6", "税率"));
         assertInvalid(() -> new DynamicAncillaryConfig(2, ONE_PERCENT, NO_THRESHOLD, TAX));
+
+        // 无损上界内最大精度值应允许构造
+        var maxConfig = new DynamicPricingConfig(
+                formula("99999999.99", FixedOperator.ADD, "999999999.99"),
+                formula("99999999.99", FixedOperator.MULTIPLY, "999999.9999"),
+                new DynamicServiceFeeRule(FixedOperator.MAX_PERCENTAGE, FixedOperator.ADD, FixedOperator.MAX_AMOUNT_OPERAND, true, null),
+                new DynamicHideRule(new BigDecimal("99.99"), new BigDecimal("100")),
+                TAX);
+        assertThat(maxConfig.distributionRule().operand()).isEqualByComparingTo("999999999.99");
     }
 
     /** 构造本次发布的三组附属快照。 */
@@ -258,9 +311,10 @@ class DynamicPricingAmountCalculatorTest {
         return new DynamicFormulaRule(PriceMode.CUSTOM, PriceBase.MARKET_PRICE, new BigDecimal(percent), operator, new BigDecimal(operand));
     }
 
-    /** 构造人民币元事实，供应成本未知时保留空值。 */
+    /** 构造人民币元事实，保留空值以覆盖市场价缺失与成本未知两种语义。 */
     private static Zone zone(String area, long count, String market, String cost) {
-        return new Zone(area, count, new BigDecimal(market), cost == null ? null : new BigDecimal(cost), "同源供给");
+        return new Zone(area, count, market == null ? null : new BigDecimal(market),
+                cost == null ? null : new BigDecimal(cost), "同源供给");
     }
 
     /** 错误种类直接供 T07 映射业务错误码。 */
