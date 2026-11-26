@@ -178,6 +178,8 @@ items必需字段：`product_id`、`product_name`、`currency`、`unit_price_fen
 | MANUAL、金额不符、资产残缺、状态互相矛盾、IDEMPOTENCY_CONFLICT | MANUAL_REQUIRED | 保存观察、阻止新增交付，进入原单核实 |
 | 认证/验签错误、旧511/512等无新协议事实的返回 | 不作为REJECTED | 确定未发出创建时可停止待运维；已有发送可能时查原单/人工核实 |
 
+人工核实收到与请求外单绑定、协议版本正确且 `order=null` 的 `NOT_FOUND` 时，动作历史通过 `externalSupplierStatus` 保留该观察，动作仍为 `UNKNOWN`。通信未知不设置该观察，两个场景均保留预占并允许再次核实。
+
 **已确认的资金关闭规则：最终失败且卡管已全额退款到账后，中台才自动释放采购商预占。** “到账”指原扣款已退回中台在卡管的同一机构余额，并有已提交的退款流水，不是提现至银行，也不是退款任务已受理。中台以绑定原单的可信查询事实验证全额退回，不能仅凭机构总余额变化认定退款；REFUND_PENDING继续查询，超时转人工仍保留预占。未扣款的REJECTED按上表直接释放，不等待不存在的退款。
 
 ## 5. 卡管必须有持久的唯一身份和履约关闭边界
@@ -366,7 +368,7 @@ Operation已有 `executionGeneration`、`executionLeaseUntil`、`recoveryCount`�
 | --- | --- |
 | CARD_CODE_SECRET | 根据商品契约提供卡号和/或卡密；不得把缺卡密的双字段商品当作成功 |
 | VOUCHER_CODE | 完整券码；不通过字段有值就假定无需额外核销凭证 |
-| VOUCHER_URL | 完整链接；不拼接或截断带签名参数的URL，不主动访问链接 |
+| VOUCHER_URL | 完整 HTTP(S) 链接，scheme 不区分大小写；带签名参数的 URL 原样保存和交付，不主动访问链接 |
 
 新增卡管封闭payload schema及codec。适配器严格解析后交给领域资产持久化入口执行既有信封加密、指纹和AAD绑定；禁止适配器访问资产DAL。新增明确的payload类型判别，不再把所有protectedPayload都送进 `persistHuashengAsset`；历史华昇分支行为保持不变。
 

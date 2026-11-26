@@ -78,7 +78,11 @@ public final class CardshopProtocol {
             require(result != null && result.isObject() && VERSION.equals(text(result,"protocol_version"))
                     && ticket.billno().equals(text(result,"out_order_sn")));
             String resultCode = text(result,"result_code");
-            if ("NOT_FOUND".equals(resultCode)) { require(result.has("order") && result.get("order").isNull()); return unknown(); }
+            if (RESULT_NOT_FOUND.equals(resultCode)) {
+                require(result.has("order") && result.get("order").isNull());
+                return OperationOutcome.builder().outcomeClass(OperationOutcomeClass.RESULT_UNKNOWN)
+                        .externalErrorCode(RESULT_NOT_FOUND).build();
+            }
             require("OK".equals(resultCode));
             var order = result.get("order");
             require(order != null && order.isObject() && VERSION.equals(text(order,"protocol_version"))

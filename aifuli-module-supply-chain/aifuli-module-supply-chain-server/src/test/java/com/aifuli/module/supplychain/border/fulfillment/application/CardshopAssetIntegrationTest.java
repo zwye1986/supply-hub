@@ -108,7 +108,7 @@ class CardshopAssetIntegrationTest {
             assertThat(result.getVoucherUrl())
                     .isEqualTo(
                             type.equals("VOUCHER_URL")
-                                    ? "https://example.invalid/redeem?a=1&sig=a%2Bb%3D"
+                                    ? "HTTPS://example.invalid/redeem?a=1&sig=a%2Bb%3D"
                                     : null);
             assertThat(result.getValidUntil().toInstant())
                     .isEqualTo(java.time.Instant.parse("2099-11-13T15:59:59Z"));
@@ -239,7 +239,7 @@ class CardshopAssetIntegrationTest {
             }
             case "VOUCHER_CODE" -> a.put("voucher_code", " SYNTHETIC-003 \n");
             case "VOUCHER_URL" ->
-                    a.put("voucher_url", "https://example.invalid/redeem?a=1&sig=a%2Bb%3D");
+                    a.put("voucher_url", "HTTPS://example.invalid/redeem?a=1&sig=a%2Bb%3D");
         }
         // 公共协议入口构造事实，而非在测试中伪造领域投影。
         ObjectNode order =

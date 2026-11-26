@@ -221,7 +221,7 @@ public final class CardshopAssetCodec {
                     absent(a, "card_code", "card_secret", "voucher_code");
                     var uri = java.net.URI.create(text(a, "voucher_url"));
                     check(
-                            Set.of("http", "https").contains(uri.getScheme())
+                            ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
                                     && uri.getHost() != null);
                 }
                 default -> throw new IllegalArgumentException(INVALID);

@@ -184,6 +184,9 @@ public class CardshopCaseService {
                 action.setEvidenceCiphertext(encrypted.ciphertext()); action.setExternalSupplierStatus(fact.state());
             } catch (java.io.IOException failure) { throw new IllegalStateException("卡管核实证据加密失败", failure); }
             finally { if (bytes != null) Arrays.fill(bytes, (byte) 0); }
+        } else if (CardshopOrderFact.RESULT_NOT_FOUND.equals(outcome.externalErrorCode())) {
+            // 明确查无原单只作为本次动作观察，不能据此结案或释放预占。见详细设计 §4.5。
+            action.setExternalSupplierStatus(CardshopOrderFact.RESULT_NOT_FOUND);
         }
         action.setVerifyConclusion(result);
         var op = operations.selectById(ctx.locked().operation().getId());

@@ -104,7 +104,7 @@ class CardshopProtocolTest {
     @Test void voucherCodeAndUrlKeepOriginalValueAndExplicitUnknownValidity() throws Exception {
         for (var type : Map.of("VOUCHER_CODE","voucher_code","VOUCHER_URL","voucher_url").entrySet()) {
             var body = success(); var asset = (ObjectNode)body.get("order").get("assets").get(0);
-            String original = type.getKey().equals("VOUCHER_URL")?"https://example.invalid/redeem?x=A%2FB&y=+":"  voucher-原值  ";
+            String original = type.getKey().equals("VOUCHER_URL")?"HTTPS://example.invalid/redeem?x=A%2FB&y=+":"  voucher-原值  ";
             asset.put("asset_type",type.getKey()).putNull("card_code").putNull("card_secret")
                     .putNull("voucher_code").putNull("voucher_url").put(type.getValue(),original)
                     .put("validity_unknown",true).putNull("valid_until");
@@ -119,6 +119,17 @@ class CardshopProtocolTest {
             assertThat(protocol.parse(ticket(),body).outcomeClass()).isEqualTo(OperationOutcomeClass.MANUAL_REQUIRED);
         }
     }
+    @Test void boundNotFoundPreservesSupplierResultWithoutAuthorizingClosure() {
+        var body = json.createObjectNode().put("protocol_version", "1").put("out_order_sn", ticket().billno())
+                .put("result_code", "NOT_FOUND").putNull("order");
+        var result = protocol.parse(ticket(), body);
+        assertThat(result.outcomeClass()).isEqualTo(OperationOutcomeClass.RESULT_UNKNOWN);
+        assertThat(result.externalErrorCode()).isEqualTo("NOT_FOUND");
+        assertThat(CardshopProtocol.unknown().externalErrorCode()).isNull();
+        body.put("out_order_sn", "OTHER");
+        assertThat(protocol.parse(ticket(), body).externalErrorCode()).isNull();
+    }
+
     @Test void encryptedEnvelopeUsesEcbAndRejectsMalformedPayloadWithoutLeakingIt() throws Exception {
         String text = json.writeValueAsString(success());
         var cipher = javax.crypto.Cipher.getInstance("AES/ECB/PKCS5Padding");

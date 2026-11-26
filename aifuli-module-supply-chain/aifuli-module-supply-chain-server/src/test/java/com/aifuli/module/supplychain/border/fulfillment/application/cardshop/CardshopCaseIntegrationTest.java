@@ -97,6 +97,30 @@ class CardshopCaseIntegrationTest {
         assertThat(serialized.has("cardshop")).isFalse();
     }
 
+    @Test void notFoundAndTransportUnknownRemainDistinctInActionHistory() {
+        var f = manual(); stubTicket(f);
+        var executor = db.context.getBean(OperationExecutorPort.class);
+        var service = adminContext.getBean(CardshopCaseService.class);
+        when(executor.execute(org.mockito.ArgumentMatchers.any())).thenReturn(
+                OperationOutcome.builder().outcomeClass(OperationOutcomeClass.RESULT_UNKNOWN)
+                        .externalErrorCode("NOT_FOUND").build(),
+                OperationOutcome.builder().outcomeClass(OperationOutcomeClass.RESULT_UNKNOWN).build());
+        var missing = submit(f, "MISSING-");
+        service.execute(missing.actionNo(), null);
+        var unknown = submit(f, "UNKNOWN-");
+        service.execute(unknown.actionNo(), null);
+
+        var first = admin.getAction(caseNo(f), missing.actionNo());
+        var second = admin.getAction(caseNo(f), unknown.actionNo());
+        assertThat(first.executionStatus()).isEqualTo("UNKNOWN");
+        assertThat(first.externalSupplierStatus()).isEqualTo("NOT_FOUND");
+        assertThat(second.executionStatus()).isEqualTo("UNKNOWN");
+        assertThat(second.externalSupplierStatus()).isNull();
+        assertThat(db.amount(f, "remaining_amount")).isEqualTo(12000);
+        assertThat(db.amount(f, "released_amount")).isZero();
+        assertThat(admin.getCaseDetail(caseNo(f)).cardshop().canVerifyOriginalOrder()).isTrue();
+    }
+
     @Test void startedCrashExpiresWithoutSecondQueryAndLateResultCannotRelease() {
         var f = manual(); stubTicket(f);
         var action = submit(f, "CRASH-");
