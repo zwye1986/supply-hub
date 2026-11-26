@@ -209,10 +209,7 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
                 "sc_buyer_listing_version", "sc_buyer_listing")) {
             jdbc.update("DELETE FROM " + table);
         }
-        for (String table : List.of("sc_std_routing_rule_scope", "sc_std_routing_candidate", "sc_std_routing_rule",
-                "sc_supplier_routing_policy_version", "sc_supplier_routing_policy")) {
-            jdbc.update("DELETE FROM " + table);
-        }
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.resetPresetTimeline(jdbc);
         now = context.getBean(SupplyChainDatabaseClock.class).now();
         String suffix = Long.toString(++sequence);
         buyerCode = context.getBean(BuyerCommandService.class).createBuyer(new BuyerCommandService.CreateBuyerCommand(
@@ -643,6 +640,12 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
 
     @Test
     void projectListingRemovalAffectsOnlyItsOwnProjectAggregation() {
+        // 项目全部移除后仍须保留系统默认；普通 SKU 规则以成本门槛表达本夹具的无项目不可供给。
+        publishRules(List.of(fixed("RA" + sequence, supplier.getSupplierCode(), projectA.getProjectCode()),
+                fixed("RB" + sequence, supplier.getSupplierCode(), projectB.getProjectCode()),
+                new RoutingPolicyPublicationService.RuleDraft("NO_PROJECT", "无项目供给门槛", "AUTO", null,
+                        "ALL", List.of(), "ALL", List.of(), "ALL", List.of(), "ALL", List.of(),
+                        "SPECIFIED", List.of(skuCode), 1L, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of())));
         refresh(7L);
         Long projectBListing = projectListingMapper.selectByProjectAndBuyerProduct(
                 projectB.getId(), product.getId()).getId();
@@ -1015,17 +1018,15 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
 
     private RoutingPolicyPublicationService.RuleDraft fixed(String code, String supplier, String project) {
         return new RoutingPolicyPublicationService.RuleDraft(code, code, "FIXED", supplier,
-                "ALL", List.of(), project == null ? "ALL" : "SPECIFIED", project == null ? List.of() : List.of(project),
-                project == null ? "ALL" : "SPECIFIED", project == null ? List.of() : List.of("EQUITY_PRODUCT"),
-                "ALL", List.of(), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of());
+                "SPECIFIED", List.of(buyerCode), "SPECIFIED", List.of(project),
+                "SPECIFIED", List.of("EQUITY_PRODUCT"),
+                "SPECIFIED", List.of(), "SPECIFIED", List.of(skuCode), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of());
     }
 
     private void publishRules(List<RoutingPolicyPublicationService.RuleDraft> rules) {
         RoutingPolicyPublicationService publicationService = context.getBean(RoutingPolicyPublicationService.class);
-        var draft = publicationService.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
-                "REFRESH" + sequence, "刷新策略", "V1", now.minusMinutes(1), null, rules, 1L, 40, 30, 30));
-        publicationService.publish(new RoutingPolicyPublicationService.PublishCommand(draft.policyVersionId(), 0L,
-                "刷新夹具", 1L, "fixture", null, null));
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.publishSuccessor(
+                jdbc, publicationService, rules, jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
         sqlProbe.statements.clear();
     }
 
@@ -1059,6 +1060,7 @@ class BuyerSelectionCatalogRefreshIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class, ProductCatalogCommandService.class,
+            ProductCatalogQueryService.class,
             ProductCenterTestConfiguration.class, RoutingPolicyPublicationService.class,
             SupplierRoutingApplicationService.class, GenericBatchPricingService.class,
             BuyerListingPublicationService.class,

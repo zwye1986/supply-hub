@@ -81,10 +81,9 @@ class SupplyChainDatabaseLocalTimeMigrationIntegrationTest {
         // 046业务编码域2表、047项目应用凭证审计1表、048限频3表、049迁移覆盖门禁1表后，
         // 054 AD-3 凭据集/凭据项 2 表；053/055/056/057/058/059/060 仅加列/键不增表；
         // 061新增Outbox/Timer身份账本2表，063新增项目能力审计1表；
-        // 065发号域2表、066履约处置1表、068建议价状态1表，073电影定价3表；
-        // 072/074不增表，相对021增加31张（全量133张），全链到074共76个changeSet。
-        assertThat(businessTableCount(jdbc)).isEqualTo(businessTableCountBefore + 31);
-        assertThat(changeSetCount(jdbc)).isEqualTo(76L);
+        // 完整迁移含 141 张业务表，021 基线含 102 张。
+        assertThat(businessTableCount(jdbc)).isEqualTo(businessTableCountBefore + 39);
+        assertThat(changeSetCount(jdbc)).isEqualTo(78L);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID = '022-database-local-time'
                 """, Long.class)).isEqualTo(1L);
@@ -96,7 +95,7 @@ class SupplyChainDatabaseLocalTimeMigrationIntegrationTest {
         // 053/055/056/057/058/059 不加 datetime 列；060 valid_until 1列、061账本4列，
         // 062追加lease/deadline/send 3列；063项目能力审计1列，累计304列；
         // 065发号域3列、066履约处置4列（071补齐时区注释）、068建议价状态3列；
-        // 073电影定价5列、074人工命令完成时间1列，全量320列。
+        // 完整迁移的 DATETIME(3) 列均使用 Asia/Shanghai 注释约定。
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*)
                 FROM information_schema.COLUMNS
@@ -105,11 +104,11 @@ class SupplyChainDatabaseLocalTimeMigrationIntegrationTest {
                   AND DATA_TYPE = 'datetime'
                   AND DATETIME_PRECISION = 3
                   AND COLUMN_COMMENT LIKE '%Asia/Shanghai%'
-                """, Long.class)).isEqualTo(320L);
+                """, Long.class)).isEqualTo(348L);
 
         updateRemaining(dataSource);
 
-        assertThat(changeSetCount(jdbc)).isEqualTo(76L);
+        assertThat(changeSetCount(jdbc)).isEqualTo(78L);
         assertThat(brandCreatedAt(jdbc)).isEqualTo(SHANGHAI_WALL_TIME);
     }
 

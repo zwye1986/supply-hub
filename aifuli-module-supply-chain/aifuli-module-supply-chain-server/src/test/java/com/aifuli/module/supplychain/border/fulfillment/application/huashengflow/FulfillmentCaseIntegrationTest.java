@@ -1179,8 +1179,10 @@ class FulfillmentCaseIntegrationTest {
         successfulMissingAsset(); prepareRefulfillmentCatalog();
         var submitted = admin.refulfill(new FulfillmentCaseAdminService.RefulfillCommand(fixture.caseDo.getCaseNo(), id(),
                 0L, 1L, "重新采购", 7L, FulfillmentCaseAdminService.RefulfillMode.SAME_SUPPLIER));
-        assertThat(submitted.targetBOrderNo()).isNotBlank();
+        assertThat(submitted.targetBOrderNo()).matches("BO_[0-9]{24}");
         var next = context.getBean(BOrderMapper.class).selectById(submitted.targetBOrderId());
+        assertThat(next.getBillno()).matches("[0-9]{24}").isNotEqualTo(next.getBOrderNo().substring(3));
+        assertThat(next.getAttemptNo()).isEqualTo(2);
         var flow = context.getBean(HuashengFulfillmentLifecycle.class);
         String operationNo = submitted.targetOperationNo();
         for (var endpoint : List.of(HuashengStepFact.Endpoint.PLACE, HuashengStepFact.Endpoint.CONFIRM, HuashengStepFact.Endpoint.TAKE)) {
@@ -1255,7 +1257,12 @@ class FulfillmentCaseIntegrationTest {
         var candidate = new com.aifuli.module.supplychain.routing.domain.RoutingCandidate(0, catalog.supplier().getId(), catalog.supplier().getSupplierCode(),
                 "当前供给", offer.getOfferId(), offer.getId(), 200L, 1L, 9100L, "CNY", null, null, true, "CONFIRMED", List.of(), null, null, null, null);
         var route = new com.aifuli.module.supplychain.routing.application.SupplierRoutingApplicationService.RoutingSnapshot(1L, 2L, 3,
-                new byte[32], 4L, "CURRENT_RULE", new com.aifuli.module.supplychain.routing.domain.RoutingDecision(candidate, List.of(candidate), "SELECTED"));
+                new byte[32], 4L, "CURRENT_RULE",
+                new com.aifuli.module.supplychain.routing.domain.RoutingDecision(candidate, List.of(candidate), "SELECTED"),
+                now, "FIXTURE-SKU", "ALL", new com.aifuli.module.supplychain.routing.domain.RoutingSortConfig(
+                        com.aifuli.module.supplychain.routing.domain.RoutingStrategy.STABLE,
+                        com.aifuli.module.supplychain.routing.domain.RoutingStrategy.PRICE,
+                        com.aifuli.module.supplychain.routing.domain.RoutingStrategy.COMPOSITE, 50, 30, 20));
         when(context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader.class).readProject(any()))
                 .thenAnswer(call -> new com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader.ProjectEligibility(1L,
                         com.aifuli.module.supplychain.tradecore.catalog.application.SupplyQualification.CONFIRMED, route, List.of(), now, "fixture", null));
@@ -1315,7 +1322,8 @@ class FulfillmentCaseIntegrationTest {
                     if (repurchase) context.getBean(FulfillmentRefulfillmentLifecycle.class).switchAttempt(
                             new FulfillmentCaseAdminService.RefulfillCommand(fixture.caseDo.getCaseNo(), actionNo, 0L, 1L,
                                     "重新采购", 7L, FulfillmentCaseAdminService.RefulfillMode.SAME_SUPPLIER),
-                            "000000000000000000000099", "log-fixture");
+                            new com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService.PurchaseAttemptNumbers(
+                                    "000000000000000000000099", "BO_000000000000000000000100"), "log-fixture");
                     else admin.manualFailure(new FulfillmentCaseAdminService.ManualFailureCommand(fixture.caseDo.getCaseNo(),
                             actionNo, 0L, 1L, "线下确认", 7L));
                     assertThat(logs.list).isEmpty();
@@ -1532,9 +1540,10 @@ class FulfillmentCaseIntegrationTest {
         @Bean com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService numbers() {
             var numbers = mock(com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService.class);
             var sequence = new java.util.concurrent.atomic.AtomicLong();
-            when(numbers.prepare(any())).thenAnswer(call -> {
+            when(numbers.preparePurchaseAttempt()).thenAnswer(call -> {
                 assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-                return new com.aifuli.module.supplychain.infrastructure.identity.PreparedOrderNumbers(String.format("%024d", sequence.incrementAndGet()), null);
+                return new com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService.PurchaseAttemptNumbers(
+                        String.format("%024d", sequence.incrementAndGet()), String.format("BO_%024d", sequence.incrementAndGet()));
             });
             return numbers;
         }

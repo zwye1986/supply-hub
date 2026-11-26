@@ -843,6 +843,76 @@ public class SupplierOrderLifecycle {
         });
     }
 
+    /**
+     * 卡管编排内部的状态/资产/资金写入边界，调用者已在相同聚合事务核验租约、版本及订单级到账证据。
+     * 不开放HTTP/RPC调用；必须持有卡管checkpoint和当前代次，MANUAL仍保留活动尝试及预占。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#62-原单查询和崩溃恢复。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+            rollbackFor = Exception.class)
+    public void applyCardshopOutcome(String operationNo, OperationOutcome outcome, String traceId, long generation) {
+        var locked = frequencyLifecycle.lockForResult(operationNo);
+        if (locked == null || !Objects.equals(locked.operation().getCheckpointSchemaVersion(),
+                com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec.STORED_SCHEMA_VERSION)
+                || !Objects.equals(locked.operation().getExecutionGeneration(), generation)) {
+            throw new IllegalStateException("卡管结果资格失效");
+        }
+        var op = locked.operation(); var bo = locked.bOrder(); var req = locked.request(); var order = locked.order();
+        LocalDateTime now = databaseClock.now();
+        if (op.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode() || op.getStatus() == SupplierOrderOperationStatus.FAILED.getCode()) return;
+        if (outcome.externalOrderNo() != null && outcome.outcomeClass() != OperationOutcomeClass.MANUAL_REQUIRED) {
+            bo.setExternalOrderNo(outcome.externalOrderNo());
+        }
+        switch (outcome.outcomeClass()) {
+            case SUCCEEDED -> handleSucceeded(op, bo, req, order, outcome, traceId, now, true);
+            case REJECTED -> {
+                if (assetMapper.selectCount(new LambdaQueryWrapper<FulfillmentAssetDO>().eq(FulfillmentAssetDO::getBOrderId, bo.getId())) != 0) {
+                    throw new IllegalStateException("卡管已有交付资产不能释放预占");
+                }
+                handleRejected(op, bo, req, order, outcome, traceId, now, true);
+            }
+            case ACCEPTED -> handleAccepted(op, bo, outcome, now);
+            case RESULT_UNKNOWN -> handleResultUnknown(op, bo, outcome, now);
+            default -> {
+                handleManualOrOther(op, bo, req, order, outcome, traceId, now, true);
+                operationMapper.update(null, new LambdaUpdateWrapper<FulfillmentOperationDO>().eq(FulfillmentOperationDO::getId, op.getId())
+                        .set(FulfillmentOperationDO::getCompletedAt, null));
+            }
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                if (outcome.outcomeClass() == OperationOutcomeClass.RESULT_UNKNOWN || outcome.outcomeClass() == OperationOutcomeClass.ACCEPTED) {
+                    log.debug("[cardshopResult][卡管非终态观察提交] operationNo={}, result={}", operationNo, outcome.outcomeClass());
+                } else {
+                    log.info("[cardshopResult][卡管结果事务提交确认] operationNo={}, result={}", operationNo, outcome.outcomeClass());
+                }
+            }
+        });
+    }
+
+    /** 安全观察仅含订单状态、资金状态、版本及摘要；迟到结果也留审计，不序列化内部资产事实。 */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+            rollbackFor = Exception.class)
+    public void observeCardshopOutcome(String operationNo, OperationOutcome outcome, String traceId, boolean query) {
+        var locked = frequencyLifecycle.lockForResult(operationNo);
+        if (locked == null) return;
+        var now = databaseClock.now();
+        persistCallLog(locked.operation(), locked.bOrder(), outcome.callDigest(), now);
+        if (outcome.protocolFact() instanceof com.aifuli.module.supplychain.border.fulfillment.domain.CardshopOrderFact f) {
+            byte[] bytes;
+            try {
+                bytes = objectMapper.writeValueAsBytes(java.util.Arrays.asList(f.orderSn(), f.outOrderSn(), f.version(), f.state(),
+                        f.deliveryClosed(), f.deliveredQuantity(), f.chargeState(), f.chargedAmountFen(), f.refundedAmountFen(), f.paymentRecordId(), f.refundRecordId()));
+            } catch (java.io.IOException failure) { throw new IllegalStateException("卡管状态观察编码失败"); }
+            byte[] digest;
+            try { digest = hmacFingerprint.fingerprint("CARDSHOP_OBSERVATION", bytes); }
+            finally { Arrays.fill(bytes, (byte) 0); }
+            var safe = OperationOutcome.builder().outcomeClass(outcome.outcomeClass()).rawObservation(
+                    new RawObservationFact(query ? "QUERY_RESPONSE" : "CREATE_RESPONSE", f.orderSn(), f.state(), f.chargeState() + ":v" + f.version(), digest, null, now)).build();
+            persistObservation(locked.operation(), locked.bOrder(), safe, traceId, now);
+        }
+    }
+
     private boolean isHuasheng(FulfillmentOperationDO operation, OperationOutcome outcome) {
         if (operation != null) {
             String step = operation.getAdapterStepCode();
@@ -878,6 +948,12 @@ public class SupplierOrderLifecycle {
         }
         if (isHuasheng(operation, outcome)) {
             throw new IllegalStateException("华昇操作必须使用专用受控 permit 入口推进: operationNo=" + operationNo);
+        }
+        if (Objects.equals(operation.getCheckpointSchemaVersion(),
+                com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec.STORED_SCHEMA_VERSION)
+                || outcome.protocolFact() instanceof com.aifuli.module.supplychain.border.fulfillment.domain.CardshopOrderFact
+                || outcome.assets().stream().anyMatch(a -> a.protectedPayloadType() == OperationAssetFact.ProtectedPayloadType.CARDSHOP)) {
+            throw new IllegalStateException("卡管操作必须使用专用受控入口推进");
         }
         BOrderDO bOrder = locked != null ? locked.bOrder() : bOrderMapper.selectById(operation.getBOrderId());
         if (bOrder == null) {
@@ -1455,7 +1531,10 @@ public class SupplierOrderLifecycle {
         }
         for (OperationAssetFact assetFact : outcome.assets()) {
             if (assetFact.hasProtectedPayload()) {
-                persistHuashengAsset(bOrder, operation, request, assetFact, now);
+                switch (assetFact.protectedPayloadType()) {
+                    case CARDSHOP -> persistCardshopAsset(bOrder, operation, request, assetFact, now);
+                    case HUASHENG -> persistHuashengAsset(bOrder, operation, request, assetFact, now);
+                }
                 continue;
             }
             String assetNo = businessNoGenerator.next(BusinessNoPrefixes.FA);
@@ -1521,6 +1600,68 @@ public class SupplierOrderLifecycle {
             assetMapper.insert(assetDO);
             log.info("[供应商订单][lifecycle] 资产持久化成功 assetNo={}, bOrderNo={}, sequenceNo={}",
                     assetNo, bOrder.getBOrderNo(), assetFact.sequenceNo());
+        }
+    }
+
+    /**
+     * 卡管资产持久基础，不授予资金终结资格；调用者必须持有聚合事务及锁。
+     * 相同顺序号只接受完整事实重放，跨单凭证由既有HMAC唯一键拒绝，不覆盖旧密文。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#8-卡密须完整落库并能从中台标准接口取回。
+     */
+    private void persistCardshopAsset(BOrderDO bOrder, FulfillmentOperationDO operation,
+                                     FulfillmentRequestDO request, OperationAssetFact fact, LocalDateTime now) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("卡管资产持久化必须处于聚合事务内");
+        }
+        var codec = new com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopAssetCodec();
+        byte[] plaintext = codec.validate(fact);
+        byte[] fingerprintInput = null;
+        byte[] previousPlaintext = null;
+        byte[] previousCanonical = null;
+        try {
+            if (fact.validUntil() != null && !fact.validUntil().isAfter(now)) {
+                throw new IllegalArgumentException("卡管资产已过期");
+            }
+            fingerprintInput = codec.fingerprintInput(bOrder.getSupplierId(), fact);
+            byte[] fingerprint = hmacFingerprint.fingerprint("FULFILLMENT_ASSET", fingerprintInput);
+            byte[] aad = (bOrder.getId() + "|" + fact.sequenceNo() + "|" + fact.assetType()).getBytes(StandardCharsets.UTF_8);
+            FulfillmentAssetDO previous = assetMapper.selectOne(new LambdaQueryWrapper<FulfillmentAssetDO>()
+                    .eq(FulfillmentAssetDO::getBOrderId, bOrder.getId())
+                    .eq(FulfillmentAssetDO::getSequenceNo, fact.sequenceNo()));
+            if (previous != null) {
+                boolean same = Objects.equals(previous.getOperationId(), operation.getId())
+                        && Objects.equals(previous.getFulfillmentRequestId(), request.getId())
+                        && Objects.equals(previous.getSupplierId(), bOrder.getSupplierId())
+                        && Objects.equals(previous.getBuyerId(), request.getBuyerId())
+                        && Objects.equals(previous.getAssetType(), fact.assetType())
+                        && Objects.equals(previous.getUnitQuantity(), 1L)
+                        && Objects.equals(previous.getExternalAssetId(), fact.externalAssetId())
+                        && previous.getExternalProductId() == null
+                        && Objects.equals(previous.getValidFrom(), fact.validFrom())
+                        && Objects.equals(previous.getValidUntil(), fact.validUntil())
+                        && Arrays.equals(previous.getFingerprint(), fingerprint);
+                if (!same) throw new IllegalStateException("卡管资产事实冲突");
+                previousPlaintext = envelopeCrypto.decrypt(previous.getEncryptedPayload(), previous.getKeyVersion(), aad);
+                try { previousCanonical = codec.validateStoredPayload(fact, previousPlaintext); }
+                catch (IllegalArgumentException invalid) { throw new IllegalStateException("卡管资产事实冲突"); }
+                if (!MessageDigest.isEqual(plaintext, previousCanonical)) throw new IllegalStateException("卡管资产事实冲突");
+                return;
+            }
+            var encrypted = envelopeCrypto.encrypt(plaintext, aad);
+            assetMapper.insert(FulfillmentAssetDO.builder()
+                    .assetNo(businessNoGenerator.next(BusinessNoPrefixes.FA)).fulfillmentRequestId(request.getId())
+                    .bOrderId(bOrder.getId()).operationId(operation.getId()).supplierId(bOrder.getSupplierId())
+                    .buyerId(request.getBuyerId()).sequenceNo(fact.sequenceNo()).unitQuantity(1L).assetType(fact.assetType())
+                    .externalAssetId(fact.externalAssetId()).validFrom(fact.validFrom()).validUntil(fact.validUntil())
+                    .encryptedPayload(encrypted.ciphertext()).maskedValue("****").fingerprint(fingerprint)
+                    .keyVersion(encrypted.keyVersion()).lifecycleStatus(FulfillmentAssetStatus.AVAILABLE.getCode())
+                    .version(0L).createdAt(now).updatedAt(now).build());
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
+            if (fingerprintInput != null) Arrays.fill(fingerprintInput, (byte) 0);
+            if (previousPlaintext != null) Arrays.fill(previousPlaintext, (byte) 0);
+            if (previousCanonical != null) Arrays.fill(previousCanonical, (byte) 0);
         }
     }
 

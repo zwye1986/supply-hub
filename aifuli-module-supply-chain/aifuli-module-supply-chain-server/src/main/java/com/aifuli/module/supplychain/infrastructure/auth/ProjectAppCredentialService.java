@@ -95,6 +95,13 @@ public class ProjectAppCredentialService {
         return authenticateWithPolicy(appId, keyVersion, ProjectAuthOperations.ProjectStatePolicy.ACTIVE_ONLY);
     }
 
+    /** 仅供不携带keyVersion的独立协议使用，固定CURRENT版本，不回退HMAC或尝试其他密钥。 */
+    public AuthenticatedApp authenticateCurrent(String appId) {
+        Integer currentVersion = credentialMapper.selectCurrentKeyVersion(appId);
+        if (currentVersion == null) throw exception(BUYER_AUTH_INVALID);
+        return authenticate(appId, currentVersion);
+    }
+
     /**
      * 按服务端不可变注册表的操作授权项目状态；调用方只能传操作码，不能声明放宽策略。
      * 应用启用、密钥状态、有效窗口和解密链保持相同顺序，能力仍在签名成功后单独校验。

@@ -111,19 +111,20 @@ class OrderNoRedisIntegrationTest {
       assertThat(client.getBucket(key, StringCodec.INSTANCE).get()).isEqualTo(value);
     }
     client.getKeys().delete(key);
-    assertThat(redis.consume(key, s, 0, 3, TIMEOUT).status())
+    assertThat(redis.consume(key, s, 0, 4, TIMEOUT).status())
         .isEqualTo(OrderNoRedisOperations.Status.INVALID);
     assertThat(client.getKeys().count()).isZero();
   }
 
-  @Test
-  void luaPairCapacityDoesNotPartiallyConsume() {
-    var s = segment(3);
+  @org.junit.jupiter.params.ParameterizedTest
+  @org.junit.jupiter.params.provider.ValueSource(ints = {4, 5})
+  void luaTripleCapacityDoesNotPartiallyConsume(int end) {
+    var s = segment(end);
     String key = "test:{capacity}:cursor";
-    assertThat(redis.consume(key, s, 0, 2, TIMEOUT).endValue()).isEqualTo(2);
-    assertThat(redis.consume(key, s, 2, 2, TIMEOUT).status())
+    assertThat(redis.consume(key, s, 0, 3, TIMEOUT).endValue()).isEqualTo(3);
+    assertThat(redis.consume(key, s, 3, 3, TIMEOUT).status())
         .isEqualTo(OrderNoRedisOperations.Status.EXHAUSTED);
-    assertThat(client.getBucket(key, StringCodec.INSTANCE).get()).isEqualTo("2");
+    assertThat(client.getBucket(key, StringCodec.INSTANCE).get()).isEqualTo("3");
   }
 
   @Test
@@ -136,19 +137,21 @@ class OrderNoRedisIntegrationTest {
   }
 
   @Test
-  void fiveHundredPairsPerformOneDatabaseReserve() throws Exception {
+  void threeHundredThirtyThreeTriplesPerformOneDatabaseReserve() throws Exception {
     var a = db.allocator(redis, 1000);
     var values = new HashSet<String>();
-    var first = a.prepare(OrderNoPurpose.ORDER_AND_BILL);
+    var first = a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
     values.add(first.orderNo()); values.add(first.billno());
+    values.add(first.bOrderNo().substring(BusinessNoPrefixes.BO.length()));
     org.mockito.Mockito.verify(db.ds, org.mockito.Mockito.atLeastOnce()).getConnection();
     org.mockito.Mockito.clearInvocations(db.ds);
-    for (int i = 1; i < 500; i++) {
-      var n = a.prepare(OrderNoPurpose.ORDER_AND_BILL);
+    for (int i = 1; i < 333; i++) {
+      var n = a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
       values.add(n.orderNo());
       values.add(n.billno());
+      values.add(n.bOrderNo().substring(BusinessNoPrefixes.BO.length()));
     }
-    assertThat(values).hasSize(1000);
+    assertThat(values).hasSize(999);
     org.mockito.Mockito.verify(db.ds, org.mockito.Mockito.never()).getConnection();
     assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM sc_order_no_segment", Integer.class))
         .isEqualTo(1);
@@ -173,15 +176,22 @@ class OrderNoRedisIntegrationTest {
                             gate.await();
                             var values = new ArrayList<String>();
                             for (int j = 0; j < 30; j++) {
+                              if (j % 3 == 0) {
+                                values.add(allocators.get(i % 3).prepareBuyerOrderNo()
+                                    .substring(BusinessNoPrefixes.PO.length()));
+                                continue;
+                              }
                               var n =
                                   allocators
                                       .get(i % 3)
                                       .prepare(
                                           j % 2 == 0
                                               ? OrderNoPurpose.ORDER_ONLY
-                                              : OrderNoPurpose.ORDER_AND_BILL);
+                                              : OrderNoPurpose.STANDARD_FULFILLMENT);
                               values.add(n.orderNo());
                               if (n.billno() != null) values.add(n.billno());
+                              if (n.bOrderNo() != null)
+                                values.add(n.bOrderNo().substring(BusinessNoPrefixes.BO.length()));
                             }
                             return (List<String>) values;
                           }))
@@ -189,7 +199,7 @@ class OrderNoRedisIntegrationTest {
       gate.countDown();
       var values = new ArrayList<String>();
       for (var f : futures) values.addAll(f.get(30, TimeUnit.SECONDS));
-      assertThat(values).hasSize(540).doesNotHaveDuplicates();
+      assertThat(values).hasSize(600).doesNotHaveDuplicates();
       assertThat(
               db.jdbc.queryForObject(
                   "SELECT COUNT(DISTINCT owner_id) FROM sc_order_no_segment", Integer.class))
@@ -200,9 +210,9 @@ class OrderNoRedisIntegrationTest {
   @Test
   void allocatorCursorDeletionAndRestartNeverReissue() {
     var a = db.allocator(redis, 10);
-    assertThat(a.prepare(OrderNoPurpose.ORDER_AND_BILL).billno()).endsWith("00000002");
+    assertThat(a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT).billno()).endsWith("00000002");
     client.getKeys().flushdb();
-    assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000003");
+    assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000004");
     var b = db.allocator(redis, 10);
     assertThat(b.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000011");
     assertThat(
@@ -228,7 +238,7 @@ class OrderNoRedisIntegrationTest {
           }
         };
     var a = db.allocator(lossy, 10);
-    assertThatThrownBy(() -> a.prepare(OrderNoPurpose.ORDER_AND_BILL))
+    assertThatThrownBy(() -> a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT))
         .hasMessageContaining("response lost");
     assertThat(
             client
@@ -236,8 +246,8 @@ class OrderNoRedisIntegrationTest {
                 .getKeysStream()
                 .map(k -> client.getBucket(k, StringCodec.INSTANCE).get())
                 .toList())
-        .containsExactly("2");
-    assertThat(a.prepare(OrderNoPurpose.ORDER_AND_BILL).orderNo()).endsWith("00000011");
+        .containsExactly("3");
+    assertThat(a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT).orderNo()).endsWith("00000011");
     assertThat(db.jdbc.queryForObject("SELECT COUNT(*) FROM sc_order_no_segment", Integer.class))
         .isEqualTo(2);
   }

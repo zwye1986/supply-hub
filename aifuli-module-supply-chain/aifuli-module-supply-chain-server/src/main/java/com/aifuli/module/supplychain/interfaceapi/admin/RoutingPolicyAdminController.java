@@ -3,7 +3,6 @@ package com.aifuli.module.supplychain.interfaceapi.admin;
 import com.aifuli.framework.common.pojo.CommonResult;
 import com.aifuli.framework.common.util.monitor.TracerUtils;
 import com.aifuli.module.supplychain.routing.application.RoutingPolicyPublicationService;
-import com.aifuli.module.supplychain.routing.application.RoutingRuleSaveSupport;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -49,6 +48,7 @@ public class RoutingPolicyAdminController {
     private final RoutingPolicyPublicationService publicationService;
 
     @PostMapping("/drafts")
+    @PreAuthorize(ADMIN_EXPRESSION)
     @Operation(summary = "创建标准商品路由策略不可变草稿")
     public CommonResult<RoutingPolicyPublicationService.DraftResult> createDraft(
             @Valid @RequestBody CreateDraftReqVO request) {
@@ -59,12 +59,8 @@ public class RoutingPolicyAdminController {
                 new RoutingPolicyPublicationService.CreateDraftCommand(
                         request.getPolicyCode(), request.getPolicyName(), request.getVersionName(),
                         request.getValidFrom(), request.getValidTo(), rules, getLoginUserId(),
-                        request.getWeights() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_STABILITY
-                                : request.getWeights().getStability(),
-                        request.getWeights() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_PRICE
-                                : request.getWeights().getPrice(),
-                        request.getWeights() == null ? RoutingRuleSaveSupport.DEFAULT_WEIGHT_TIMELINESS
-                                : request.getWeights().getTimeliness())));
+                        request.getWeights().getStability(), request.getWeights().getPrice(),
+                        request.getWeights().getTimeliness())));
     }
 
     private static RoutingPolicyPublicationService.RuleDraft toRuleDraft(RuleReqVO rule) {
@@ -74,6 +70,7 @@ public class RoutingPolicyAdminController {
                 rule.getProjectMode(), rule.getProjectCodes(),
                 rule.getProductTypeMode(), rule.getProductTypeCodes(),
                 rule.getSupplierMode(), rule.getSupplierCodes(),
+                rule.getProductMode(), rule.getSkuCodes(),
                 rule.getMaxSupplyPriceCents(),
                 rule.getStrategyPriority1(), rule.getStrategyPriority2(), rule.getStrategyPriority3(),
                 rule.getRulePriority(), rule.getStatus(), rule.isProtectedRule(),
@@ -87,6 +84,7 @@ public class RoutingPolicyAdminController {
     }
 
     @PostMapping("/versions/{versionId}/publish")
+    @PreAuthorize(ADMIN_EXPRESSION)
     @Operation(summary = "发布标准商品路由策略版本")
     public CommonResult<RoutingPolicyPublicationService.PublishResult> publish(
             @PathVariable Long versionId, @Valid @RequestBody PublishReqVO request) {
@@ -108,7 +106,7 @@ public class RoutingPolicyAdminController {
         @NotBlank @Size(max = 128) private String versionName;
         @NotNull private LocalDateTime validFrom;
         private LocalDateTime validTo;
-        @Valid private WeightReqVO weights;
+        @Valid @NotNull private WeightReqVO weights;
         @Valid @NotEmpty private List<RuleReqVO> rules;
     }
 
@@ -126,6 +124,9 @@ public class RoutingPolicyAdminController {
         private List<String> productTypeCodes;
         @NotBlank @Pattern(regexp = "ALL|SPECIFIED") private String supplierMode;
         private List<String> supplierCodes;
+        /** 适用平台SKU范围：ALL全部（含后续新增），SPECIFIED指定；ALL仅允许可信默认。 */
+        @NotBlank @Pattern(regexp = "ALL|SPECIFIED") private String productMode;
+        private List<@NotBlank @Size(max = 64) String> skuCodes;
         private Long maxSupplyPriceCents;
         @NotBlank @Pattern(regexp = "STABLE|PRICE|COMPOSITE") private String strategyPriority1;
         @NotBlank @Pattern(regexp = "STABLE|PRICE|COMPOSITE") private String strategyPriority2;
@@ -133,7 +134,7 @@ public class RoutingPolicyAdminController {
         @Min(0) private int rulePriority;
         @Min(10) @Max(20) private short status;
         private boolean protectedRule;
-        @Valid @NotEmpty private List<CandidateReqVO> candidates;
+        @Valid @NotNull private List<CandidateReqVO> candidates;
     }
 
     @Data
@@ -150,9 +151,9 @@ public class RoutingPolicyAdminController {
 
     @Data
     public static class WeightReqVO {
-        @Min(0) @Max(100) private int stability;
-        @Min(0) @Max(100) private int price;
-        @Min(0) @Max(100) private int timeliness;
+        @NotNull @Min(0) @Max(100) private Integer stability;
+        @NotNull @Min(0) @Max(100) private Integer price;
+        @NotNull @Min(0) @Max(100) private Integer timeliness;
     }
 
     @Data

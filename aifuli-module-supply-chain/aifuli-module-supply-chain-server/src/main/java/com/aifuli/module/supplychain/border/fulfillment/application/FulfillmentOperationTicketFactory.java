@@ -31,15 +31,18 @@ public class FulfillmentOperationTicketFactory {
     private final FulfillmentCallbackProperties callbackProperties;
     private final List<com.aifuli.module.supplychain.infrastructure.security.CredentialSetResolver> credentialSetResolvers;
     private final HuashengCheckpointCodec checkpointCodec;
+    private final com.aifuli.module.supplychain.infrastructure.security.FrozenCredentialSetResolver frozenCredentials;
 
     @org.springframework.beans.factory.annotation.Autowired
     public FulfillmentOperationTicketFactory(CredentialSlotMapper slots, List<CredentialProvider> providers,
             FulfillmentCallbackProperties callbacks,
             List<com.aifuli.module.supplychain.infrastructure.security.CredentialSetResolver> sets,
-            ObjectProvider<HuashengCheckpointCodec> checkpointCodecProvider) {
+            ObjectProvider<HuashengCheckpointCodec> checkpointCodecProvider,
+            ObjectProvider<com.aifuli.module.supplychain.infrastructure.security.FrozenCredentialSetResolver> frozenProvider) {
         credentialSlotMapper = slots; credentialProviders = providers; callbackProperties = callbacks;
         credentialSetResolvers = List.copyOf(sets);
         checkpointCodec = checkpointCodecProvider != null ? checkpointCodecProvider.getIfAvailable() : null;
+        frozenCredentials = frozenProvider.getIfAvailable();
     }
     public FulfillmentOperationTicketFactory(CredentialSlotMapper slots, List<CredentialProvider> providers,
             FulfillmentCallbackProperties callbacks,
@@ -50,11 +53,19 @@ public class FulfillmentOperationTicketFactory {
             FulfillmentCallbackProperties callbacks,
             List<com.aifuli.module.supplychain.infrastructure.security.CredentialSetResolver> sets,
             HuashengCheckpointCodec checkpointCodec) {
+        this(slots, providers, callbacks, sets, checkpointCodec, null);
+    }
+    public FulfillmentOperationTicketFactory(CredentialSlotMapper slots, List<CredentialProvider> providers,
+            FulfillmentCallbackProperties callbacks,
+            List<com.aifuli.module.supplychain.infrastructure.security.CredentialSetResolver> sets,
+            HuashengCheckpointCodec checkpointCodec,
+            com.aifuli.module.supplychain.infrastructure.security.FrozenCredentialSetResolver frozenCredentials) {
         this.credentialSlotMapper = slots;
         this.credentialProviders = providers;
         this.callbackProperties = callbacks;
         this.credentialSetResolvers = List.copyOf(sets);
         this.checkpointCodec = checkpointCodec;
+        this.frozenCredentials = frozenCredentials;
     }
     /** 兼容旧单槽测试/调用；集模式缺解析器仍失败关闭。 */
     public FulfillmentOperationTicketFactory(CredentialSlotMapper slots, List<CredentialProvider> providers,
@@ -72,6 +83,9 @@ public class FulfillmentOperationTicketFactory {
                                   String rechargeAccount, String secretKey, String traceId) {
         if (HuashengOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
             throw new UnsupportedOperationException("华昇必须使用专用 createForHuasheng 入口");
+        }
+        if (com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
+            return createForCardshop(operation,bOrder,request,supplier,offerVersion,connectorConfig,kind,traceId);
         }
         return OperationTicket.builder()
                     .operationNo(operation.getOperationNo())
@@ -101,6 +115,46 @@ public class FulfillmentOperationTicketFactory {
                     .checkpointPayload(operation.getCheckpointCiphertext())
                     .extraParameters(connectorConfig.extraParameters())
                     .build();
+    }
+
+    /**
+     * 卡管单张执行只使用原BOrder成交额及冻结Offer/连接器/凭据项，不回退最新版本或业务订单号。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#61-元数据和冻结执行参数。
+     */
+    private OperationTicket createForCardshop(FulfillmentOperationDO operation, BOrderDO order, FulfillmentRequestDO request,
+            SupplierDO supplier, SupplierOfferVersionDO offer, PublishedConnectorConfiguration config,
+            FulfillmentOperationKind kind, String traceId) {
+        if (frozenCredentials == null || config.credentialSetId()==null || config.credentialSlotId()!=null
+                || config.credentialBindingMode()!=com.aifuli.module.supplychain.supplieradapter.metadata.CredentialBindingMode.CREDENTIAL_SET
+                || order.getId()==null || !java.util.Objects.equals(operation.getBOrderId(),order.getId())
+                || order.getBillno()==null || !order.getBillno().matches("[A-Za-z0-9_-]{1,64}")
+                || !Long.valueOf(1).equals(order.getRequestedQuantity()) || !"CNY".equals(order.getCurrency())
+                || offer==null || !java.util.Objects.equals(order.getOfferVersionId(),offer.getId())
+                || !java.util.Objects.equals(order.getConnectorVersionId(),config.connectorVersionId())
+                || !java.util.Objects.equals(order.getConnectorVersionId(),offer.getConnectorVersionId())
+                || !"CNY".equals(offer.getCurrency()) || order.getExpectedSupplierSettlementAmount()==null
+                || order.getExpectedSupplierSettlementAmount()<0
+                || !java.util.Objects.equals(order.getExpectedSupplierSettlementAmount(),order.getSupplierSettlementUnitPrice())
+                || !java.util.Objects.equals(order.getExpectedSupplierSettlementAmount(),offer.getSupplierSettlementUnitPrice())
+                || offer.getExternalSkuCode()==null || !offer.getExternalSkuCode().matches(com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.EXTERNAL_SKU_CODE_PATTERN)) {
+            throw new IllegalStateException("卡管冻结成交身份或材料不完整");
+        }
+        var keys = com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.OUTBOUND_KEYS;
+        var values = frozenCredentials.resolve(config.credentialSetId(),config.frozenCredentialItems(),keys);
+        try {
+            var material = new OperationTicket.CardshopCredentialMaterial(new String(values.get("appSecret")),new String(values.get("aesKey")));
+            return OperationTicket.builder().operationNo(operation.getOperationNo()).bOrderNo(order.getBOrderNo()).billno(order.getBillno())
+                    .externalOrderNo(order.getExternalOrderNo()).supplierCode(supplier.getSupplierCode()).adapterType(config.adapterType())
+                    .connectorVersionId(order.getConnectorVersionId()).offerVersionId(order.getOfferVersionId()).operationKind(kind)
+                    .adapterStepCode(kind==FulfillmentOperationKind.QUERY_ORDER ? AdapterStepCode.QUERY_ORDER : AdapterStepCode.SEND_KM)
+                    .sequenceNo(operation.getSequenceNo()!=null?operation.getSequenceNo():1).idempotencyKey(operation.getIdempotencyKey())
+                    .externalSkuCode(offer.getExternalSkuCode()).quantity(order.getRequestedQuantity())
+                    .targetSchemaCode(request.getTargetSchemaCode()).baseUrl(config.baseUrl()).merchantAccount(config.merchantAccount())
+                    .cardshopCredentialMaterial(material).expectedSupplierSettlementAmount(order.getExpectedSupplierSettlementAmount())
+                    .connectTimeoutMs(config.connectTimeoutMs()).readTimeoutMs(config.readTimeoutMs()).traceId(traceId)
+                    .credentialSetId(config.credentialSetId()).frozenCredentialItems(config.frozenCredentialItems())
+                    .executionGeneration(operation.getExecutionGeneration()!=null?operation.getExecutionGeneration():0).build();
+        } finally { values.values().forEach(chars -> java.util.Arrays.fill(chars,'\0')); }
     }
 
     /**

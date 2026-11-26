@@ -17,7 +17,7 @@ import java.util.Map;
  * <p>设计详见 {@code docs/superpowers/specs/2026-08-07-supply-chain-phase1-detailed-design.md#731-operationexecutorport-契约模型}
  * 以及 {@code docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#33-冻结投影与首单-checkpoint}。</p>
  */
-@Builder
+@Builder(toBuilder = true)
 @JsonSerialize(using = FulfillmentInternalOnlySerializer.class)
 public record OperationTicket(
         String operationNo,
@@ -49,8 +49,25 @@ public record OperationTicket(
         int readTimeoutMs,
         Long credentialSetId,
         List<FrozenCredentialItemIdentity> frozenCredentialItems,
-        long executionGeneration
+        long executionGeneration,
+        CardshopCredentialMaterial cardshopCredentialMaterial,
+        Long expectedSupplierSettlementAmount
 ) {
+    /** 保留原冻结身份构造入口，不为历史适配器补造卡管材料或成交金额。 */
+    public OperationTicket(String operationNo, String bOrderNo, String billno, String externalOrderNo,
+            String supplierCode, String adapterType, Long connectorVersionId, Long offerVersionId,
+            FulfillmentOperationKind operationKind, AdapterStepCode adapterStepCode, int sequenceNo,
+            String idempotencyKey, String externalSkuCode, long quantity, String rechargeAccount, String targetSchemaCode,
+            String callbackUrl, String baseUrl, String merchantAccount, String secretKey, int timeoutSeconds,
+            String traceId, byte[] checkpointPayload, Map<String, String> extraParameters,
+            CredentialMaterial credentialMaterial, int connectTimeoutMs, int readTimeoutMs,
+            Long credentialSetId, List<FrozenCredentialItemIdentity> frozenCredentialItems, long executionGeneration) {
+        this(operationNo, bOrderNo, billno, externalOrderNo, supplierCode, adapterType, connectorVersionId, offerVersionId,
+                operationKind, adapterStepCode, sequenceNo, idempotencyKey, externalSkuCode, quantity, rechargeAccount,
+                targetSchemaCode, callbackUrl, baseUrl, merchantAccount, secretKey, timeoutSeconds, traceId,
+                checkpointPayload, extraParameters, credentialMaterial, connectTimeoutMs, readTimeoutMs,
+                credentialSetId, frozenCredentialItems, executionGeneration, null, null);
+    }
     /** 旧24字段构造兼容入口；毫秒值缺省由秒值补齐，不推断集材料。 */
     public OperationTicket(String operationNo, String bOrderNo, String billno, String externalOrderNo,
             String supplierCode, String adapterType, Long connectorVersionId, Long offerVersionId,
@@ -138,6 +155,17 @@ public record OperationTicket(
             }
         }
         @Override public String toString() { return "CredentialMaterial[redacted]"; }
+    }
+
+    /** 卡管普通机构材料，不复用华昇私钥槽；设计见卡管聚合供应商接入详细设计§6.1。 */
+    @JsonSerialize(using = FulfillmentInternalOnlySerializer.class)
+    public record CardshopCredentialMaterial(String appSecret, String aesKey) {
+        public CardshopCredentialMaterial {
+            if (appSecret == null || appSecret.isBlank() || aesKey == null || !aesKey.matches("[\\x00-\\x7f]{16}")) {
+                throw new IllegalArgumentException("卡管机构材料不完整或AES格式错误");
+            }
+        }
+        @Override public String toString() { return "CardshopCredentialMaterial[redacted]"; }
     }
 
     @Override

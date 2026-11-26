@@ -88,11 +88,7 @@ public class ProjectAdminQueryService {
                 .le(query.periodTo() != null, BuyerProjectDO::getEndDate, query.periodTo())
                 .orderByDesc(BuyerProjectDO::getUpdatedAt);
         if (hasText(query.buyerCode())) {
-            BuyerDO buyer = buyerMapper.selectByBuyerCode(query.buyerCode().trim());
-            if (buyer == null) {
-                throw exception(BUYER_PROFILE_NOT_FOUND);
-            }
-            wrapper.eq(BuyerProjectDO::getBuyerId, buyer.getId());
+            wrapper.eq(BuyerProjectDO::getBuyerId, requireBuyerIdByCode(query.buyerCode()));
         }
         PageParam pageParam = new PageParam();
         pageParam.setPageNo(query.pageNo() == null ? DEFAULT_PAGE_NO : query.pageNo());
@@ -107,17 +103,28 @@ public class ProjectAdminQueryService {
         return new PageResult<>(items, page.getTotal());
     }
 
-    public List<SimpleProjectItem> listSimple(String projectName, String projectCode) {
-        log.info("简易项目列表 projectName={} projectCode={}", projectName, projectCode);
+    /** simple 下拉与分页共用 buyerCode 过滤口径：trim 后精确解析，不存在抛 BUYER_PROFILE_NOT_FOUND。 */
+    public List<SimpleProjectItem> listSimple(String projectName, String projectCode, String buyerCode) {
+        log.info("简易项目列表 projectName={} projectCode={} buyerCode={}", projectName, projectCode, buyerCode);
+        Long buyerId = hasText(buyerCode) ? requireBuyerIdByCode(buyerCode) : null;
         List<BuyerProjectDO> projects = projectMapper.selectList(new LambdaQueryWrapper<BuyerProjectDO>()
                 .like(hasText(projectName), BuyerProjectDO::getProjectName, projectName)
                 .eq(hasText(projectCode), BuyerProjectDO::getProjectCode, projectCode)
+                .eq(buyerId != null, BuyerProjectDO::getBuyerId, buyerId)
                 .orderByDesc(BuyerProjectDO::getUpdatedAt));
         List<SimpleProjectItem> items = new ArrayList<>();
         for (BuyerProjectDO project : projects) {
             items.add(new SimpleProjectItem(project.getProjectCode(), project.getProjectName()));
         }
         return items;
+    }
+
+    private Long requireBuyerIdByCode(String buyerCode) {
+        BuyerDO buyer = buyerMapper.selectByBuyerCode(buyerCode.trim());
+        if (buyer == null) {
+            throw exception(BUYER_PROFILE_NOT_FOUND);
+        }
+        return buyer.getId();
     }
 
     /**

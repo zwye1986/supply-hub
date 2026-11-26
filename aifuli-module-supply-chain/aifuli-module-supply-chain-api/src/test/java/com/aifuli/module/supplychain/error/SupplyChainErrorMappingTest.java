@@ -215,6 +215,21 @@ class SupplyChainErrorMappingTest {
                 "受理目录刷新失败，将由后台扫描自动重试", RetryDirective.RETRY_SAME_KEY);
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "MOVIE_PRICING_USE_TEMPLATE,1050001187,电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价,DO_NOT_RETRY",
+            "MOVIE_PRICING_VERSION_INVALID,1050001188,电影模板版本缺失、未发布或内容不完整,DO_NOT_RETRY",
+            "MOVIE_PRICING_PRODUCT_NOT_SELECTED,1050001189,采购商或项目尚未开通该电影服务商品,DO_NOT_RETRY",
+            "MOVIE_PRICING_TYPE_CHANGE_BLOCKED,1050001190,商品已有供给或选品引用，不能在电影与非电影类型之间切换,RETRY_SAME_KEY_AFTER_CONDITION_CHANGE"
+    })
+    void moviePricingErrorsHaveExplicitRetryContracts(String fieldName, int expectedCode, String expectedMessage,
+                                                       RetryDirective expectedDirective) throws Exception {
+        ErrorCode code = (ErrorCode) SupplyChainErrorCodeConstants.class.getField(fieldName).get(null);
+        assertErrorContract(code, expectedCode, expectedMessage, expectedDirective);
+        assertThat(SupplyChainErrorCodeConstants.RETRY_DIRECTIVES)
+                .containsEntry(expectedCode, expectedDirective);
+    }
+
     @Test
     void everyDeclaredErrorCodeHasRetryDirective() throws Exception {
         Set<Integer> declared = new HashSet<>();

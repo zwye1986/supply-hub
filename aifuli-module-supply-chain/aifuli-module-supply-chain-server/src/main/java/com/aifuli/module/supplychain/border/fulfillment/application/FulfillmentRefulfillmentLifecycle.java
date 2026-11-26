@@ -13,7 +13,7 @@ import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus
 import com.aifuli.module.supplychain.border.order.domain.SupplierOrderOperationStatus;
 import com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderTypes;
 import com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService;
-import com.aifuli.module.supplychain.infrastructure.identity.OrderNoPurpose;
+import com.aifuli.module.supplychain.infrastructure.identity.OrderNoAllocationService.PurchaseAttemptNumbers;
 import com.aifuli.module.supplychain.infrastructure.outbox.OutboxEventRepository;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.routing.application.SupplierRoutingApplicationService;
@@ -84,14 +84,14 @@ public class FulfillmentRefulfillmentLifecycle {
             throw new IllegalArgumentException("重采编号、原因、版本与代次必需");
         }
         // 仅探测是否需要取号；真正幂等指纹在锁内校验，并发落败可消耗未使用的号但不得重发。
-        String billno = actions.selectByActionNo(command.actionNo()) == null
-                ? numbers.getObject().prepare(OrderNoPurpose.ORDER_ONLY).orderNo() : null;
-        return self.getObject().switchAttempt(command, billno, FulfillmentCaseExecutionTrace.currentId());
+        PurchaseAttemptNumbers attemptNumbers = actions.selectByActionNo(command.actionNo()) == null
+                ? numbers.getObject().preparePurchaseAttempt() : null;
+        return self.getObject().switchAttempt(command, attemptNumbers, FulfillmentCaseExecutionTrace.currentId());
     }
 
     @Transactional(transactionManager = FulfillmentCaseAdminService.TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public FulfillmentCaseAdminService.CaseActionView switchAttempt(FulfillmentCaseAdminService.RefulfillCommand command,
-                                                                   String billno, String traceId) {
+                                                                   PurchaseAttemptNumbers attemptNumbers, String traceId) {
         var locator = cases.selectOne(FulfillmentExceptionCaseDO::getCaseNo, command.caseNo());
         if (locator == null) throw new IllegalArgumentException("Case不存在");
         var locatedOrder = Objects.requireNonNull(orders.selectById(locator.getOrderId()), "平台订单不存在");
@@ -166,7 +166,7 @@ public class FulfillmentRefulfillmentLifecycle {
             snapshot.put("failureReasonCode", rejection); snapshot.set("after", before.deepCopy());
             action.setCompletionSummary(rejection);
         } else {
-            Objects.requireNonNull(billno, "新采购必须预分配供应商请求号");
+            String billno = Objects.requireNonNull(attemptNumbers, "新采购必须预分配供应商请求号和尝试号").billno();
             int attemptNo = bOrders.selectList(new LambdaQueryWrapper<BOrderDO>().eq(BOrderDO::getFulfillmentRequestId, ctx.request().getId()).last("FOR UPDATE"))
                     .stream().mapToInt(BOrderDO::getAttemptNo).max().orElseThrow() + 1;
             for (var operation : operations.selectList(new LambdaQueryWrapper<FulfillmentOperationDO>().eq(FulfillmentOperationDO::getBOrderId, ctx.bOrder().getId()).last("FOR UPDATE"))) {
@@ -180,7 +180,8 @@ public class FulfillmentRefulfillmentLifecycle {
             source.setTerminalReasonCode(MANUAL_CONFIRMED_FAILURE); source.setTerminalReasonNote(SupplierOrderLifecycle.sanitizeNote(command.reason()));
             source.setActiveFlag(null); source.setCompletedAt(now); source.setUpdatedAt(now);
             if (bOrders.update(source, new LambdaUpdateWrapper<BOrderDO>().eq(BOrderDO::getId, source.getId()).set(BOrderDO::getActiveFlag, null)) != 1) throw new IllegalStateException("源尝试失活CAS失败");
-            var next = preparation.createBOrder(ctx.order(), ctx.request(), selected, now, billno, attemptNo); bOrders.insert(next);
+            var next = preparation.createBOrder(ctx.order(), ctx.request(), selected, now, billno, attemptNumbers.bOrderNo(), attemptNo);
+            bOrders.insert(next);
             target = next;
             var operation = sourceParameters == null ? preparation.createOperation(next, sku, ctx.order().getFulfillmentAccountValue(), traceId, now)
                     : preparation.createHuashengPreparedOperation(next, new HuashengCheckpoint.PlaceParameters(billno, sourceParameters.couponId(),

@@ -249,6 +249,11 @@ class HuashengRecoveryIntegrationTest {
         assertThat(seq2.getSequenceNo()).isEqualTo(2);
         assertThat(seq2.getAdapterStepCode()).isEqualTo(AdapterStepCode.CONFIRM_ORDER.name());
         assertThat(seq2.getStatus()).isEqualTo(SupplierOrderOperationStatus.PENDING.getCode());
+        // 历史 BO+ULID、BILL 身份恢复时原样保留，不按新数字规则重新分配。
+        assertThat(fixture.bOrder().getBOrderNo()).matches("BO_[0-9A-HJKMNP-TV-Z]{26}");
+        BOrderDO recovered = bOrderMapper.selectById(fixture.bOrder().getId());
+        assertThat(recovered.getBOrderNo()).isEqualTo(fixture.bOrder().getBOrderNo());
+        assertThat(recovered.getBillno()).isEqualTo(billno);
     }
 
     @Test

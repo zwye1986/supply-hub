@@ -56,7 +56,7 @@ WEB    = /Users/mac/codespace/supplychainhubweb
 **文件：**
 - 修改：`docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md`，增加本次人工语义优先说明，不抹掉旧原单取卡约束。
 - 修改：`docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md`每日配额章节，明确尝试日口径。
-- 新增：`DB/074-manual-failure-and-refulfillment.sql`；修改`DB/db.changelog-1.0.0.yaml`。实施时先确认074未被并行工作使用，如被占用则使用下一个序号并同步引用。
+- 新增 `DB/074-manual-failure-and-refulfillment.sql` 并登记在 `DB/db.changelog-1.0.0.yaml`。合并时保留原 changeSet 身份和 SQL，与独立的 `074-yangshipin-scenic-ticket` 共存。合并后的迁移计数以 `docs/集成测试.md` 的合并复验记录为准。
 - 修改：`JAVA/border/fulfillment/dal/dataobject/FulfillmentCaseActionDO.java`、`JAVA/border/fulfillment/domain/FulfillmentCaseActionCodes.java`。
 - 测试：`TEST/infrastructure/FulfillmentCaseSchemaIntegrationTest.java`。
 

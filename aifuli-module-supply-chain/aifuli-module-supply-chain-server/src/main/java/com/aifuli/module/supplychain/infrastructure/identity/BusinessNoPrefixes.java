@@ -3,7 +3,7 @@ package com.aifuli.module.supplychain.infrastructure.identity;
 import java.util.Set;
 
 /**
- * 对外业务编号前缀白名单，与 {@link BusinessNoGenerator} 同源。
+ * 对外业务编号前缀；ALL为 {@link BusinessNoGenerator} 的ULID白名单，PO仅由数字分配器使用。
  *
  * <p>详见 {@code docs/superpowers/specs/2026-08-07-supply-chain-phase1-detailed-design.md#721-标准履约稳定编码与-java-领域枚举}。</p>
  */
@@ -17,6 +17,8 @@ public final class BusinessNoPrefixes {
     public static final String SC = "SC_";
     public static final String FR = "FR_";
     public static final String BO = "BO_";
+    /** 专用数字分配器生成的分销商订单前缀，不加入通用ULID生成白名单。 */
+    public static final String PO = "PO_";
     public static final String FUN = "FUN_";
     public static final String RF = "RF_";
     public static final String TMR = "TMR_";

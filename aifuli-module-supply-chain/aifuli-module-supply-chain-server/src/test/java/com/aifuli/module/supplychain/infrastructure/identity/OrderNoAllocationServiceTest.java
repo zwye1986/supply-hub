@@ -34,44 +34,68 @@ class OrderNoAllocationServiceTest {
     }
 
     @Test
-    void fiveHundredPairsReuseSingleConfirmedSegmentAndNeverReadDatabaseOnHotPath() {
+    void standardBatchConsumesThreePositionsBeforeNextSingle() {
+        var a = allocator(10);
+        var standard = a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
+        assertThat(standard.orderNo()).endsWith("00000001");
+        assertThat(standard.billno()).endsWith("00000002");
+        assertThat(standard.bOrderNo()).isEqualTo("BO_202610131530270000000003");
+        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000004");
+    }
+
+    @Test
+    void repurchaseConsumesTwoIndependentPositionsAfterStandardBatch() {
+        var allocator = allocator(10);
+        allocator.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
+
+        var attempt = allocator.preparePurchaseAttempt();
+
+        assertThat(attempt.billno()).isEqualTo("202610131530270000000004");
+        assertThat(attempt.bOrderNo()).isEqualTo("BO_202610131530270000000005");
+        assertThat(allocator.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000006");
+    }
+
+    @Test
+    void threeHundredThirtyThreeTriplesReuseSingleConfirmedSegmentWithoutDatabaseHotPath() {
         var a = allocator(1000);
         var numbers = new HashSet<String>();
-        for (int i = 0; i < 500; i++) {
-            var n = a.prepare(OrderNoPurpose.ORDER_AND_BILL);
+        for (int i = 0; i < 333; i++) {
+            var n = a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
             numbers.add(n.orderNo());
             numbers.add(n.billno());
+            numbers.add(n.bOrderNo().substring(BusinessNoPrefixes.BO.length()));
         }
-        assertThat(numbers).hasSize(1000);
+        assertThat(numbers).hasSize(999);
         assertThat(store.reserves).isEqualTo(1);
         assertThat(redis.timeCalls).isEqualTo(1);
         store.fail = true;
+        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00001000");
         assertThatThrownBy(() -> a.prepare(OrderNoPurpose.ORDER_ONLY))
                 .hasMessageContaining("mysql");
     }
 
     @Test
-    void timeFailureDuringPairRolloverDoesNotRestoreSingleOldRemainder() {
-        var a = allocator(3);
-        a.prepare(OrderNoPurpose.ORDER_AND_BILL);
+    void timeFailureDuringTripleRolloverDoesNotRestoreSingleOldRemainder() {
+        var a = allocator(4);
+        a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
         redis.timeFail = true;
-        assertThatThrownBy(() -> a.prepare(OrderNoPurpose.ORDER_AND_BILL))
+        assertThatThrownBy(() -> a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT))
                 .hasMessageContaining("TIME failure");
         redis.timeFail = false;
-        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000004");
+        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000005");
     }
 
     @Test
     void rollbackCursorAndDeletionUseLocalFloor() {
         var a = allocator(10);
-        String first = a.prepare(OrderNoPurpose.ORDER_AND_BILL).billno();
+        String first = a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT).billno();
         redis.cursors.clear();
         var next = a.prepare(OrderNoPurpose.ORDER_ONLY);
-        assertThat(next.orderNo().substring(16)).isEqualTo("00000003");
+        assertThat(next.orderNo().substring(16)).isEqualTo("00000004");
         redis.cursors.replaceAll((k, v) -> 0);
         assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo())
                 .isNotEqualTo(first)
-                .endsWith("00000004");
+                .endsWith("00000005");
     }
 
     @Test
@@ -79,7 +103,7 @@ class OrderNoAllocationServiceTest {
         var a = allocator(10);
         a.prepare(OrderNoPurpose.ORDER_ONLY);
         redis.loseResponse = true;
-        assertThatThrownBy(() -> a.prepare(OrderNoPurpose.ORDER_AND_BILL))
+        assertThatThrownBy(() -> a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT))
                 .hasMessageContaining("lost");
         redis.loseResponse = false;
         assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000011");
@@ -88,13 +112,27 @@ class OrderNoAllocationServiceTest {
         assertThat(store.owners).hasSize(2);
     }
 
-    @Test
-    void pairAbandonsSingleRemainderAndConfirmedRangeSurvivesMysqlOutage() {
-        var a = allocator(3);
-        a.prepare(OrderNoPurpose.ORDER_AND_BILL);
-        assertThat(a.prepare(OrderNoPurpose.ORDER_AND_BILL).orderNo()).endsWith("00000004");
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(ints = {4, 5})
+    void tripleAbandonsInsufficientRemainderAndConfirmedRangeSurvivesMysqlOutage(int size) {
+        var a = allocator(size);
+        a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
+        assertThat(a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT).orderNo())
+                .endsWith(String.format("%08d", size + 1));
         store.fail = true;
-        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000006");
+        assertThat(a.prepare(OrderNoPurpose.ORDER_ONLY).orderNo())
+                .endsWith(String.format("%08d", size + 4));
+    }
+
+    @Test
+    void buyerNumbersConsumeIndependentSinglePositionsFromTheSamePool() {
+        var a = allocator(10);
+        assertThat(a.prepareBuyerOrderNo()).isEqualTo("PO_202610131530270000000001");
+        var standard = a.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
+        assertThat(standard.orderNo()).endsWith("00000002");
+        assertThat(standard.billno()).endsWith("00000003");
+        assertThat(standard.bOrderNo()).isEqualTo("BO_202610131530270000000004");
+        assertThat(a.prepareBuyerOrderNo()).isEqualTo("PO_202610131530270000000005");
     }
 
     @Test

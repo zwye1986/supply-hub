@@ -1,47 +1,103 @@
 package com.aifuli.module.supplychain.infrastructure.configuration;
 
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MoviePricingExpressionRuleDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MovieProjectPricingDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MovieProjectPricingVersionDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MoviePricingExpressionRuleMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MovieProjectPricingMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MovieProjectPricingVersionMapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import liquibase.Contexts;
+import liquibase.LabelExpression;
+import liquibase.Liquibase;
+import liquibase.database.Database;
+import liquibase.database.DatabaseFactory;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.springframework.core.io.ClassPathResource;
-import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 
+import javax.sql.DataSource;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * 真实 MySQL 验证电影模板的作用域、区域和发布约束，防止 NULL 唯一键漏掉采购商默认模板。
- * 每个测试类使用独立容器，不写共享数据库。完整迁移与应用事务由电影定价服务集成测试覆盖。
- * 设计见 docs/superpowers/specs/2026-11-10-movie-pricing-template-design.md#72-三表字段与唯一性。
+ * 真实 MySQL 验证电影定价五表结构（073-movie-pricing-template.sql）、唯一索引、CHECK 约束及 MyBatis-Plus Mapper 读写锁。
+ * 支持默认 Testcontainers MySQL 8.4 与外部隔离库（{@code -Dsupply-chain.test.jdbc-url}）。
+ * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#2-持久化数据模型073-movie-pricing-templatesql。
  */
-@Testcontainers(disabledWithoutDocker = true)
 class MoviePricingSchemaIntegrationTest {
 
     /** MySQL 对唯一约束及 CHECK 的稳定错误编号，仅用于验证真实数据库完整性。 */
     private static final int DUPLICATE_KEY = 1062;
     private static final int CHECK_VIOLATED = 3819;
+    /** 完整主清单变更集数量，含两个独立的 074 changeSet。 */
+    private static final long EXPECTED_CHANGESET_COUNT = 78L;
+    private static final String MASTER_CHANGELOG = "db/changelog/db.changelog-master.yaml";
+    private static final ObjectMapper JSON = new ObjectMapper();
     /** 顺序生成唯一夹具编码，保持测试可重复且不依赖随机数。 */
     private static final AtomicLong CODE_SEQUENCE = new AtomicLong();
 
+    private static final String EXTERNAL_JDBC_URL = System.getProperty("supply-chain.test.jdbc-url");
+
     /** 隔离测试数据库，不依赖本机已有业务库。 */
-    @Container
     private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("movie_pricing_schema").withUsername("test").withPassword("test");
 
-    /** 直接执行新增前向 DDL，真实验证生成列、唯一键及 CHECK。 */
+    private static DataSource dataSource;
+    private static JdbcTemplate jdbc;
+
+    /** 通过真实 Liquibase 执行完整迁移并校验二次启动幂等与五表结构存在性。 */
     @BeforeAll
-    static void migrate() throws SQLException {
-        try (Connection connection = connection()) {
-            ScriptUtils.executeSqlScript(connection,
-                    new ClassPathResource("db/changelog/releases/1.0.0/073-movie-pricing-template.sql"));
+    static void migrateSchema() throws Exception {
+        if (EXTERNAL_JDBC_URL == null) {
+            MYSQL.start();
+        }
+        dataSource = new DriverManagerDataSource(jdbcUrl(), username(), password());
+        jdbc = new JdbcTemplate(dataSource);
+        try (Connection connection = dataSource.getConnection()) {
+            Database database = DatabaseFactory.getInstance()
+                    .findCorrectDatabaseImplementation(new JdbcConnection(connection));
+            try (Liquibase liquibase = new Liquibase(MASTER_CHANGELOG, new ClassLoaderResourceAccessor(), database)) {
+                liquibase.update(new Contexts(), new LabelExpression());
+                liquibase.update(new Contexts(), new LabelExpression());
+
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class))
+                        .isEqualTo(EXPECTED_CHANGESET_COUNT);
+                assertThat(jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID='073-movie-pricing-template' AND EXECTYPE='EXECUTED'",
+                        Long.class)).isEqualTo(1L);
+                assertThat(tableExists("sc_movie_pricing_template")).isTrue();
+                assertThat(tableExists("sc_movie_pricing_template_version")).isTrue();
+                assertThat(tableExists("sc_movie_pricing_expression_rule")).isTrue();
+                assertThat(tableExists("sc_movie_project_pricing")).isTrue();
+                assertThat(tableExists("sc_movie_project_pricing_version")).isTrue();
+                assertThat(tableExists("sc_movie_pricing_rule")).isFalse();
+            }
+        }
+    }
+
+    @AfterAll
+    static void stopContainer() {
+        if (EXTERNAL_JDBC_URL == null && MYSQL.isRunning()) {
+            MYSQL.stop();
         }
     }
 
@@ -77,41 +133,17 @@ class MoviePricingSchemaIntegrationTest {
         }
     }
 
-    /** 每个版本全国仅一条，同一城市仅一条；不同版本允许保留原城市快照。 */
-    @Test
-    void nationalAndCityRulesAreUniqueWithinVersion() throws SQLException {
-        try (Connection connection = connection()) {
-            insertRule(connection, 4001L, "NATIONAL", null);
-            assertDuplicate(() -> insertRule(connection, 4001L, "NATIONAL", null));
-            insertRule(connection, 4001L, "CITY", "110100");
-            assertDuplicate(() -> insertRule(connection, 4001L, "CITY", "110100"));
-            insertRule(connection, 4001L, "CITY", "310100");
-            insertRule(connection, 4002L, "CITY", "110100");
-        }
-    }
-
-    /** 全国不能带城市编码，城市规则不能用空编码冒充全国。 */
-    @Test
-    void regionMustAgreeWithCityPresence() throws SQLException {
-        try (Connection connection = connection()) {
-            assertCheck(() -> insertRule(connection, 5001L, "NATIONAL", "110100"));
-            assertCheck(() -> insertRule(connection, 5001L, "CITY", null));
-            assertCheck(() -> insertRule(connection, 5001L, "CITY", ""));
-            assertCheck(() -> insertRule(connection, 5001L, "UNKNOWN", null));
-        }
-    }
-
-    /** 版本序号与配置结构版本必须为正，草稿和发布元信息不能互相混用。 */
+    /** 版本序号与配置结构版本必须为正（schema_version=1），草稿和发布元信息不能互相混用。 */
     @Test
     void versionNumbersAndPublicationFactsAreConstrained() throws SQLException {
         try (Connection connection = connection()) {
-            assertCheck(() -> insertVersion(connection, 6001L, 0, 1, "DRAFT", false));
-            assertCheck(() -> insertVersion(connection, 6001L, 1, 0, "DRAFT", false));
-            assertCheck(() -> insertVersion(connection, 6001L, 1, 1, "PUBLISHED", false));
-            assertCheck(() -> insertVersion(connection, 6001L, 1, 1, "DRAFT", true));
-            insertVersion(connection, 6001L, 1, 1, "DRAFT", false);
-            assertDuplicate(() -> insertVersion(connection, 6001L, 1, 1, "DRAFT", false));
-            insertVersion(connection, 6001L, 2, 1, "PUBLISHED", true);
+            assertCheck(() -> insertTemplateVersion(connection, 6001L, 0, 1, "DRAFT", false));
+            assertCheck(() -> insertTemplateVersion(connection, 6001L, 1, 0, "DRAFT", false));
+            assertCheck(() -> insertTemplateVersion(connection, 6001L, 1, 1, "PUBLISHED", false));
+            assertCheck(() -> insertTemplateVersion(connection, 6001L, 1, 1, "DRAFT", true));
+            insertTemplateVersion(connection, 6001L, 1, 1, "DRAFT", false);
+            assertDuplicate(() -> insertTemplateVersion(connection, 6001L, 1, 1, "DRAFT", false));
+            insertTemplateVersion(connection, 6001L, 2, 1, "PUBLISHED", true);
         }
     }
 
@@ -134,6 +166,305 @@ class MoviePricingSchemaIntegrationTest {
         }
     }
 
+    /** 表达式规则表：同版本 rule_code 唯一（大小写敏感）且 priority 唯一，允许同城市多条不同优先级规则，跨版本互不冲突。 */
+    @Test
+    void expressionRuleCodeAndPriorityAreUniqueWithinVersion() throws SQLException {
+        try (Connection connection = connection()) {
+            insertExpressionRule(connection, 8001L, "BJ_RULE", 10, "EXPRESSION", null, null, null);
+            assertDuplicate(() -> insertExpressionRule(connection, 8001L, "BJ_RULE", 20, "EXPRESSION", null, null, null));
+            assertDuplicate(() -> insertExpressionRule(connection, 8001L, "BJ_OTHER", 10, "EXPRESSION", null, null, null));
+            insertExpressionRule(connection, 8001L, "bj_rule", 30, "EXPRESSION", null, null, null);
+            insertExpressionRule(connection, 8002L, "BJ_RULE", 10, "EXPRESSION", null, null, null);
+        }
+    }
+
+    /** 表达式规则 priority 必须为正整数 >= 1。 */
+    @Test
+    void expressionRulePriorityMustBePositive() throws SQLException {
+        try (Connection connection = connection()) {
+            assertCheck(() -> insertExpressionRule(connection, 8101L, "P_ZERO", 0, "EXPRESSION", null, null, null));
+            assertCheck(() -> insertExpressionRule(connection, 8101L, "P_NEG", -1, "EXPRESSION", null, null, null));
+            insertExpressionRule(connection, 8101L, "P_ONE", 1, "EXPRESSION", null, null, null);
+        }
+    }
+
+    /** 表达式规则 PRESET/EXPRESSION 约束：PRESET 必须带非空 preset_code、>=1 的 preset_version 与 params_json；EXPRESSION 三列均须为 NULL。 */
+    @Test
+    void expressionRuleModeAndPresetColumnsAreConstrained() throws SQLException {
+        String validParams = "{\"cfgCityCode\":\"110100\",\"cfgMinQuantity\":2}";
+        try (Connection connection = connection()) {
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NULL_VER", 10,
+                    "PRESET", "CITY_MIN_QUANTITY", null, validParams));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_ZERO_VER", 11,
+                    "PRESET", "CITY_MIN_QUANTITY", 0, validParams));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NEG_VER", 12,
+                    "PRESET", "CITY_MIN_QUANTITY", -1, validParams));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NULL_CODE", 13,
+                    "PRESET", null, 1, validParams));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_EMPTY_CODE", 14,
+                    "PRESET", "", 1, validParams));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "PRESET_NULL_PARAMS", 15,
+                    "PRESET", "CITY_MIN_QUANTITY", 1, null));
+            insertExpressionRule(connection, 8201L, "PRESET_VALID", 16,
+                    "PRESET", "CITY_MIN_QUANTITY", 1, validParams);
+
+            insertExpressionRule(connection, 8201L, "EXPR_VALID", 20,
+                    "EXPRESSION", null, null, null);
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_CODE", 21,
+                    "EXPRESSION", "CITY_MIN_QUANTITY", null, null));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_VER", 22,
+                    "EXPRESSION", null, 1, null));
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "EXPR_HAS_PARAMS", 23,
+                    "EXPRESSION", null, null, validParams));
+
+            assertCheck(() -> insertExpressionRule(connection, 8201L, "BAD_MODE", 30,
+                    "UNKNOWN", null, null, null));
+        }
+    }
+
+    /** 项目基础公式身份表：每个 listing 至多一条基础公式，快慢票各自独立且乐观锁 version >= 0。 */
+    @Test
+    void projectPricingIsUniquePerListingAndAllowsSeparateFastSlowListings() throws SQLException {
+        try (Connection connection = connection()) {
+            insertProjectPricing(connection, 9001L, 1001L, 2001L, 3001L, 3101L, 0L);
+            assertDuplicate(() -> insertProjectPricing(connection, 9001L, 1001L, 2001L, 3001L, 3101L, 0L));
+            insertProjectPricing(connection, 9002L, 1001L, 2001L, 3002L, 3201L, 0L);
+            assertCheck(() -> insertProjectPricing(connection, 9003L, 1001L, 2001L, 3001L, 3101L, -1L));
+        }
+    }
+
+    /** 项目基础公式版本表：version_no 与 schema_version 均须 >= 1，且同一基础公式下 version_no 唯一。 */
+    @Test
+    void projectPricingVersionNumbersArePositiveAndUniquePerPricing() throws SQLException {
+        try (Connection connection = connection()) {
+            assertCheck(() -> insertProjectPricingVersion(connection, 9101L, 0, 1));
+            assertCheck(() -> insertProjectPricingVersion(connection, 9101L, 1, 0));
+            insertProjectPricingVersion(connection, 9101L, 1, 1);
+            assertDuplicate(() -> insertProjectPricingVersion(connection, 9101L, 1, 1));
+            insertProjectPricingVersion(connection, 9101L, 2, 1);
+            insertProjectPricingVersion(connection, 9102L, 1, 1);
+        }
+    }
+
+    /** 验证五张电影定价表遵循供应链建表规范：无物理外键、InnoDB/utf8mb4_0900_ai_ci、编码列二进制校对、时间列 DATETIME(3) Asia/Shanghai 与金额单位注释。 */
+    @Test
+    void moviePricingTablesFollowSupplyChainSchemaConventions() {
+        List<String> movieTables = List.of(
+                "sc_movie_pricing_template",
+                "sc_movie_pricing_template_version",
+                "sc_movie_pricing_expression_rule",
+                "sc_movie_project_pricing",
+                "sc_movie_project_pricing_version");
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                        + "WHERE CONSTRAINT_SCHEMA = DATABASE() "
+                        + "AND TABLE_NAME IN ('sc_movie_pricing_template','sc_movie_pricing_template_version',"
+                        + "'sc_movie_pricing_expression_rule','sc_movie_project_pricing','sc_movie_project_pricing_version')",
+                Long.class)).isZero();
+
+        for (String table : movieTables) {
+            Map<String, Object> meta = jdbc.queryForMap(
+                    "SELECT ENGINE, TABLE_COLLATION FROM information_schema.TABLES "
+                            + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+                    table);
+            assertThat(meta.get("ENGINE")).isEqualTo("InnoDB");
+            assertThat(meta.get("TABLE_COLLATION")).isEqualTo("utf8mb4_0900_ai_ci");
+        }
+
+        assertThat(jdbc.queryForList(
+                "SELECT COLLATION_NAME FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() "
+                        + "AND ((TABLE_NAME = 'sc_movie_pricing_template' AND COLUMN_NAME = 'template_code') "
+                        + "  OR (TABLE_NAME = 'sc_movie_pricing_expression_rule' AND COLUMN_NAME IN ('rule_code','preset_code')))",
+                String.class)).containsOnly("utf8mb4_bin");
+
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() "
+                        + "AND TABLE_NAME IN ('sc_movie_pricing_template','sc_movie_pricing_template_version',"
+                        + "'sc_movie_pricing_expression_rule','sc_movie_project_pricing','sc_movie_project_pricing_version') "
+                        + "AND DATA_TYPE = 'datetime' AND DATETIME_PRECISION = 3 "
+                        + "AND COLUMN_COMMENT LIKE '%Asia/Shanghai%' AND UPPER(COLUMN_COMMENT) NOT LIKE '%UTC%'",
+                Long.class)).isEqualTo(9L);
+
+        assertThat(jdbc.queryForList(
+                "SELECT COLUMN_COMMENT FROM information_schema.COLUMNS "
+                        + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sc_movie_pricing_expression_rule' "
+                        + "AND COLUMN_NAME IN ('distribution_price_expression','sales_price_expression')",
+                String.class)).allSatisfy(comment -> assertThat(comment).contains("单位人民币元"));
+    }
+
+    /** 使用独立 Spring 数据源上下文验证电影定价 Mapper 的读写排序、删除、行锁查询与 @Version 乐观锁递增。 */
+    @Test
+    void moviePricingMappersPersistReadLockAndEnforceOptimisticLocking() throws Exception {
+        try (ConfigurableApplicationContext context = new SpringApplicationBuilder(SupplyChainDataSourceConfiguration.class)
+                .web(WebApplicationType.NONE)
+                .properties(Map.of(
+                        "aifuli.supply-chain.enabled", true,
+                        "aifuli.supply-chain.datasource.url", jdbcUrl(),
+                        "aifuli.supply-chain.datasource.username", username(),
+                        "aifuli.supply-chain.datasource.password", password(),
+                        "aifuli.supply-chain.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver"))
+                .run()) {
+            MoviePricingExpressionRuleMapper ruleMapper = context.getBean(MoviePricingExpressionRuleMapper.class);
+            MovieProjectPricingMapper projectPricingMapper = context.getBean(MovieProjectPricingMapper.class);
+            MovieProjectPricingVersionMapper projectPricingVersionMapper = context.getBean(MovieProjectPricingVersionMapper.class);
+            TransactionTemplate tx = new TransactionTemplate(
+                    context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
+
+            LocalDateTime now = LocalDateTime.of(2026, 11, 24, 14, 0, 0);
+            String ancillaryJson = "{\"ancillarySchemaVersion\":1,\"serviceFeeRule\":{\"percentage\":1,\"operator\":\"ADD\",\"operand\":0,\"hideCopy\":true,\"copy\":null},\"hideRule\":{\"distributionThresholdPercent\":0,\"salesThresholdPercent\":null},\"taxMetadata\":{\"taxIncluded\":false,\"taxRateCode\":\"NON_TAXABLE\",\"taxRateLabel\":\"不征税\"}}";
+            String presetParamsJson = "{\"cfgCityCode\":\"110100\",\"cfgMinQuantity\":2,\"cfgDistributionFactor\":0.85,\"cfgDistributionAddYuan\":2.00,\"cfgSalesFactor\":0.90,\"cfgSalesAddYuan\":3.00}";
+
+            MoviePricingExpressionRuleDO highPriority = MoviePricingExpressionRuleDO.builder()
+                    .templateVersionId(70001L)
+                    .ruleCode("BJ_MULTI_TICKET")
+                    .ruleName("北京满2张优惠")
+                    .priority(10)
+                    .ruleMode("PRESET")
+                    .presetCode("CITY_MIN_QUANTITY")
+                    .presetVersion(1)
+                    .paramsJson(presetParamsJson)
+                    .conditionExpression("cityCode == cfgCityCode && quantity >= cfgMinQuantity")
+                    .distributionPriceExpression("marketPrice * cfgDistributionFactor + cfgDistributionAddYuan")
+                    .salesPriceExpression("marketPrice * cfgSalesFactor + cfgSalesAddYuan")
+                    .ancillaryConfigJson(ancillaryJson)
+                    .createdAt(now)
+                    .build();
+            MoviePricingExpressionRuleDO lowPriority = MoviePricingExpressionRuleDO.builder()
+                    .templateVersionId(70001L)
+                    .ruleCode("CINEMA_SPECIAL")
+                    .ruleName("指定影院一口折扣")
+                    .priority(20)
+                    .ruleMode("EXPRESSION")
+                    .conditionExpression("cinemaCode == '11010002'")
+                    .distributionPriceExpression("marketPrice * 0.88 + 1.00")
+                    .salesPriceExpression("marketPrice * 0.93 + 2.00")
+                    .ancillaryConfigJson(ancillaryJson)
+                    .createdAt(now)
+                    .build();
+            MoviePricingExpressionRuleDO otherVersionRule = MoviePricingExpressionRuleDO.builder()
+                    .templateVersionId(70002L)
+                    .ruleCode("OTHER_VERSION_RULE")
+                    .ruleName("其他版本规则")
+                    .priority(10)
+                    .ruleMode("EXPRESSION")
+                    .conditionExpression("true")
+                    .distributionPriceExpression("marketPrice")
+                    .salesPriceExpression("marketPrice")
+                    .ancillaryConfigJson(ancillaryJson)
+                    .createdAt(now)
+                    .build();
+
+            ruleMapper.insert(lowPriority);
+            ruleMapper.insert(highPriority);
+            ruleMapper.insert(otherVersionRule);
+
+            List<MoviePricingExpressionRuleDO> ordered = ruleMapper.selectListByTemplateVersionIdOrderByPriorityAsc(70001L);
+            assertThat(ordered).extracting(MoviePricingExpressionRuleDO::getRuleCode)
+                    .containsExactly("BJ_MULTI_TICKET", "CINEMA_SPECIAL");
+            assertThat(ordered).extracting(MoviePricingExpressionRuleDO::getPriority)
+                    .containsExactly(10, 20);
+            assertThat(JSON.readTree(ordered.get(0).getParamsJson())).isEqualTo(JSON.readTree(presetParamsJson));
+            assertThat(JSON.readTree(ordered.get(0).getAncillaryConfigJson())).isEqualTo(JSON.readTree(ancillaryJson));
+            assertThat(ordered.get(1).getPresetCode()).isNull();
+            assertThat(ordered.get(1).getPresetVersion()).isNull();
+            assertThat(ordered.get(1).getParamsJson()).isNull();
+
+            assertThat(ruleMapper.deleteByTemplateVersionId(70001L)).isEqualTo(2);
+            assertThat(ruleMapper.selectListByTemplateVersionIdOrderByPriorityAsc(70001L)).isEmpty();
+            assertThat(ruleMapper.selectListByTemplateVersionIdOrderByPriorityAsc(70002L)).hasSize(1);
+
+            MovieProjectPricingDO identity = MovieProjectPricingDO.builder()
+                    .listingId(88001L)
+                    .buyerId(1001L)
+                    .projectId(2001L)
+                    .platformSpuId(3001L)
+                    .platformSkuId(3101L)
+                    .currentVersionId(null)
+                    .version(0L)
+                    .createdAt(now)
+                    .updatedAt(now)
+                    .createdBy(1L)
+                    .updatedBy(1L)
+                    .build();
+            projectPricingMapper.insert(identity);
+
+            String configJsonV1 = "{\"distributionRule\":{\"mode\":\"CUSTOM\",\"base\":\"MARKET_PRICE\",\"percentage\":92,\"operator\":\"ADD\",\"operand\":1.00}}";
+            String configJsonV2 = "{\"distributionRule\":{\"mode\":\"DIRECT_MARKET_PRICE\"}}";
+            MovieProjectPricingVersionDO firstVersion = MovieProjectPricingVersionDO.builder()
+                    .projectPricingId(identity.getId())
+                    .versionNo(1)
+                    .schemaVersion(1)
+                    .pricingConfigJson(configJsonV1)
+                    .publishedBy(1L)
+                    .publishedAt(now)
+                    .createdAt(now)
+                    .build();
+            MovieProjectPricingVersionDO secondVersion = MovieProjectPricingVersionDO.builder()
+                    .projectPricingId(identity.getId())
+                    .versionNo(2)
+                    .schemaVersion(1)
+                    .pricingConfigJson(configJsonV2)
+                    .publishedBy(1L)
+                    .publishedAt(now.plusMinutes(1))
+                    .createdAt(now.plusMinutes(1))
+                    .build();
+            projectPricingVersionMapper.insert(firstVersion);
+            projectPricingVersionMapper.insert(secondVersion);
+
+            MovieProjectPricingVersionDO latest = projectPricingVersionMapper.selectLatest(identity.getId());
+            assertThat(latest.getVersionNo()).isEqualTo(2);
+            assertThat(JSON.readTree(latest.getPricingConfigJson())).isEqualTo(JSON.readTree(configJsonV2));
+            assertThat(projectPricingVersionMapper.selectByProjectPricingIdAndVersionNo(identity.getId(), 1).getId())
+                    .isEqualTo(firstVersion.getId());
+            assertThat(projectPricingVersionMapper.selectListByIds(List.of(firstVersion.getId(), secondVersion.getId())))
+                    .hasSize(2);
+            assertThat(projectPricingVersionMapper.selectListByIds(List.of())).isEmpty();
+
+            tx.executeWithoutResult(status -> {
+                MovieProjectPricingDO locked = projectPricingMapper.selectByListingIdForUpdate(88001L);
+                assertThat(locked).isNotNull();
+                locked.setCurrentVersionId(secondVersion.getId());
+                locked.setUpdatedAt(now.plusMinutes(2));
+                locked.setUpdatedBy(2L);
+                assertThat(projectPricingMapper.updateById(locked)).isEqualTo(1);
+                assertThat(locked.getVersion()).isEqualTo(1L);
+            });
+
+            MovieProjectPricingDO stale = MovieProjectPricingDO.builder()
+                    .id(identity.getId())
+                    .listingId(88001L)
+                    .buyerId(1001L)
+                    .projectId(2001L)
+                    .platformSpuId(3001L)
+                    .platformSkuId(3101L)
+                    .currentVersionId(firstVersion.getId())
+                    .version(0L)
+                    .updatedAt(now.plusMinutes(3))
+                    .updatedBy(3L)
+                    .build();
+            assertThat(projectPricingMapper.updateById(stale)).isZero();
+
+            MovieProjectPricingDO refreshed = projectPricingMapper.selectByListingId(88001L);
+            assertThat(refreshed.getCurrentVersionId()).isEqualTo(secondVersion.getId());
+            assertThat(refreshed.getVersion()).isEqualTo(1L);
+            assertThat(projectPricingMapper.selectListByListingIds(List.of(88001L))).hasSize(1);
+            assertThat(projectPricingMapper.selectListByListingIds(List.of())).isEmpty();
+            assertThat(projectPricingMapper.selectListByProjectIdAndPlatformSkuId(2001L, 3101L))
+                    .extracting(MovieProjectPricingDO::getListingId)
+                    .contains(88001L);
+        }
+    }
+
+    private static boolean tableExists(String tableName) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
+                Long.class, tableName);
+        return count != null && count > 0;
+    }
+
     /** 插入作用域最小事实；无物理外键允许本测试专注于本表自身约束。 */
     private static void insertTemplate(Connection connection, String scope, long buyerId,
                                        Long projectId, long spuId) throws SQLException {
@@ -150,21 +481,9 @@ class MoviePricingSchemaIntegrationTest {
         }
     }
 
-    /** JSON 内容的完整业务校验归应用服务；本测试只验证区域唯一性与枚举约束。 */
-    private static void insertRule(Connection connection, long versionId, String region, String city) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO sc_movie_pricing_rule "
-                        + "(template_version_id,region_type,city_code,pricing_config_json,created_at) VALUES (?,?,?,'{}',NOW(3))")) {
-            statement.setLong(1, versionId);
-            statement.setString(2, region);
-            statement.setString(3, city);
-            statement.executeUpdate();
-        }
-    }
-
     /** 发布事实必须一次写全，草稿没有发布人和发布时间。 */
-    private static void insertVersion(Connection connection, long templateId, int versionNo,
-                                      int schemaVersion, String status, boolean published) throws SQLException {
+    private static void insertTemplateVersion(Connection connection, long templateId, int versionNo,
+                                              int schemaVersion, String status, boolean published) throws SQLException {
         String publication = published ? "1,NOW(3)" : "NULL,NULL";
         try (PreparedStatement statement = connection.prepareStatement(
                 "INSERT INTO sc_movie_pricing_template_version "
@@ -174,6 +493,58 @@ class MoviePricingSchemaIntegrationTest {
             statement.setInt(2, versionNo);
             statement.setString(3, status);
             statement.setInt(4, schemaVersion);
+            statement.executeUpdate();
+        }
+    }
+
+    /** 插入表达式规则最小测试行，集中覆盖唯一键与 PRESET/EXPRESSION CHECK 边界。 */
+    private static void insertExpressionRule(Connection connection, long templateVersionId, String ruleCode,
+                                             int priority, String ruleMode, String presetCode,
+                                             Integer presetVersion, String paramsJson) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO sc_movie_pricing_expression_rule "
+                        + "(template_version_id,rule_code,rule_name,priority,rule_mode,preset_code,preset_version,"
+                        + "params_json,condition_expression,distribution_price_expression,sales_price_expression,"
+                        + "ancillary_config_json,created_at) "
+                        + "VALUES (?, ?, '规则约束测试', ?, ?, ?, ?, ?, 'true', 'marketPrice', 'marketPrice', '{}', NOW(3))")) {
+            statement.setLong(1, templateVersionId);
+            statement.setString(2, ruleCode);
+            statement.setInt(3, priority);
+            statement.setString(4, ruleMode);
+            statement.setObject(5, presetCode);
+            statement.setObject(6, presetVersion);
+            statement.setObject(7, paramsJson);
+            statement.executeUpdate();
+        }
+    }
+
+    /** 插入项目基础公式身份最小行。 */
+    private static void insertProjectPricing(Connection connection, long listingId, long buyerId,
+                                             long projectId, long spuId, long skuId, long version) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO sc_movie_project_pricing "
+                        + "(listing_id,buyer_id,project_id,platform_spu_id,platform_sku_id,version,created_at,updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, NOW(3), NOW(3))")) {
+            statement.setLong(1, listingId);
+            statement.setLong(2, buyerId);
+            statement.setLong(3, projectId);
+            statement.setLong(4, spuId);
+            statement.setLong(5, skuId);
+            statement.setLong(6, version);
+            statement.executeUpdate();
+        }
+    }
+
+    /** 插入项目基础公式版本最小行。 */
+    private static void insertProjectPricingVersion(Connection connection, long projectPricingId,
+                                                    int versionNo, int schemaVersion) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO sc_movie_project_pricing_version "
+                        + "(project_pricing_id,version_no,schema_version,pricing_config_json,published_by,published_at,created_at) "
+                        + "VALUES (?, ?, ?, '{}', 1, NOW(3), NOW(3))")) {
+            statement.setLong(1, projectPricingId);
+            statement.setInt(2, versionNo);
+            statement.setInt(3, schemaVersion);
             statement.executeUpdate();
         }
     }
@@ -190,9 +561,24 @@ class MoviePricingSchemaIntegrationTest {
                 exception -> assertThat(exception.getErrorCode()).isEqualTo(CHECK_VIOLATED));
     }
 
-    /** 每次测试连接都落在独立容器库。 */
     private static Connection connection() throws SQLException {
-        return DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
+        return dataSource.getConnection();
+    }
+
+    private static String jdbcUrl() {
+        return EXTERNAL_JDBC_URL != null ? EXTERNAL_JDBC_URL : MYSQL.getJdbcUrl();
+    }
+
+    private static String username() {
+        return EXTERNAL_JDBC_URL != null
+                ? System.getProperty("supply-chain.test.jdbc-username", "root")
+                : MYSQL.getUsername();
+    }
+
+    private static String password() {
+        return EXTERNAL_JDBC_URL != null
+                ? System.getProperty("supply-chain.test.jdbc-password", "")
+                : MYSQL.getPassword();
     }
 
     /** 可抛出 JDBC 异常的最小测试动作。 */

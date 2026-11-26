@@ -55,6 +55,15 @@ class FulfillmentCaseSchemaIntegrationTest {
                             """, "legacy-" + command, command);
                 }
                 connection.commit();
+
+                // 模拟功能分支已落库，随后由应用加载合并后的完整清单。
+                liquibase.getDatabaseChangeLog().getChangeSets().stream()
+                        .filter(change -> java.util.Set.of("072-routing-sku-version-weights", "074-yangshipin-scenic-ticket")
+                                .contains(change.getId()))
+                        .forEach(change -> change.setIgnore(true));
+                liquibase.update(new liquibase.Contexts(), new liquibase.LabelExpression());
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID='074-manual-failure-and-refulfillment'", Long.class)).isEqualTo(1L);
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID='074-yangshipin-scenic-ticket'", Long.class)).isZero();
             }
             try (var context = new SpringApplicationBuilder(Fixture.class).web(WebApplicationType.NONE).run(
                     "--aifuli.supply-chain.enabled=true",
@@ -63,6 +72,7 @@ class FulfillmentCaseSchemaIntegrationTest {
                     "--aifuli.supply-chain.datasource.password=" + mysql.getPassword(),
                     "--aifuli.supply-chain.datasource.driver-class-name=com.mysql.cj.jdbc.Driver")) {
                 var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID='074-yangshipin-scenic-ticket'", Long.class)).isEqualTo(1L);
                 assertThat(jdbc.queryForObject("SELECT DATA_TYPE FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='sc_fulfillment_case_action' AND column_name='evidence_key_version'", String.class)).isEqualTo("varchar");
                 assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_call_log WHERE call_no='legacy-call' AND remote_code IS NULL AND business_send_started IS NULL AND evidence_ciphertext IS NULL", Long.class)).isEqualTo(1L);
                 assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='sc_fulfillment_case_action' AND column_name='take_started_flag'", Long.class)).isEqualTo(1L);
@@ -158,7 +168,7 @@ class FulfillmentCaseSchemaIntegrationTest {
                         .hasMessageContaining("ck_sc_case_action_active");
                 assertThat(jdbc.queryForObject("SELECT evidence_key_version FROM sc_fulfillment_case_action WHERE action_no='completed-one'", String.class)).isEqualTo("local-v1");
             }
-            // 再次启动时Liquibase不重复执行074，不改变既有人工审计。
+            // 再次启动时Liquibase不重复执行人工处置迁移，不改变既有人工审计。
             try (var connection = java.sql.DriverManager.getConnection(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
                  var liquibase = new liquibase.Liquibase("db/changelog/db.changelog-master.yaml",
                          new liquibase.resource.ClassLoaderResourceAccessor(), new liquibase.database.jvm.JdbcConnection(connection))) {

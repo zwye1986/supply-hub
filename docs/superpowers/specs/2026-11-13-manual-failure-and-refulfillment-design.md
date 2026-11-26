@@ -165,7 +165,9 @@
 
 新增前向Liquibase迁移，扩展命令类型CHECK、verifyActionNo引用条件和新审计字段，不能修改已执行的066／071脚本。旧数据不回填成已完成人工线下核实，旧action和加密证据继续可读。
 
-Case的resolution_action同步允许三种新命令类型，继续要求已结案时具备真实operator_id、resolved_at及空活动标记；不能把线下确认伪装为旧证据式CONFIRM_FAILURE，也不能删除原结案约束。当前074仅在本地未交付工作区及隔离测试库使用，新增约束纳入同一前向迁移，历史生产脚本不改。
+Case的resolution_action同步允许三种新命令类型，继续要求已结案时具备真实operator_id、resolved_at及空活动标记；不能把线下确认伪装为旧证据式CONFIRM_FAILURE，也不能删除原结案约束。合并保留已推送的 `074-manual-failure-and-refulfillment` 的完整 ID、作者、changelog 路径和 SQL 内容。央视频 `074-yangshipin-scenic-ticket` 使用独立完整 ID，两者可共存。
+
+首次受理沿用事务外三号批次。重新采购在事务外使用同一号池分配独立的 billno 和 `BO_` 尝试号，沿用原平台订单号；锁内计算递增的尝试序号。ActionNo 重放沿用已持久化的目标尝试。
 
 ## 8. 前端仍在订单详情操作
 

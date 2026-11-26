@@ -6,6 +6,8 @@ import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengExecutionPermit;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengFlowTrigger;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengStableFailureReason;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCaseService;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.BOrderDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentCaseActionDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentExceptionCaseDO;
@@ -140,6 +142,8 @@ public class FulfillmentCaseAdminService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<FulfillmentCaseRetakeExecutionService> retakeService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<CardshopCaseService> cardshopCases;
 
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<FulfillmentRefulfillmentLifecycle> refulfillmentLifecycle;
@@ -164,7 +168,8 @@ public class FulfillmentCaseAdminService {
                                  String manualFailUnavailableReason, String refulfillSameSupplierUnavailableReason,
                                  String refulfillRerouteUnavailableReason,
                                  Long sourceSupplierId, Long sourceOfferId, Long sourceOfferVersionId,
-                                 Long sourceConnectorVersionId, Long quantity, Long buyerSettlementAmount) {
+                                 Long sourceConnectorVersionId, Long quantity, Long buyerSettlementAmount,
+                                 @com.fasterxml.jackson.annotation.JsonUnwrapped CardshopCaseService.SupplierStatus cardshop) {
     }
 
     public CaseDetailView getCaseDetail(String caseNo) {
@@ -203,10 +208,11 @@ public class FulfillmentCaseAdminService {
                 latestAction != null ? latestAction.getActionNo() : null,
                 latestAction != null ? latestAction.getExecutionStatus() : null,
                 latestAction != null ? latestAction.getVerifyConclusion() : null,
-                canVerify, canConfirmFailure, offlineReason == null, offlineReason == null, offlineReason == null,
+                canVerify, !isCardshop(ctx) && canConfirmFailure, offlineReason == null, offlineReason == null, offlineReason == null,
                 offlineReason, offlineReason, offlineReason,
                 ctx.bOrder().getSupplierId(), ctx.bOrder().getOfferId(), ctx.bOrder().getOfferVersionId(),
-                ctx.bOrder().getConnectorVersionId(), ctx.bOrder().getRequestedQuantity(), ctx.order().getBuyerSettlementAmount());
+                ctx.bOrder().getConnectorVersionId(), ctx.bOrder().getRequestedQuantity(), ctx.order().getBuyerSettlementAmount(),
+                isCardshop(ctx) ? cardshopCases.getObject().status(ctx.latestOperation(), ctx.bOrder(), canVerify) : null);
     }
 
     /** 仅给出本地操作资格，不预测当前路由或把历史供应商成功当作线下结论的否决证据。人工重履约设计§3.1、§8。 */
@@ -246,7 +252,8 @@ public class FulfillmentCaseAdminService {
                                  Long bOrderId, String operationNo, Long targetBOrderId, String targetBOrderNo,
                                  String targetBillno, String targetOperationNo, Long targetRoutingRoundId,
                                  String resolutionSource, String resolutionSnapshotJson, LocalDateTime completedAt,
-                                 String requestReason, Long actorId, Long targetSupplierId) {
+                                 String requestReason, Long actorId, Long targetSupplierId,
+                                 @com.fasterxml.jackson.annotation.JsonUnwrapped CardshopCaseService.SupplierStatus cardshop) {
     }
 
     public CaseActionView getAction(String caseNo, String actionNo) {
@@ -255,14 +262,16 @@ public class FulfillmentCaseAdminService {
         if (action == null || !Objects.equals(action.getCaseId(), ctx.caseDo().getId())) {
             throw new IllegalArgumentException("Case action does not exist: " + actionNo);
         }
-        return toActionView(action, action.getTargetBOrderId() == null ? null : bOrderMapper.selectById(action.getTargetBOrderId()));
+        var target = action.getTargetBOrderId() == null ? null : bOrderMapper.selectById(action.getTargetBOrderId());
+        return toActionView(action, target, isCardshop(ctx) ? cardshopCases.getObject().actionStatus(action) : null);
     }
 
     static CaseActionView toActionView(FulfillmentCaseActionDO action) {
-        return toActionView(action, null);
+        return toActionView(action, null, null);
     }
 
-    static CaseActionView toActionView(FulfillmentCaseActionDO action, BOrderDO target) {
+    /** 完整视图：人工处置关联目标尝试，卡管核实带供应商状态，二者由调用方按 Case 类型分别提供。 */
+    static CaseActionView toActionView(FulfillmentCaseActionDO action, BOrderDO target, CardshopCaseService.SupplierStatus cardshop) {
         return new CaseActionView(action.getActionNo(), action.getCommandType(), action.getExecutionStatus(),
                 action.getVerifyConclusion(), action.getExternalSupplierStatus(), action.getValidNotCreatedCount(),
                 action.getFreshUntil(), action.getActualCaseVersion(), action.getActualGeneration(),
@@ -270,12 +279,23 @@ public class FulfillmentCaseAdminService {
                 action.getBOrderId(), action.getOperationNo(), action.getTargetBOrderId(), target == null ? null : target.getBOrderNo(),
                 target == null ? null : target.getBillno(), action.getTargetOperationNo(), action.getTargetRoutingRoundId(),
                 action.getResolutionSource(), action.getResolutionSnapshotJson(), action.getCompletedAt(), action.getRequestReason(), action.getActorId(),
-                target == null ? null : target.getSupplierId());
+                target == null ? null : target.getSupplierId(), cardshop);
+    }
+
+    /** 卡管核实：只带卡管供应商状态，不读取目标尝试。 */
+    public static CaseActionView toActionView(FulfillmentCaseActionDO action, CardshopCaseService.SupplierStatus cardshop) {
+        return toActionView(action, null, cardshop);
+    }
+
+    /** 人工处置的目标尝试关联；无卡管状态。 */
+    static CaseActionView toActionView(FulfillmentCaseActionDO action, BOrderDO target) {
+        return toActionView(action, target, null);
     }
 
     /** 完整历史按时间、主键倒序分页；批量关联目标尝试，不读取checkpoint或卡密。人工重履约设计§7。 */
     public com.aifuli.framework.common.pojo.PageResult<CaseActionView> getActions(String caseNo, com.aifuli.framework.common.pojo.PageParam page) {
         var ctx = loadCaseContext(caseNo);
+        var cardshop = isCardshop(ctx) ? cardshopCases.getObject() : null;
         var rows = caseActionMapper.selectPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<FulfillmentCaseActionDO>(page.getPageNo(), page.getPageSize()),
                 new LambdaQueryWrapper<FulfillmentCaseActionDO>().eq(FulfillmentCaseActionDO::getCaseId, ctx.caseDo().getId())
                         .orderByDesc(FulfillmentCaseActionDO::getCreatedAt).orderByDesc(FulfillmentCaseActionDO::getId));
@@ -283,7 +303,8 @@ public class FulfillmentCaseAdminService {
         var targets = ids.isEmpty() ? java.util.Map.<Long, BOrderDO>of() : bOrderMapper.selectByIds(ids).stream()
                 .collect(java.util.stream.Collectors.toMap(BOrderDO::getId, java.util.function.Function.identity()));
         return new com.aifuli.framework.common.pojo.PageResult<>(rows.getRecords().stream()
-                .map(action -> toActionView(action, action.getTargetBOrderId() == null ? null : targets.get(action.getTargetBOrderId()))).toList(), rows.getTotal());
+                .map(action -> toActionView(action, action.getTargetBOrderId() == null ? null : targets.get(action.getTargetBOrderId()),
+                        cardshop == null ? null : cardshop.actionStatus(action))).toList(), rows.getTotal());
     }
 
     // ==================== 核实受理（HTTP 成功只表示命令已受理） ====================
@@ -296,6 +317,7 @@ public class FulfillmentCaseAdminService {
     public CaseActionView submitVerify(VerifySubmitCommand command) {
         Objects.requireNonNull(command, "command is required");
         var ctx = loadCaseContext(command.caseNo());
+        if (isCardshop(ctx)) return cardshopCases.getObject().submit(command);
         requireHuashengCard(ctx, "verify");
         byte[] fingerprint = fingerprint(command.actorId(), VERIFY_ORIGIN, command.caseNo(),
                 ctx.bOrder().getBOrderNo(), ctx.latestOperation().getOperationNo(),
@@ -848,6 +870,10 @@ public class FulfillmentCaseAdminService {
         if (!com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderType.CARD.name().equals(ctx.order().getOrderType())) throw new IllegalArgumentException("仅支持 CARD 原单");
     }
 
+    private static boolean isCardshop(CaseContext ctx) {
+        return Objects.equals(ctx.latestOperation().getCheckpointSchemaVersion(), CardshopCheckpointCodec.STORED_SCHEMA_VERSION);
+    }
+
     HuashengCheckpoint decryptCheckpoint(CaseContext ctx) {
         var operation = ctx.latestOperation();
         var binding = new HuashengCheckpoint.Binding(ctx.bOrder().getId(), ctx.bOrder().getBOrderNo(),
@@ -868,7 +894,7 @@ public class FulfillmentCaseAdminService {
     }
 
     /** 命令指纹：绑定真实 actor、命令类型、Case／原单身份及全部业务参数（设计 §6.3）。 */
-    static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
+    public static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
                                       String operationNo, Long expectedCaseVersion, Long expectedGeneration,
                                       String verifyActionNo, String reason) {
         String canonical;

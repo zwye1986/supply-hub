@@ -12,6 +12,49 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FulfillmentOperationTicketFactoryTest {
+    @Test void cardshopUsesFrozenItemIdentitiesAndOrderPriceWithoutPrivateKeyOrCurrentSetLookup() {
+        var frozen = mock(com.aifuli.module.supplychain.infrastructure.security.FrozenCredentialSetResolver.class);
+        var current = mock(com.aifuli.module.supplychain.infrastructure.security.CredentialSetResolver.class);
+        var identities = List.of(new FrozenCredentialItemIdentity(11L,"appSecret","ENV",2),
+                new FrozenCredentialItemIdentity(12L,"aesKey","ENV",3));
+        Map<String,char[]> secrets = new HashMap<>();
+        secrets.put("appSecret","synthetic-app".toCharArray()); secrets.put("aesKey","0123456789abcdef".toCharArray());
+        when(frozen.resolve(42L,identities,Set.of("appSecret","aesKey"))).thenReturn(secrets);
+        var factory = new FulfillmentOperationTicketFactory(mock(CredentialSlotMapper.class),List.of(),new FulfillmentCallbackProperties(),
+                List.of(current),null,frozen);
+        var config = new PublishedConnectorConfiguration("CON",71L,1,"CARDSHOP_ORDER_V1","https://cardshop.invalid","APP",null,null,
+                Set.of(),42L,com.aifuli.module.supplychain.supplieradapter.metadata.CredentialBindingMode.CREDENTIAL_SET,
+                1200,2300,Map.of(),identities);
+        var operation = FulfillmentOperationDO.builder().bOrderId(101L).operationNo("OP").adapterStepCode("SEND_KM").build();
+        var order = BOrderDO.builder().id(101L).bOrderNo("BO").billno("FROZEN_BILL").offerVersionId(81L).connectorVersionId(71L)
+                .requestedQuantity(1L).currency("CNY").supplierSettlementUnitPrice(10300L).expectedSupplierSettlementAmount(10300L).build();
+        var offer = SupplierOfferVersionDO.builder().id(81L).connectorVersionId(71L).externalSkuCode("STOCK_01")
+                .currency("CNY").supplierSettlementUnitPrice(10300L).build();
+        var ticket = factory.create(operation,order,FulfillmentRequestDO.builder().build(),SupplierDO.builder().supplierCode("SUP").build(),
+                offer,config,FulfillmentOperationKind.QUERY_ORDER,null,null,"TRACE");
+        assertThat(ticket.billno()).isEqualTo("FROZEN_BILL"); assertThat(ticket.expectedSupplierSettlementAmount()).isEqualTo(10300L);
+        assertThat(ticket.frozenCredentialItems()).isEqualTo(identities); assertThat(ticket.credentialSetId()).isEqualTo(42L);
+        assertThat(ticket.credentialMaterial()).isNull(); assertThat(ticket.secretKey()).isNull(); assertThat(ticket.extraParameters()).isEmpty();
+        assertThat(ticket.cardshopCredentialMaterial().aesKey()).isEqualTo("0123456789abcdef");
+        assertThat(ticket.cardshopCredentialMaterial().toString()).doesNotContain("synthetic-app","0123456789abcdef");
+        assertThatThrownBy(() -> new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(ticket.cardshopCredentialMaterial()))
+                .isInstanceOf(java.io.IOException.class);
+        verifyNoInteractions(current); secrets.values().forEach(chars -> assertThat(chars).containsOnly('\0'));
+        order.setConnectorVersionId(72L);
+        assertThatThrownBy(() -> factory.create(operation,order,FulfillmentRequestDO.builder().build(),SupplierDO.builder().build(),
+                offer,config,FulfillmentOperationKind.QUERY_ORDER,null,null,"TRACE")).isInstanceOf(IllegalStateException.class);
+        order.setConnectorVersionId(71L);
+        offer.setId(82L);
+        assertThatThrownBy(() -> factory.create(operation,order,FulfillmentRequestDO.builder().build(),SupplierDO.builder().build(),
+                offer,config,FulfillmentOperationKind.QUERY_ORDER,null,null,"TRACE")).isInstanceOf(IllegalStateException.class);
+        offer.setId(81L); offer.setSupplierSettlementUnitPrice(10299L);
+        assertThatThrownBy(() -> factory.create(operation,order,FulfillmentRequestDO.builder().build(),SupplierDO.builder().build(),
+                offer,config,FulfillmentOperationKind.FULFILL,null,null,"TRACE")).isInstanceOf(IllegalStateException.class);
+        offer.setSupplierSettlementUnitPrice(10300L); order.setBillno(null);
+        assertThatThrownBy(() -> factory.create(operation,order,FulfillmentRequestDO.builder().build(),SupplierDO.builder().build(),
+                offer,config,FulfillmentOperationKind.FULFILL,null,null,"TRACE")).isInstanceOf(IllegalStateException.class);
+    }
+
     @Test void queryTicketKeepsFrozenReferencesWithoutAccountAndFallsBackToBOrderBillno() {
         var factory=new FulfillmentOperationTicketFactory(mock(CredentialSlotMapper.class),List.of(),new FulfillmentCallbackProperties());
         var operation=FulfillmentOperationDO.builder().operationNo("OP_ORIGINAL").operationKind("FULFILL")

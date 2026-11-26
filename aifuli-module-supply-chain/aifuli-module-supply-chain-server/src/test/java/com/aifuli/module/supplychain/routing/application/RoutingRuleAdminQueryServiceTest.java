@@ -65,6 +65,60 @@ class RoutingRuleAdminQueryServiceTest {
     }
 
     @Test
+    void detailReturnsCompleteSkuIdentityAndVersionWeights() {
+        stubEffectiveVersion();
+        StdRoutingRuleDO configured = rule(1L, "RR_SKU", "指定商品", NOW, "AUTO", "ALL",
+                "ALL", "ALL", null, "STABLE", "PRICE", "COMPOSITE");
+        configured.setProductMode("SPECIFIED");
+        when(ruleMapper.selectByPolicyVersionId(10L)).thenReturn(List.of(configured));
+        when(scopeMapper.selectByRuleIds(anyCollection())).thenReturn(List.of(
+                scope(1L, 1L, "PLATFORM_SKU", "SKU_B"),
+                scope(2L, 1L, "PLATFORM_SKU", "SKU_A")));
+        var json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .valueToTree(service.get("RR_SKU"));
+        assertThat(json.path("skuCodes").toString()).isEqualTo("[\"SKU_A\",\"SKU_B\"]");
+        assertThat(json.path("productMode").asText()).isEqualTo("SPECIFIED");
+        assertThat(json.path("policyVersionId").asLong()).isEqualTo(10L);
+        assertThat(json.path("productCount").asLong()).isEqualTo(2L);
+        assertThat(json.path("weights").path("stability").asInt()).isEqualTo(60);
+    }
+
+    @Test
+    void configuredAllDoesNotExpandCatalogAndResolvesCurrentVersion() {
+        stubEffectiveVersion();
+        when(ruleMapper.selectOne(any(com.baomidou.mybatisplus.core.conditions.Wrapper.class)))
+                .thenReturn(StdRoutingRuleDO.builder().id(1L).ruleCode("GLOBAL_DEFAULT")
+                        .policyVersionId(10L).productMode("ALL").build());
+
+        var result = service.products("GLOBAL_DEFAULT", null, null, null);
+
+        assertThat(result.ruleCode()).isEqualTo("GLOBAL_DEFAULT");
+        assertThat(result.policyVersionId()).isEqualTo(10L);
+        assertThat(result.productMode()).isEqualTo(RoutingRuleScopeMode.ALL);
+        assertThat(result.total()).isNull();
+        assertThat(result.list()).isEmpty();
+        verifyNoInteractions(scopeMapper);
+    }
+
+    @Test
+    void explicitDraftOrOtherRoutingTypeCannotExposeConfiguredProducts() {
+        when(versionMapper.selectById(20L)).thenReturn(SupplierRoutingPolicyVersionDO.builder()
+                .id(20L).policyId(2L).status((short) 0).build());
+        when(versionMapper.selectById(21L)).thenReturn(SupplierRoutingPolicyVersionDO.builder()
+                .id(21L).policyId(3L).status((short) 10).build());
+        when(policyMapper.selectById(3L)).thenReturn(SupplierRoutingPolicyDO.builder()
+                .id(3L).routingType(RoutingType.SCENARIO.code()).build());
+
+        for (long versionId : List.of(20L, 21L, 99L)) {
+            assertThatThrownBy(() -> service.products("RR_A", versionId, 1, 20))
+                    .isInstanceOf(ServiceException.class)
+                    .extracting(ex -> ((ServiceException) ex).getCode())
+                    .isEqualTo(ROUTING_RULE_NOT_FOUND.getCode());
+        }
+        verifyNoInteractions(ruleMapper, scopeMapper);
+    }
+
+    @Test
     void pageMapsAutoAndFixedNewestFirst() {
         stubEffectiveVersion();
         StdRoutingRuleDO auto = rule(2L, "RR_AUTO", "双候选自动", NOW.plusMinutes(1), "AUTO", "ALL",
@@ -100,7 +154,7 @@ class RoutingRuleAdminQueryServiceTest {
         assertThat(first.priorities()).extracting(item -> item.strategy())
                 .containsExactly(RoutingRuleStrategy.STABLE, RoutingRuleStrategy.PRICE,
                         RoutingRuleStrategy.COMPOSITE);
-        assertThat(first.weights()).isEqualTo(new RoutingRuleAdminQueryService.WeightView(40, 30, 30));
+        assertThat(first.weights()).isEqualTo(new RoutingRuleAdminQueryService.WeightView(60, 20, 20));
         assertThat(first.status()).isEqualTo(RoutingRuleStatus.ENABLED);
         assertThat(first.protectedRule()).isFalse();
         var second = result.getList().get(1);
@@ -113,7 +167,32 @@ class RoutingRuleAdminQueryServiceTest {
                         RoutingRuleStrategy.COMPOSITE);
         assertThat(first.getClass().getRecordComponents())
                 .extracting(component -> component.getName())
-                .doesNotContain("id", "policyId", "policyVersionId", "configDigest");
+                .contains("policyVersionId", "productMode", "productCount")
+                .doesNotContain("id", "policyId", "configDigest");
+        assertThat(first.skuCodes()).isNull();
+    }
+
+    @Test
+    void pageFiltersRouteModeBeforePaginationAndCountsOnlyMatches() {
+        stubEffectiveVersion();
+        when(ruleMapper.selectByPolicyVersionId(10L)).thenReturn(List.of(
+                rule(4L, "AUTO_NEW", "自动", NOW.plusMinutes(3), "AUTO", "ALL", "ALL", "ALL", null,
+                        "STABLE", "PRICE", "COMPOSITE"),
+                rule(3L, "FIXED_NEW", "固定", NOW.plusMinutes(2), "FIXED", "ALL", "ALL", "ALL", null,
+                        "STABLE", "PRICE", "COMPOSITE"),
+                rule(2L, "AUTO_OLD", "自动", NOW.plusMinutes(1), "AUTO", "ALL", "ALL", "ALL", null,
+                        "STABLE", "PRICE", "COMPOSITE"),
+                rule(1L, "FIXED_OLD", "固定", NOW, "FIXED", "ALL", "ALL", "ALL", null,
+                        "STABLE", "PRICE", "COMPOSITE")));
+
+        for (RoutingRuleRouteMode mode : RoutingRuleRouteMode.values()) {
+            var result = service.page(new RoutingRuleAdminQueryService.RoutingRulePageQuery(
+                    null, null, null, null, null, null, null, null, null, 2, 1, mode));
+            assertThat(result.getTotal()).isEqualTo(2L);
+            assertThat(result.getList()).extracting(RoutingRuleAdminQueryService.RoutingRuleView::ruleCode)
+                    .containsExactly(mode.name() + "_OLD");
+        }
+        assertThat(service.page(query()).getTotal()).isEqualTo(4L);
     }
 
     @Test
@@ -162,7 +241,11 @@ class RoutingRuleAdminQueryServiceTest {
         var detail = service.get("GLOBAL_DEFAULT");
 
         assertThat(page.getTotal()).isEqualTo(1L);
-        assertThat(page.getList()).containsExactly(detail);
+        assertThat(page.getList()).extracting(RoutingRuleAdminQueryService.RoutingRuleView::ruleCode)
+                .containsExactly(detail.ruleCode());
+        assertThat(page.getList().getFirst().skuCodes()).isNull();
+        assertThat(detail.skuCodes()).isEmpty();
+        assertThat(detail.productCount()).isNull();
         assertThat(detail.supplierMode()).isEqualTo(RoutingRuleScopeMode.ALL);
         assertThat(detail.supplierCodes()).isEmpty();
         assertThat(detail.supplierNames()).isEmpty();
@@ -218,7 +301,8 @@ class RoutingRuleAdminQueryServiceTest {
                         .stabilityWeight(40).priceWeight(30).timelinessWeight(30).build()));
         when(versionMapper.selectEffective(any(), any(LocalDateTime.class)))
                 .thenReturn(List.of(SupplierRoutingPolicyVersionDO.builder().id(10L).policyId(9L)
-                        .versionNo(1).status((short) 10).validFrom(NOW.minusDays(1)).build()));
+                        .versionNo(1).status((short) 10).validFrom(NOW.minusDays(1))
+                        .stabilityWeight(60).priceWeight(20).timelinessWeight(20).build()));
     }
 
     private static RoutingRuleAdminQueryService.RoutingRulePageQuery query() {
@@ -234,7 +318,7 @@ class RoutingRuleAdminQueryServiceTest {
                 .ruleCode(code).ruleName(name).routeMode(routeMode)
                 .primarySupplierId(primarySupplierId)
                 .distributorMode(distributorMode).projectMode(projectMode)
-                .productTypeMode(productTypeMode).supplierMode("SPECIFIED")
+                .productTypeMode(productTypeMode).supplierMode("SPECIFIED").productMode("ALL")
                 .strategyPriority1(strategy1).strategyPriority2(strategy2).strategyPriority3(strategy3)
                 .rulePriority(100).status((short) 10).protectedRule(false).version(0L)
                 .updatedBy(1016L).createdAt(NOW).updatedAt(updatedAt).build();

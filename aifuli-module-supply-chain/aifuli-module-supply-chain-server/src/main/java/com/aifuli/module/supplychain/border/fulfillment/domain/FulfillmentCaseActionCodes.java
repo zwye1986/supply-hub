@@ -8,6 +8,8 @@ package com.aifuli.module.supplychain.border.fulfillment.domain;
 public final class FulfillmentCaseActionCodes {
     public static final String VERIFY_ORIGIN = "VERIFY_ORIGIN";
     public static final String CONFIRM_FAILURE = "CONFIRM_FAILURE";
+    /** 可信原单查询完成交付后解决Case，不是客户端直接改成功的命令。 */
+    public static final String CONFIRM_SUCCESS = "CONFIRM_SUCCESS";
     /** 受控原单取卡；设计：docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md#141-两步命令与资格。 */
     public static final String RETRY_TAKE = "RETRY_TAKE";
     /** 线下确认原尝试失败，不依赖在线核实命令；新人工语义见2026-11-13设计 §4。 */

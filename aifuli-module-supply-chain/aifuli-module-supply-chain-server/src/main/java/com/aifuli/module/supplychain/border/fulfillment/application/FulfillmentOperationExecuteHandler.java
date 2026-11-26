@@ -65,6 +65,8 @@ public class FulfillmentOperationExecuteHandler implements PersistentTimerHandle
     private final FulfillmentOperationTicketFactory ticketFactory;
     private final RechargeFrequencyLifecycle frequencyLifecycle;
     private final ObjectProvider<HuashengFulfillmentRunner> huashengRunnerProvider;
+    @Autowired
+    private ObjectProvider<com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopRecoveryService> cardshopRecoveryProvider;
 
     @Autowired
     public FulfillmentOperationExecuteHandler(
@@ -150,6 +152,11 @@ public class FulfillmentOperationExecuteHandler implements PersistentTimerHandle
         BOrderDO bOrder = bOrderMapper.selectById(operation.getBOrderId());
         if (bOrder != null) {
             PublishedConnectorConfiguration connectorConfig = connectorResolver.resolve(bOrder.getConnectorVersionId());
+            if (connectorConfig != null && com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
+                var cardshop = cardshopRecoveryProvider != null ? cardshopRecoveryProvider.getIfAvailable() : null;
+                if (cardshop == null) throw new IllegalStateException("卡管履约执行器未启用");
+                return cardshop.run(operationNo, false, null, payload.path("originTraceId").asText(null));
+            }
             if (connectorConfig != null && HuashengOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
                 HuashengFulfillmentRunner huashengRunner = huashengRunnerProvider != null ? huashengRunnerProvider.getIfAvailable() : null;
                 if (huashengRunner == null) {

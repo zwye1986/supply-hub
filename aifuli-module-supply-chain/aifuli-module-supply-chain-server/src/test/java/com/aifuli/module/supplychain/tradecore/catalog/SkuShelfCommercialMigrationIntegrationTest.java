@@ -120,7 +120,7 @@ class SkuShelfCommercialMigrationIntegrationTest {
         List<Map<String, Object>> upgraded = jdbc.queryForList("SELECT * FROM sc_platform_sku ORDER BY id");
         migrate(null);
         assertThat(jdbc.queryForList("SELECT * FROM sc_platform_sku ORDER BY id")).isEqualTo(upgraded);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(76L);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(78L);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
                   AND TABLE_NAME='sc_supplier_offer_version' AND IS_NULLABLE='NO'
