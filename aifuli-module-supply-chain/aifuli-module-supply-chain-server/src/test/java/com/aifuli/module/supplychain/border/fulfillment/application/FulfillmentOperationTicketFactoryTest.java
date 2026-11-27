@@ -151,7 +151,7 @@ class FulfillmentOperationTicketFactoryTest {
         var binding = new com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengCheckpoint.Binding(
                 100L, "BO_100", "OP_100", 1, AdapterStepCode.PLACE_ORDER, 71L, 81L, configDigest);
         var placeParams = new com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengCheckpoint.PlaceParameters(
-                "BILL_100", 9999L, 1, 300, "13800138000", "https://api.aifuli.cn/callbacks/suppliers/huasheng/71");
+                "BILL_100", 321L, 1, 600, "13800138000", "https://api.aifuli.cn/callbacks/suppliers/huasheng/71");
         var checkpoint = new com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengCheckpoint(
                 binding, placeParams, null, null,
                 new com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengCheckpoint.Progress(
@@ -214,6 +214,9 @@ class FulfillmentOperationTicketFactoryTest {
         assertThat(ticket.frozenCredentialItems()).containsExactly(frozenItem);
         assertThat(ticket.credentialMaterial()).isEqualTo(credentialMaterial);
         assertThat(ticket.secretKey()).isNull();
+        assertThat(ticket.externalSkuCode()).isEqualTo("321");
+        assertThat(ticket.quantity()).isEqualTo(1L);
+        assertThat(ticket.extraParameters()).containsEntry("expireTime", "600").containsEntry("outMobile", "13800138000");
 
         // Checkpoint payload is plaintext bytes, decodable by codec.decodePlaintext
         assertThat(ticket.checkpointPayload()).isNotNull();

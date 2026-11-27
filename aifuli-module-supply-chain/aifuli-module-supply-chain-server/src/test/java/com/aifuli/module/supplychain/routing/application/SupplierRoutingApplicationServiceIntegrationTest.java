@@ -1,6 +1,9 @@
 package com.aifuli.module.supplychain.routing.application;
 
 import com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus;
+import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapper;
+import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
@@ -53,10 +56,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -216,20 +221,84 @@ class SupplierRoutingApplicationServiceIntegrationTest {
             assertThat(quotaAdmin.put("QINAMENG", sku.getSkuCode(), 1L, 1L).dailyLimit())
                     .isEqualTo(1L);
             assertThat(quotaAdmin.get("QINAMENG", sku.getSkuCode()).dailyLimit()).isEqualTo(1L);
-            insertQuotaOrder(jdbc, buyer, sku, qnmSupplier, now);
+            // 昨天的平台订单今天采购，必须按 BOrder 的尝试日占用今天配额。
+            insertQuotaOrder(jdbc, buyer, sku, qnmSupplier, now, 1);
             SupplierRoutingApplicationService.RoutingSnapshot fullQuota = routing.route(input);
             assertThat(fullQuota.decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
             assertThat(fullQuota.decision().orderedCandidates().getFirst().rejectionReasons())
                     .contains(SupplierRoutingApplicationService.REJECT_DAILY_QUOTA_EXCEEDED);
+            Long sourceBOrderId = jdbc.queryForObject("SELECT id FROM sc_b_order WHERE b_order_no = ?",
+                    Long.class, "QUOTA_B_ORDER_1");
+            RoutingInput replacingSource = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now, Map.of(), null, 9_800L, sourceBOrderId);
+            assertThat(routing.route(replacingSource).decision().selectedCandidate().supplierCode())
+                    .isEqualTo("QINAMENG");
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, null)).isTrue();
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, sourceBOrderId)).isFalse();
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, -1L)).isTrue();
+            var reader = context.getBean(CurrentSupplyEligibilityReader.class);
+            assertThat(reader.readProject(replacingSource).routingSnapshot().decision()
+                    .selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            // 仍按原冻结结算价防亏损，排除源尝试不代表可以用最新价格授权。
+            var frozenLow = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now.minusYears(1), Map.of(), null, 800L, sourceBOrderId);
+            var lowPriceDecision = reader.readProject(frozenLow).routingSnapshot().decision();
+            assertThat(lowPriceDecision.orderedCandidates().getFirst().rejectionReasons()).contains("NEGATIVE_MARGIN");
+            assertThat(lowPriceDecision.selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            // 排除源不豁免同供应商的其他订单；重路由也不能选择已被其他订单占满的供应商。
+            insertQuotaOrder(jdbc, buyer, sku, qnmSupplier, now, 2);
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, sourceBOrderId)).isTrue();
+            assertThat(routing.route(replacingSource).decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = 50, active_flag = NULL WHERE b_order_no = ?",
+                    "QUOTA_B_ORDER_2");
+
+            // 同一尝试同时 active 和成功也只能计 1；平台退款不返还供应商采购配额。
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = ? WHERE id = ?",
+                    BOrderFulfillmentStatus.SUCCEEDED.getCode(), sourceBOrderId);
+            var orderMapper = context.getBean(SupplyChainOrderMapper.class);
+            LocalDateTime day = now.toLocalDate().atStartOfDay();
+            assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                    day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), null)).isEqualTo(1L);
+            jdbc.update("UPDATE sc_b_order SET active_flag = NULL WHERE id = ?", sourceBOrderId);
+            jdbc.update("UPDATE sc_supply_chain_order SET order_status = ?, aftersale_status = 30 WHERE order_no = ?",
+                    SupplyChainOrderStatus.SUCCEEDED.getCode(), "QUOTA_ORDER_1");
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, null)).isTrue();
+            assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = 50, active_flag = NULL WHERE b_order_no = ?",
+                    "QUOTA_B_ORDER_1");
             jdbc.update("UPDATE sc_supply_chain_order SET order_status = ? WHERE order_no = ?",
                     SupplyChainOrderStatus.FAILED.getCode(), "QUOTA_ORDER_1");
             assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = ? WHERE id = ?",
+                    BOrderFulfillmentStatus.CANCELLED.getCode(), sourceBOrderId);
             jdbc.update("UPDATE sc_supply_chain_order SET order_status = ? WHERE order_no = ?",
                     SupplyChainOrderStatus.CANCELLED.getCode(), "QUOTA_ORDER_1");
             assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = 10, active_flag = 1, created_at = ? WHERE b_order_no = ?",
+                    now.minusDays(1), "QUOTA_B_ORDER_1");
             jdbc.update("UPDATE sc_supply_chain_order SET order_status = ?, created_at = ? WHERE order_no = ?",
                     SupplyChainOrderStatus.PROCESSING.getCode(), now.minusDays(1), "QUOTA_ORDER_1");
             assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            // 外层已建立旧 RR 快照，新入口仍看到随后提交的占用；未提交失活不能绕过排除身份。
+            TransactionTemplate outer = new TransactionTemplate(context.getBean("supplyChainTransactionManager",
+                    PlatformTransactionManager.class));
+            outer.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            TransactionTemplate independent = new TransactionTemplate(context.getBean("supplyChainTransactionManager",
+                    PlatformTransactionManager.class));
+            independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            outer.executeWithoutResult(status -> {
+                assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                        day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), null)).isZero();
+                independent.executeWithoutResult(ignored -> jdbc.update(
+                        "UPDATE sc_b_order SET fulfillment_status = 10, active_flag = 1, created_at = ? WHERE id = ?",
+                        now, sourceBOrderId));
+                assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                        day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), null)).isZero();
+                jdbc.update("UPDATE sc_b_order SET active_flag = NULL WHERE id = ?", sourceBOrderId);
+                assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, null)).isTrue();
+                assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, sourceBOrderId)).isFalse();
+                status.setRollbackOnly();
+            });
             quotaAdmin.delete("QINAMENG", sku.getSkuCode(), 1L);
             assertThat(quotaAdmin.get("QINAMENG", sku.getSkuCode()).dailyLimit()).isNull();
 
@@ -419,6 +488,35 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     .extracting(error -> ((com.aifuli.framework.common.exception.ServiceException) error).getCode())
                     .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants
                             .ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING.getCode());
+
+            // 用跨供应商、跨自然日的独立订单验证精确聚合，并记录真实 Mapper SQL 的执行计划。
+            // 2000 个历史尝试仅 20 个属于目标供应商今天，避免小表 EXPLAIN 掩盖历史扫描成本。
+            outer.executeWithoutResult(ignored -> {
+                for (int sequence = 3; sequence <= 2002; sequence++) {
+                    insertQuotaOrder(jdbc, buyer, sku, sequence % 2 == 0 ? qnmSupplier : zetaSupplier,
+                            sequence % 100 == 0 ? now : now.minusDays(30), sequence);
+                }
+            });
+            assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                    day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), sourceBOrderId)).isEqualTo(20L);
+            // 新批量夹具需先更新统计信息，避免优化器仍按空表估算选择计划。
+            jdbc.execute("ANALYZE TABLE sc_b_order, sc_fulfillment_request, sc_supply_chain_order");
+            Map<String, Object> parameters = new LinkedHashMap<>();
+            parameters.put("orderType", "CARD");
+            parameters.put("supplierId", qnmSupplier.getId());
+            parameters.put("platformSkuId", sku.getId());
+            parameters.put("startInclusive", day);
+            parameters.put("endExclusive", day.plusDays(1));
+            parameters.put("succeededStatus", BOrderFulfillmentStatus.SUCCEEDED.getCode());
+            parameters.put("excludedBOrderId", sourceBOrderId);
+            var statement = context.getBean("supplyChainSqlSessionFactory", org.apache.ibatis.session.SqlSessionFactory.class)
+                    .getConfiguration().getMappedStatement(SupplyChainOrderMapper.class.getName()
+                            + ".sumReservedSupplierSkuQuantity").getBoundSql(parameters);
+            Object[] arguments = statement.getParameterMappings().stream()
+                    .map(mapping -> parameters.get(mapping.getProperty())).toArray();
+            System.out.println("QUOTA_EXPLAIN_2002=" + jdbc.queryForList("EXPLAIN " + statement.getSql(), arguments));
+            System.out.println("QUOTA_EXPLAIN_ANALYZE_2002="
+                    + jdbc.queryForList("EXPLAIN ANALYZE " + statement.getSql(), arguments));
         }
     }
 
@@ -444,7 +542,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
     }
 
     private static void insertQuotaOrder(JdbcTemplate jdbc, BuyerDO buyer, PlatformSkuDO sku,
-                                         SupplierDO supplier, LocalDateTime acceptedAt) {
+                                         SupplierDO supplier, LocalDateTime acceptedAt, int sequence) {
         jdbc.update("""
                 INSERT INTO sc_supply_chain_order
                     (order_no, order_type, buyer_id, buyer_code_snapshot, buyer_name_snapshot,
@@ -457,10 +555,31 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                 VALUES (?, 'CARD', ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         100, 'CNY', ?, ?, ?, 1, 10, 0, 'ACCEPTED', 'FULFILLMENT', 0,
                         ?, 0, ?, ?)
-                """, "QUOTA_ORDER_1", buyer.getId(), buyer.getBuyerCode(), buyer.getBuyerName(),
-                null, "quota-buyer-order", 999_001L,
+                """, "QUOTA_ORDER_" + sequence, buyer.getId(), buyer.getBuyerCode(), buyer.getBuyerName(),
+                null, "quota-buyer-order-" + sequence, 999_000L + sequence,
                 supplier.getId(), supplier.getSupplierCode(), supplier.getSupplierName(),
-                sku.getId(), sku.getSkuCode(), sku.getSkuName(), new byte[32], acceptedAt, acceptedAt);
+                sku.getId(), sku.getSkuCode(), sku.getSkuName(), new byte[32], acceptedAt.minusDays(1), acceptedAt);
+        Long orderId = jdbc.queryForObject("SELECT id FROM sc_supply_chain_order WHERE order_no = ?",
+                Long.class, "QUOTA_ORDER_" + sequence);
+        jdbc.update("""
+                INSERT INTO sc_fulfillment_request
+                    (request_no, order_id, buyer_id, listing_id, listing_version_id, platform_sku_id,
+                     target_schema_code, target_schema_version, target_ciphertext, target_digest,
+                     target_key_version, requested_quantity, status, created_at, updated_at)
+                VALUES (?, ?, ?, 1, 1, ?, 'CARD', 1, ?, ?, 'v1', 1, 20, ?, ?)
+                """, "QUOTA_REQUEST_" + sequence, orderId, buyer.getId(), sku.getId(), new byte[]{1}, new byte[32], acceptedAt, acceptedAt);
+        Long requestId = jdbc.queryForObject("SELECT id FROM sc_fulfillment_request WHERE request_no = ?",
+                Long.class, "QUOTA_REQUEST_" + sequence);
+        jdbc.update("""
+                INSERT INTO sc_b_order
+                    (b_order_no, fulfillment_request_id, order_id, attempt_no, supplier_id, offer_id,
+                     offer_version_id, connector_version_id, inventory_source_id, billno, idempotency_key,
+                     requested_quantity, supplier_settlement_unit_price, expected_supplier_settlement_amount,
+                     currency, fulfillment_status, settlement_status, active_flag, created_at, updated_at)
+                VALUES (?, ?, ?, 1, ?, 1, 1, 1, 1, ?, ?,
+                        1, 100, 100, 'CNY', 10, 0, 1, ?, ?)
+                """, "QUOTA_B_ORDER_" + sequence, requestId, orderId, supplier.getId(),
+                "QUOTA_BILL_" + sequence, "QUOTA_IDEMPOTENCY_" + sequence, acceptedAt, acceptedAt);
     }
 
     private static OfferFixture createOfferFixture(
@@ -651,7 +770,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
             OutboxEventRepository.class, BuyerCommandService.class, ProductCatalogCommandService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class,
             ProductCenterTestConfiguration.class,
-            RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class,
+            RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class, CurrentSupplyEligibilityReader.class,
             SupplierDailyQuotaAdminService.class})
     static class TestConfiguration {
         @Bean

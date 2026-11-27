@@ -43,17 +43,21 @@
     </select>
 
     <!--
-      供货配额按初始路由选中的供应商与平台SKU计数；失败、取消自动释放，成功后的退款仍计数。
-      设计见 docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#4-每日累计配额与并发。
+      供货配额以采购尝试创建日为准，唯一 Request/Order 关联不放大行数；活动且成功也只计一次。
+      失败/取消的旧尝试失活后释放，成功后的退款仍计数，只排除指定的源尝试。
+      设计见 docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#61-配额不能继续只依赖平台订单的创建日期。
     -->
     <select id="sumReservedSupplierSkuQuantity" resultType="java.lang.Long">
-        SELECT COALESCE(SUM(quantity), 0)
-        FROM sc_supply_chain_order
-        WHERE order_type = #{orderType}
-          AND display_supplier_id = #{supplierId}
-          AND platform_sku_id = #{platformSkuId}
-          AND created_at &gt;= #{startInclusive}
-          AND created_at &lt; #{endExclusive}
-          AND order_status NOT IN (#{failedStatus}, #{cancelledStatus})
+        SELECT COALESCE(SUM(r.requested_quantity), 0)
+        FROM sc_b_order b
+        JOIN sc_fulfillment_request r ON r.id = b.fulfillment_request_id AND r.order_id = b.order_id
+        JOIN sc_supply_chain_order o ON o.id = r.order_id
+        WHERE o.order_type = #{orderType}
+          AND b.supplier_id = #{supplierId}
+          AND r.platform_sku_id = #{platformSkuId}
+          AND b.created_at &gt;= #{startInclusive}
+          AND b.created_at &lt; #{endExclusive}
+          AND (b.active_flag = 1 OR b.fulfillment_status = #{succeededStatus})
+          AND (#{excludedBOrderId,jdbcType=BIGINT} IS NULL OR b.id != #{excludedBOrderId,jdbcType=BIGINT})
     </select>
 </mapper>

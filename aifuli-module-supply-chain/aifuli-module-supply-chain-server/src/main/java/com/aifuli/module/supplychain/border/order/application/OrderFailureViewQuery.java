@@ -2,6 +2,7 @@ package com.aifuli.module.supplychain.border.order.application;
 
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.*;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.*;
+import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus;
 import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
 import com.aifuli.module.supplychain.tradecore.account.application.FundReservationService;
 import com.aifuli.module.supplychain.tradecore.account.domain.FundReferenceType;
@@ -24,17 +25,22 @@ public class OrderFailureViewQuery {
     private final RawStatusObservationMapper observations;
 
     public View read(BOrderDO order) {
-        // 成功尝试不展示失败处置；保留历史 Case，不改变资金或履约事实。
-        // 设计：docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#82-成功订单不展示失败处置。
-        if (java.util.Objects.equals(order.getFulfillmentStatus(), BOrderFulfillmentStatus.SUCCEEDED.getCode())) {
+        var request = requests.selectById(order.getFulfillmentRequestId());
+        boolean succeeded = java.util.Objects.equals(order.getFulfillmentStatus(), BOrderFulfillmentStatus.SUCCEEDED.getCode());
+        // 供应商成功但请求仍人工时保留 Case 入口；实际命令资格由 Case 服务判断，不改供应商事实。
+        // 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#8-前端仍在订单详情操作。
+        if (succeeded && (request == null
+                || !java.util.Objects.equals(request.getStatus(), FulfillmentRequestStatus.MANUAL.getCode()))) {
             return null;
         }
-        var request = requests.selectById(order.getFulfillmentRequestId());
-        var reservation = request == null ? null : funds.findSnapshotByReference(
-                request.fundsBuyerId(), FundReferenceType.CARD_ORDER.code(), request.getRequestNo());
         var caseRows = cases.selectList(new LambdaQueryWrapper<FulfillmentExceptionCaseDO>()
                 .eq(FulfillmentExceptionCaseDO::getBOrderId, order.getId())
                 .orderByDesc(FulfillmentExceptionCaseDO::getId));
+        if (succeeded && caseRows.isEmpty()) {
+            return null;
+        }
+        var reservation = request == null ? null : funds.findSnapshotByReference(
+                request.fundsBuyerId(), FundReferenceType.CARD_ORDER.code(), request.getRequestNo());
         var expected = order.getExpectedSupplierSettlementAmount();
         var reported = order.getReportedSupplierSettlementAmount();
         var raw = observations.selectList(new LambdaQueryWrapper<RawStatusObservationDO>()

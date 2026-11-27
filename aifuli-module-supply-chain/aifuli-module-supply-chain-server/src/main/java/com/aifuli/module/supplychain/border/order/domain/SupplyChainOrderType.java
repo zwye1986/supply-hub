@@ -7,5 +7,7 @@ package com.aifuli.module.supplychain.border.order.domain;
 public enum SupplyChainOrderType {
     CARD,
     O2O,
-    INSTORE
+    INSTORE,
+    /** 订单类型：景区票务。 */
+    SCENIC_TICKET
 }

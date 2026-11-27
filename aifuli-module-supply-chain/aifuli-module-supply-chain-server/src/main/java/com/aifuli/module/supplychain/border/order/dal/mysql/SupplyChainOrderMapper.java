@@ -53,9 +53,10 @@ public interface SupplyChainOrderMapper extends BaseMapperX<SupplyChainOrderDO> 
             @Param("fullyRefundedStatus") short fullyRefundedStatus);
 
     /**
-     * 统计供应商+SKU 当日仍占用供货配额的数量。仅失败、取消释放；成功后退款仍已消耗供货。
+     * 按 BOrder 创建自然日统计供应商+Request SKU 的活动或成功尝试数量，成功后退款仍计数。
+     * 可空 excludedBOrderId 只排除即将被替换的源尝试，不排除整个平台单。
      * 调用方须在写订单的同一事务中先锁平台 SKU，避免并发路由越过配额。
-     * 设计见 {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#4-每日累计配额与并发}。
+     * 设计见 {@code docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#61-配额不能继续只依赖平台订单的创建日期}。
      */
     Long sumReservedSupplierSkuQuantity(
             @Param("orderType") String orderType,
@@ -63,8 +64,8 @@ public interface SupplyChainOrderMapper extends BaseMapperX<SupplyChainOrderDO> 
             @Param("platformSkuId") Long platformSkuId,
             @Param("startInclusive") LocalDateTime startInclusive,
             @Param("endExclusive") LocalDateTime endExclusive,
-            @Param("failedStatus") short failedStatus,
-            @Param("cancelledStatus") short cancelledStatus);
+            @Param("succeededStatus") short succeededStatus,
+            @Param("excludedBOrderId") Long excludedBOrderId);
 
     /** 按供应链采购单号查询总订单，用于 DETAIL 入口只读加载。 */
     default SupplyChainOrderDO selectByOrderNo(String orderNo) {

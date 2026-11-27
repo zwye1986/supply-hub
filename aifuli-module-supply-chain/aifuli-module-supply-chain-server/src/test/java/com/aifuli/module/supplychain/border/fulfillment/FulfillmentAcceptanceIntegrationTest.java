@@ -10,6 +10,25 @@ import com.aifuli.module.supplychain.border.fulfillment.application.AcceptanceFa
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentAcceptanceLifecycle;
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentTargetSchemaRegistry;
 import com.aifuli.module.supplychain.border.fulfillment.application.SkuPurchaseLimitService;
+import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCaseAdminService;
+import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentRefulfillmentLifecycle;
+import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentCallbackProperties;
+import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengCheckpoint;
+import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengCheckpointCodec;
+import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentExceptionCaseDO;
+import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.BOrderMapper;
+import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentOperationMapper;
+import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentExceptionCaseMapper;
+import com.aifuli.module.supplychain.border.fulfillment.domain.AdapterStepCode;
+import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentExceptionReasonCodes;
+import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentExceptionCaseStatus;
+import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus;
+import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
+import com.aifuli.module.supplychain.border.order.domain.SupplierOrderOperationStatus;
+import com.aifuli.module.supplychain.supplieradapter.metadata.HuashengOrderV1Metadata;
+import com.aifuli.module.supplychain.supplieradapter.metadata.PublishedConnectorConfigurationResolver;
+import com.aifuli.module.supplychain.supplieradapter.metadata.CredentialBindingMode;
+import com.aifuli.module.supplychain.testsupport.DeterministicSqlInterceptor;
 import com.aifuli.module.supplychain.border.fulfillment.domain.AcceptanceRejectionCode;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentOutboxCodes;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentTargetFields;
@@ -75,6 +94,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -590,6 +611,9 @@ class FulfillmentAcceptanceIntegrationTest {
             JdbcTemplate jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supply_chain_order", Long.class))
                     .isEqualTo(1L);
+            // 配额由采购尝试事实释放，平台状态投影失败本身不能替代 BOrder 终结。
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status=?, active_flag=NULL WHERE active_flag=1",
+                    com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus.FAILED.getCode());
             jdbc.update("UPDATE sc_supply_chain_order SET order_status=?",
                     SupplyChainOrderStatus.FAILED.getCode());
             assertThat(facade.acceptFulfillment(request("C-QUOTA-AFTER-FAIL")).getReceiptStatus())
@@ -602,6 +626,305 @@ class FulfillmentAcceptanceIntegrationTest {
 
     @Test
     void oldAliasWaitsForSkuThenSeesPredecessorCommittedDailyQuota() throws Exception { verifyQuotaVisibility(false); }
+
+    /** 共享构造前后的首次受理控制；设计见2026-11-13人工失败与重新履约设计§5.1。 */
+    @Test
+    void huashengFirstAcceptanceKeepsInitialSequenceSingleFreezeAndOriginalAad() throws Exception {
+        try (var context = applicationContext(HuashengConfiguration.class)) {
+            Fixture fixture = seedHuasheng(context);
+            var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            var facade = context.getBean(BuyerFulfillmentCommandFacade.class);
+            var command = voucherRequest("HS-FIRST-CONTROL");
+            assertThat(facade.acceptFulfillment(command).getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            assertThat(facade.acceptFulfillment(command).getIdempotentReplay()).isTrue();
+            assertCounts(jdbc, 1, 1, 1, 1, 1, 1);
+            assertThat(jdbc.queryForObject("SELECT attempt_no FROM sc_b_order", Integer.class)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT round_sequence FROM sc_supplier_routing_round", Integer.class)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='FREEZE'", Long.class)).isEqualTo(1L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type=?", Long.class,
+                    FulfillmentOutboxCodes.EVENT_FULFILLMENT_OPERATION_READY)).isEqualTo(1L);
+            assertThat(jdbc.queryForObject("SELECT frozen FROM sc_buyer_account", Long.class)).isEqualTo(9800L);
+            var b = context.getBean(BOrderMapper.class).selectById(jdbc.queryForObject("SELECT id FROM sc_b_order", Long.class));
+            var op = context.getBean(FulfillmentOperationMapper.class).selectById(jdbc.queryForObject("SELECT id FROM sc_fulfillment_operation", Long.class));
+            assertThat(op.getAdapterStepCode()).isEqualTo(AdapterStepCode.PLACE_ORDER.name());
+            assertThat(op.getSequenceNo()).isEqualTo(1);
+            var binding = new HuashengCheckpoint.Binding(b.getId(), b.getBOrderNo(), op.getOperationNo(), 1,
+                    AdapterStepCode.PLACE_ORDER, b.getConnectorVersionId(), b.getOfferVersionId(), op.getConfigDigest());
+            var stored = new HuashengCheckpointCodec.Stored(op.getCheckpointSchemaVersion(), op.getCheckpointKeyVersion(), op.getCheckpointCiphertext());
+            var codec = context.getBean(HuashengCheckpointCodec.class);
+            var checkpoint = codec.decrypt(stored, binding);
+            assertThat(checkpoint.placeParameters().outOrderSn()).isEqualTo(b.getBillno());
+            assertThat(checkpoint.placeParameters().couponId()).isEqualTo(1234L);
+            assertThat(checkpoint.placeParameters().num()).isEqualTo(1);
+            assertThat(checkpoint.placeParameters().expireTime()).isEqualTo(600);
+            assertThat(checkpoint.placeParameters().notifyUrl()).isEqualTo("https://fixture.invalid/callback/" + b.getConnectorVersionId());
+            assertThat(checkpoint.placeParameters().outMobile()).isNull();
+            assertThat(checkpoint.orderSn()).isNull();
+            assertThat(checkpoint.observation()).isNull();
+            assertThat(checkpoint.pendingAssetPayload()).isNull();
+            assertThat(checkpoint.progress().queryCount()).isZero();
+            assertThat(checkpoint.progress().confirmCount()).isZero();
+            assertThat(checkpoint.progress().takeCount()).isZero();
+            assertThat(checkpoint.progress().firstSendAt()).isNull();
+            assertThat(checkpoint.progress().recoveryDeadlineAt()).isNull();
+            var wrongBinding = new HuashengCheckpoint.Binding(b.getId() + 1, b.getBOrderNo(), op.getOperationNo(), 1,
+                    AdapterStepCode.PLACE_ORDER, b.getConnectorVersionId(), b.getOfferVersionId(), op.getConfigDigest());
+            assertThatThrownBy(() -> codec.decrypt(stored, wrongBinding)).isInstanceOf(IllegalArgumentException.class);
+            byte[] target = context.getBean(AesGcmEnvelopeCrypto.class).decrypt(
+                    jdbc.queryForObject("SELECT target_ciphertext FROM sc_fulfillment_request", byte[].class),
+                    jdbc.queryForObject("SELECT target_key_version FROM sc_fulfillment_request", String.class),
+                    (fixture.buyerId() + "|HS-FIRST-CONTROL|VOUCHER_DELIVERY_TARGET|1").getBytes(StandardCharsets.UTF_8));
+            assertThat(context.getBean(ObjectMapper.class).readTree(target).path("values").path("deliveryMode").asText())
+                    .isEqualTo(FulfillmentTargetFields.DELIVERY_MODE_BUYER_ASSET_QUERY);
+            assertThat(context.getBean(RechargeFrequencyExecutionIntegrationTest.CountingExecutor.class).calls).hasValue(0);
+        }
+    }
+
+    /** 昨日源尝试不占今日名额，两个真实入口争抢最后1个；设计见人工重新履约设计§6.1。 */
+    @ParameterizedTest(name = "{0}, acceptanceFirst={1}")
+    @CsvSource({"SAME_SUPPLIER,true", "SAME_SUPPLIER,false", "REROUTE,true", "REROUTE,false"})
+    void acceptanceAndRefulfillmentCompeteForLastDailyQuota(
+            FulfillmentCaseAdminService.RefulfillMode mode, boolean acceptanceFirst) throws Exception {
+        try (var context = applicationContext(HuashengConfiguration.class)) {
+            Fixture fixture = seedHuasheng(context);
+            var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            var facade = context.getBean(BuyerFulfillmentCommandFacade.class);
+            assertThat(facade.acceptFulfillment(voucherRequest("HS-SOURCE")).getReceiptStatus()).isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            var now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
+            var caseDo = markFirstAttemptManual(context, now.toLocalDate().minusDays(1).atTime(12, 0));
+            long sourceId = caseDo.getBOrderId();
+            long requestId = caseDo.getFulfillmentRequestId();
+            var sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_100");
+            context.getBean(SupplierSkuDailyQuotaMapper.class).insert(SupplierSkuDailyQuotaDO.builder()
+                    .supplierId(fixture.supplier().getId()).platformSkuId(sku.getId()).dailyLimit(1L).version(0L)
+                    .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build());
+            var admin = context.getBean(FulfillmentCaseAdminService.class);
+            var command = new FulfillmentCaseAdminService.RefulfillCommand(caseDo.getCaseNo(), "ACTION-CROSS-QUOTA",
+                    0L, 0L, "线下核实后重新采购", 7L, mode);
+            var acceptedCommand = voucherRequest("HS-COMPETING-ACCEPT");
+            long originalOutboxCount = count(jdbc, "sc_outbox_event");
+            var reached = new CountDownLatch(1);
+            var release = new CountDownLatch(1);
+            var secondAtSku = new CountDownLatch(1);
+            var interceptor = new DeterministicSqlInterceptor();
+            var firstAcquired = new java.util.concurrent.atomic.AtomicBoolean();
+            interceptor.use(new DeterministicSqlInterceptor.Hook() {
+                public void before(String statement, String sql, Object params) {
+                    if (Thread.currentThread().getName().equals("cross-second") && sql.contains("sc_platform_sku")
+                            && sql.toUpperCase(java.util.Locale.ROOT).contains("FOR UPDATE")) secondAtSku.countDown();
+                }
+                public void after(String statement, String sql, Object params) throws Exception {
+                    if (Thread.currentThread().getName().equals("cross-first") && sql.contains("sc_platform_sku")
+                            && sql.toUpperCase(java.util.Locale.ROOT).contains("FOR UPDATE") && firstAcquired.compareAndSet(false, true)) {
+                        reached.countDown(); DeterministicSqlInterceptor.await(release);
+                    }
+                }
+            });
+            context.getBean("supplyChainSqlSessionFactory", org.apache.ibatis.session.SqlSessionFactory.class).getConfiguration().addInterceptor(interceptor);
+            try (var firstExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "cross-first"));
+                 var secondExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "cross-second"))) {
+                java.util.concurrent.Callable<Object> accept = () -> facade.acceptFulfillment(acceptedCommand);
+                java.util.concurrent.Callable<Object> refulfill = () -> admin.refulfill(command);
+                var first = firstExecutor.submit(acceptanceFirst ? accept : refulfill);
+                try {
+                    DeterministicSqlInterceptor.await(reached);
+                    var second = secondExecutor.submit(acceptanceFirst ? refulfill : accept);
+                    DeterministicSqlInterceptor.await(secondAtSku);
+                    boolean waiting = false;
+                    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+                    try (var connection = java.sql.DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", MYSQL.getPassword())) {
+                        while (!waiting && System.nanoTime() < deadline) {
+                            try (var query = connection.createStatement(); var rows = query.executeQuery(
+                                    "SELECT COUNT(*) FROM performance_schema.data_lock_waits w JOIN performance_schema.data_locks d "
+                                    + "ON d.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID WHERE d.OBJECT_NAME='sc_platform_sku'")) {
+                                rows.next(); waiting = rows.getLong(1) > 0;
+                            }
+                            if (!waiting) Thread.sleep(20);
+                        }
+                    }
+                    assertThat(waiting).as("两个入口必须真实竞争同一SKU锁，不能仅靠启动顺序").isTrue();
+                    release.countDown();
+                    Object firstResult = first.get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    Object secondResult = second.get(20, java.util.concurrent.TimeUnit.SECONDS);
+                    var receipt = (FulfillmentAcceptanceReceiptRespDTO) (acceptanceFirst ? firstResult : secondResult);
+                    var action = (FulfillmentCaseAdminService.CaseActionView) (acceptanceFirst ? secondResult : firstResult);
+                    assertThat(receipt.getReceiptStatus()).isEqualTo(acceptanceFirst
+                            ? FulfillmentReceiptStatus.ACCEPTED : FulfillmentReceiptStatus.REJECTED_RETRYABLE);
+                    assertThat(action.executionStatus()).isEqualTo(acceptanceFirst ? "FAILED" : "SUCCEEDED");
+                    if (acceptanceFirst) {
+                        assertThat(action.targetBOrderId()).isNull();
+                        if (mode == FulfillmentCaseAdminService.RefulfillMode.SAME_SUPPLIER) {
+                            assertThat(action.completionSummary()).isEqualTo(SupplierRoutingApplicationService.REJECT_DAILY_QUOTA_EXCEEDED);
+                        } else {
+                            assertThat(action.resolutionSnapshotJson()).contains(SupplierRoutingApplicationService.REJECT_DAILY_QUOTA_EXCEEDED);
+                        }
+                        assertThat(jdbc.queryForObject("SELECT active_b_order_id FROM sc_fulfillment_request WHERE id=?", Long.class, requestId)).isEqualTo(sourceId);
+                        assertThat(jdbc.queryForObject("SELECT active_case_flag FROM sc_fulfillment_exception_case WHERE id=?", Integer.class, caseDo.getId())).isEqualTo(1);
+                    } else {
+                        assertThat(receipt.getRejectionCode()).isEqualTo(AcceptanceRejectionCode.NO_ROUTABLE_SUPPLIER.name());
+                        assertThat(jdbc.queryForObject("SELECT active_b_order_id FROM sc_fulfillment_request WHERE id=?", Long.class, requestId)).isEqualTo(action.targetBOrderId());
+                        assertThat(jdbc.queryForObject("SELECT attempt_no FROM sc_b_order WHERE id=?", Integer.class, action.targetBOrderId())).isEqualTo(2);
+                        assertThat(jdbc.queryForObject("SELECT active_flag FROM sc_b_order WHERE id=?", Integer.class, sourceId)).isNull();
+                    }
+                    long expectedOrderCount = acceptanceFirst ? 2 : 1;
+                    assertThat(count(jdbc, "sc_supply_chain_order")).isEqualTo(expectedOrderCount);
+                    assertThat(count(jdbc, "sc_fulfillment_request")).isEqualTo(expectedOrderCount);
+                    assertThat(count(jdbc, "sc_b_order")).isEqualTo(2);
+                    assertThat(count(jdbc, "sc_fulfillment_operation")).isEqualTo(2);
+                    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_b_order WHERE created_at>=? AND active_flag=1", Long.class, now.toLocalDate().atStartOfDay())).isEqualTo(1L);
+                    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='FREEZE'", Long.class)).isEqualTo(expectedOrderCount);
+                    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type IN ('COMMIT','RELEASE')", Long.class)).isZero();
+                    assertThat(jdbc.queryForObject("SELECT frozen FROM sc_buyer_account", Long.class)).isEqualTo(9800L * expectedOrderCount);
+                    assertThat(jdbc.queryForObject("SELECT SUM(committed_amount + released_amount) FROM sc_fund_reservation", Long.class)).isZero();
+                    assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type=?", Long.class,
+                            FulfillmentOutboxCodes.EVENT_FULFILLMENT_OPERATION_READY)).isEqualTo(2L);
+                    long afterOutboxCount = count(jdbc, "sc_outbox_event");
+                    assertThat(afterOutboxCount).isGreaterThan(originalOutboxCount);
+                    var replay = admin.refulfill(command);
+                    assertThat(replay).usingRecursiveComparison().ignoringFields("resolutionSnapshotJson").isEqualTo(action);
+                    var json = context.getBean(ObjectMapper.class);
+                    assertThat(json.readTree(replay.resolutionSnapshotJson())).isEqualTo(json.readTree(action.resolutionSnapshotJson()));
+                    assertThat(facade.acceptFulfillment(acceptedCommand).getReceiptStatus()).isEqualTo(receipt.getReceiptStatus());
+                    assertThat(count(jdbc, "sc_outbox_event")).isEqualTo(afterOutboxCount);
+                    assertThat(count(jdbc, "sc_b_order")).isEqualTo(2);
+                    assertThat(count(jdbc, "sc_fulfillment_case_action")).isEqualTo(1);
+                    assertThat(context.getBean(RechargeFrequencyExecutionIntegrationTest.CountingExecutor.class).calls).hasValue(0);
+                } finally { release.countDown(); interceptor.reset(); }
+            }
+        }
+    }
+
+    /** 最新项目涨价不能扩大原单预算；同时用低成本正向控制避免“所有重路由都拒绝”假绿。 */
+    @Test
+    void rerouteKeepsFrozen2002BudgetAfterCurrentPriceRisesTo2500() {
+        try (var context = applicationContext(HuashengConfiguration.class)) {
+            Fixture fixture = seedHuasheng(context);
+            var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+            Long connectorVersionId = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector WHERE supplier_id=?", Long.class, fixture.supplier().getId());
+            jdbc.update("UPDATE sc_supplier_offer_version SET supplier_settlement_unit_price=? WHERE connector_version_id=?", 1900L, connectorVersionId);
+            StandardPricingQuoteService quotes = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(
+                    context.getBean(StandardPricingQuoteService.class));
+            when(quotes.requireForProject(any(ProjectQuoteKeyContext.class))).thenReturn(new FrozenQuote(
+                    1L, 1L, 3L, 2002L, 2500L, 2500L, 0L, 2500L,
+                    "{\"taxIncluded\":false,\"taxRateCode\":\"NON_TAXABLE\",\"taxRateLabel\":\"不征税\"}", false, null));
+            assertThat(context.getBean(BuyerFulfillmentCommandFacade.class).acceptFulfillment(voucherRequest("HS-FROZEN-PRICE")).getReceiptStatus())
+                    .isEqualTo(FulfillmentReceiptStatus.ACCEPTED);
+            var now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
+            var c = markFirstAttemptManual(context, now);
+            var sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_100");
+            Long projectId = jdbc.queryForObject("SELECT id FROM sc_buyer_project WHERE project_code=?", Long.class, PROJECT_A);
+            // 建立真实当前目录价，而非仅把报价桩改为2500；Reader不传冻结价的控制必须确实选中2200候选。
+            var product = context.getBean(com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMapper.class)
+                    .selectByBuyerAndSku(fixture.buyerId(), sku.getId());
+            var listing = context.getBean(com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper.class)
+                    .selectByProjectAndBuyerProduct(projectId, product.getId());
+            var listingVersion = com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectListingVersionDO.builder()
+                    .listingId(listing.getId()).versionNo(1).buyerSettlementUnitPrice(2500L).settlementPriceLevel("L2")
+                    .priceSource("INHERITED").l3AdjustMode("FOLLOW_L2").currency("CNY").publishedAt(now).createdAt(now).build();
+            context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingVersionMapper.class).insert(listingVersion);
+            jdbc.update("UPDATE sc_project_listing SET current_version_id=? WHERE id=?", listingVersion.getId(), listing.getId());
+            var pricing = com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSkuPricingDO.builder()
+                    .listingId(listing.getId()).pricingStatus("READY").version(0L).createdAt(now).updatedAt(now).build();
+            context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper.class).insert(pricing);
+            var priceVersion = com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSkuPricingVersionDO.builder()
+                    .pricingId(pricing.getId()).versionNo(1).buyerPricingVersionId(1L).overrideJson("{}").effectiveConfigJson("{}")
+                    .marketPriceCents(2500L).suggestedSalePriceCents(2500L).supplyPriceCents(2200L)
+                    .distributionPriceCents(2500L).salesPriceCents(2500L).pricingStatus("READY").currency("CNY").publishedAt(now).createdAt(now).build();
+            context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper.class).insert(priceVersion);
+            jdbc.update("UPDATE sc_project_sku_pricing SET current_version_id=? WHERE id=?", priceVersion.getId(), pricing.getId());
+            jdbc.update("UPDATE sc_supplier_offer_version SET supplier_settlement_unit_price=? WHERE connector_version_id=?", 2200L, connectorVersionId);
+            var reader = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader.class);
+            var currentPrice = reader.readProject(new com.aifuli.module.supplychain.routing.domain.RoutingInput(
+                    fixture.buyerId(), projectId, sku.getId(), sku.getFulfillmentType(), 1L, now, Map.of(), null, null, c.getBOrderId()));
+            assertThat(currentPrice.confirmed()).isTrue();
+            assertThat(currentPrice.routingSnapshot().decision().selectedCandidate().supplierSettlementUnitPrice()).isEqualTo(2200L);
+            var admin = context.getBean(FulfillmentCaseAdminService.class);
+            var expensive = new FulfillmentCaseAdminService.RefulfillCommand(c.getCaseNo(), "PRICE-TOO-HIGH", 0L, 0L,
+                    "当前涨价不改变原单预算", 7L, FulfillmentCaseAdminService.RefulfillMode.REROUTE);
+            long beforeOutbox = count(jdbc, "sc_outbox_event");
+            var rejected = admin.refulfill(expensive);
+            assertThat(rejected.executionStatus()).isEqualTo("FAILED");
+            assertThat(rejected.resolutionSnapshotJson()).contains("NEGATIVE_MARGIN");
+            assertThat(rejected.targetBOrderId()).isNull();
+            assertThat(count(jdbc, "sc_b_order")).isEqualTo(1);
+            assertThat(count(jdbc, "sc_outbox_event")).isEqualTo(beforeOutbox);
+            assertThat(jdbc.queryForObject("SELECT active_b_order_id FROM sc_fulfillment_request", Long.class)).isEqualTo(c.getBOrderId());
+            assertThat(jdbc.queryForObject("SELECT order_status FROM sc_supply_chain_order", Short.class)).isEqualTo(SupplyChainOrderStatus.MANUAL.getCode());
+            jdbc.update("UPDATE sc_supplier_offer_version SET supplier_settlement_unit_price=? WHERE connector_version_id=?", 1900L, connectorVersionId);
+            assertThat(admin.refulfill(expensive).executionStatus()).isEqualTo("FAILED");
+            var selected = admin.refulfill(new FulfillmentCaseAdminService.RefulfillCommand(c.getCaseNo(), "PRICE-AFFORDABLE", 0L, 0L,
+                    "低于原冻结价后重新采购", 7L, FulfillmentCaseAdminService.RefulfillMode.REROUTE));
+            assertThat(selected.executionStatus()).isEqualTo("SUCCEEDED");
+            assertThat(jdbc.queryForObject("SELECT supplier_settlement_unit_price FROM sc_b_order WHERE id=?", Long.class, selected.targetBOrderId())).isEqualTo(1900L);
+            assertThat(jdbc.queryForObject("SELECT round_sequence FROM sc_supplier_routing_round WHERE id=?", Integer.class, selected.targetRoutingRoundId())).isEqualTo(2);
+            assertThat(jdbc.queryForObject("SELECT buyer_settlement_amount FROM sc_supply_chain_order", Long.class)).isEqualTo(2002L);
+            assertThat(jdbc.queryForObject("SELECT remaining_amount FROM sc_fund_reservation", Long.class)).isEqualTo(2002L);
+            assertThat(jdbc.queryForObject("SELECT frozen FROM sc_buyer_account", Long.class)).isEqualTo(2002L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_account_ledger WHERE entry_type='FREEZE'", Long.class)).isEqualTo(1L);
+            assertThat(jdbc.queryForObject("SELECT SUM(committed_amount + released_amount) FROM sc_fund_reservation", Long.class)).isZero();
+        }
+    }
+
+    private FulfillmentExceptionCaseDO markFirstAttemptManual(ConfigurableApplicationContext context, LocalDateTime sourceCreatedAt) {
+        var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+        long sourceId = jdbc.queryForObject("SELECT id FROM sc_b_order", Long.class);
+        long requestId = jdbc.queryForObject("SELECT id FROM sc_fulfillment_request", Long.class);
+        long orderId = jdbc.queryForObject("SELECT id FROM sc_supply_chain_order", Long.class);
+        long operationId = jdbc.queryForObject("SELECT id FROM sc_fulfillment_operation", Long.class);
+        var now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
+        // 仅建立人工前置事实；源单由真实首次受理生成，密文、资金和路由不变。
+        jdbc.update("UPDATE sc_b_order SET fulfillment_status=?, created_at=? WHERE id=?", BOrderFulfillmentStatus.MANUAL.getCode(), sourceCreatedAt, sourceId);
+        jdbc.update("UPDATE sc_fulfillment_request SET status=? WHERE id=?", FulfillmentRequestStatus.MANUAL.getCode(), requestId);
+        jdbc.update("UPDATE sc_supply_chain_order SET order_status=? WHERE id=?", SupplyChainOrderStatus.MANUAL.getCode(), orderId);
+        jdbc.update("UPDATE sc_fulfillment_operation SET status=? WHERE id=?", SupplierOrderOperationStatus.MANUAL.getCode(), operationId);
+        var c = FulfillmentExceptionCaseDO.builder().caseNo("CASE-CROSS-QUOTA").orderId(orderId)
+                .fulfillmentRequestId(requestId).bOrderId(sourceId).operationId(operationId)
+                .reasonCode(FulfillmentExceptionReasonCodes.HUASHENG_RECOVERY_LIMIT)
+                .evidenceRef("fixture://cross-entry-quota").evidenceDigest(new byte[32])
+                .status(FulfillmentExceptionCaseStatus.OPEN.getCode()).activeCaseFlag(1).version(0L)
+                .createdAt(now).updatedAt(now).build();
+        context.getBean(FulfillmentExceptionCaseMapper.class).insert(c);
+        return c;
+    }
+
+    private Fixture seedHuasheng(ConfigurableApplicationContext context) {
+        Fixture fixture = seed(context);
+        var jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+        jdbc.update("UPDATE sc_platform_sku SET fulfillment_type=?, target_schema_code=? WHERE sku_code=?",
+                FulfillmentType.CARD_CODE_SECRET.code(), "VOUCHER_DELIVERY_TARGET", "SKU_001_100");
+        jdbc.update("UPDATE sc_supplier SET supplier_code=?, supplier_name=? WHERE id=?", "HUASHENG", "华昇", fixture.supplier().getId());
+        jdbc.update("UPDATE sc_supplier_connector SET adapter_type=? WHERE supplier_id=?", HuashengOrderV1Metadata.TYPE, fixture.supplier().getId());
+        Long versionId = jdbc.queryForObject("SELECT current_version_id FROM sc_supplier_connector WHERE supplier_id=?", Long.class, fixture.supplier().getId());
+        jdbc.update("UPDATE sc_supplier_connector_capability SET capability_code='ISSUE_ASSET' WHERE connector_version_id=? AND capability_code='CREATE_RECHARGE'", versionId);
+        jdbc.update("UPDATE sc_supplier_offer_version SET external_sku_code='1234', primary_capability_code='ISSUE_ASSET', result_multiplicity='SINGLE' WHERE connector_version_id=?", versionId);
+        Long credentialSlotId = jdbc.queryForObject("SELECT credential_slot_id FROM sc_supplier_connector_version WHERE id=?", Long.class, versionId);
+        // 仅隔离连接器配置/认证边界；目录、资格、路由、配额、事务、AES与派发持久化均为真实实现。
+        when(context.getBean(PublishedConnectorConfigurationResolver.class).resolve(versionId)).thenReturn(
+                new PublishedConnectorConfigurationResolver.PublishedConnectorConfiguration("CON_QNM", versionId, 1,
+                        HuashengOrderV1Metadata.TYPE, "https://supplier.invalid", "fixture", credentialSlotId, "/callback",
+                        new HuashengOrderV1Metadata().capabilities(), null, CredentialBindingMode.SINGLE_SLOT, 1000, 3000,
+                        Map.of("expireTime", "600")));
+        context.getBean(FulfillmentCallbackProperties.class).setPublicCallbackBaseUrl("https://fixture.invalid");
+        return fixture;
+    }
+
+    private static AcceptFulfillmentReqDTO voucherRequest(String buyerOrderNo) {
+        var command = request(buyerOrderNo);
+        var target = new FulfillmentTargetDTO();
+        target.setValues(Map.of(FulfillmentTargetFields.DELIVERY_MODE, FulfillmentTargetFields.DELIVERY_MODE_BUYER_ASSET_QUERY));
+        command.setTarget(target);
+        return command;
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @Import({FulfillmentCaseAdminService.class, FulfillmentRefulfillmentLifecycle.class, HuashengCheckpointCodec.class})
+    static class HuashengConfiguration {
+        @Bean
+        com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengPreparationWatchdogHandler preparationWatchdog() {
+            // 真实Timer落库要求注册taskType；本类不启动派发器，不执行该Handler或供应商外呼。
+            return new com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengPreparationWatchdogHandler();
+        }
+    }
 
     /** 两个不同买家LST共用SKU，后一事务确实等待SKU而非LST；普通读只能在锁后建立RR，见桥接设计§3.1/§13.2。 */
     private void verifyQuotaVisibility(boolean useBpd) throws Exception {
@@ -1040,7 +1363,8 @@ class FulfillmentAcceptanceIntegrationTest {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("aifuli.supply-chain.enabled", true);
         // 结构有效性守卫 fail-closed：测试种子连接器必须显式进入白名单（生命周期设计 §3.2）。
-        properties.put("aifuli.supply-chain.connector.allowed-adapter-types", "QNM_GAME_ORDER_V1");
+        properties.put("aifuli.supply-chain.connector.allowed-adapter-types", List.of(additions).contains(HuashengConfiguration.class)
+                ? "QNM_GAME_ORDER_V1," + HuashengOrderV1Metadata.TYPE : "QNM_GAME_ORDER_V1");
         properties.put("aifuli.supply-chain.datasource.url", jdbcUrl());
         properties.put("aifuli.supply-chain.datasource.username", username());
         properties.put("aifuli.supply-chain.datasource.password", password());
@@ -1101,6 +1425,17 @@ class FulfillmentAcceptanceIntegrationTest {
             com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class,
             com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceCoordinator.class})
     static class TestConfiguration {
+        /** 本类验证 CARD 受理与 SKU 锁，税率 RPC 不在测试边界，沿用明确的非应税字典桩。 */
+        @Bean
+        com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter taxRateDictionaryAdapter() {
+            var adapter = mock(com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter.class);
+            when(adapter.requireEnabled(false,
+                    com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes.NON_TAXABLE))
+                    .thenReturn(new com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.TaxMetadata(
+                            false, com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes.NON_TAXABLE, "不征税"));
+            return adapter;
+        }
+
         @Bean
         com.aifuli.module.supplychain.infrastructure.security.RechargeFrequencyIdentityKeyProvider frequencyKey() {
             return () -> new byte[32];

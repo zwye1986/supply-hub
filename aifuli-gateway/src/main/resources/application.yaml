@@ -157,6 +157,21 @@ spring:
               predicates:
                 - Path=/callbacks/suppliers/huasheng/{connectorVersionId}
                 - Method=POST
+            # 央视频路由与既有路由同属一个数组，不能用导入文件的同名数组覆盖。
+            # 独立开关默认关闭；生产启用前仍须完成Q9确认及服务端Q6认证。
+            # 设计见 docs/superpowers/specs/2026-11-25-yangshipin-scenic-ticket-design.md#6-金额与协议安全。
+            - id: supply-chain-yangshipin-scenic-catalog
+              enabled: ${aifuli.gateway.yangshipin.routes.enabled:false}
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/open-api/yangshipin/v1/project/list,false
+                - Method=GET
+            - id: supply-chain-yangshipin-scenic-commands
+              enabled: ${aifuli.gateway.yangshipin.routes.enabled:false}
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/open-api/yangshipin/v1/ticket/lock,/open-api/yangshipin/v1/ticket/unlock,/open-api/yangshipin/v1/order/complete,/open-api/yangshipin/v1/order/info,false
+                - Method=POST
           x-forwarded:
             prefix-enabled: false # 避免 Swagger 重复带上额外的 /admin-api/system 前缀
           default-filters:

@@ -12,13 +12,14 @@ import lombok.NoArgsConstructor;
 import java.time.LocalDateTime;
 
 /**
- * 履约异常 Case 人工核实、失败关单与原单取卡的命令指纹、代次与证据审计，对应 {@code sc_fulfillment_case_action}。
+ * 履约异常 Case 人工核实、失败关单、原单取卡及重新采购的命令与证据审计，对应 {@code sc_fulfillment_case_action}。
  *
  * <p>职责：保存人工核实原单、失败关单与原单取卡命令的 actionNo 幂等、请求指纹、真实操作人、
  * 预期与实际代次、执行状态、受保护核实证据与完成摘要；同一 Case 同时只允许一个活动意图
  * （数据库唯一约束 uk_sc_case_action_active）。
  *
  * <p>原单取卡设计：docs/superpowers/specs/2026-10-29-huasheng-manual-order-resolution-design.md#143-前向迁移审计及验收。
+ * <p>线下处置设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#7-审计复用现有表不依赖日志文件保留期。
  * <p>设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#62-核实不是恢复购买、#63-失败确认的证据与幂等。
  */
 @TableName("sc_fulfillment_case_action")
@@ -35,7 +36,7 @@ public class FulfillmentCaseActionDO {
     private Long caseId;
     private Long bOrderId;
     private String operationNo;
-    /** 命令类型：VERIFY_ORIGIN 核实原单，CONFIRM_FAILURE 确认失败关单，RETRY_TAKE 原单取卡。 */
+    /** 命令类型：VERIFY_ORIGIN核实原单，CONFIRM_FAILURE证据式失败关单，RETRY_TAKE原单取卡，OFFLINE_CONFIRM_FAILURE线下确认失败，REFULFILL_SAME_SUPPLIER原供应商重采，REFULFILL_REROUTE重路由采购。 */
     private String commandType;
     /** 活动意图标记：1 受理或执行中，NULL 已终结；同一 Case 同时只允许一个活动意图。 */
     private Boolean activeIntentFlag;
@@ -73,6 +74,20 @@ public class FulfillmentCaseActionDO {
     /** 核实结果可用于失败确认或原单取卡的截止时间，Asia/Shanghai。 */
     private LocalDateTime freshUntil;
     private String completionSummary;
+    /** 本次重新采购创建的目标尝试主键；人工失败为空。 */
+    private Long targetBOrderId;
+    /** 目标履约操作号；人工失败为空。 */
+    private String targetOperationNo;
+    /** 重路由产生的轮次主键；固定供应商为空。 */
+    private Long targetRoutingRoundId;
+    /** 处置结论来源：新人工命令为OFFLINE；旧命令不回填。 */
+    private String resolutionSource;
+    /** 本地处置快照schema版本，首版为1。 */
+    private Integer resolutionSnapshotSchemaVersion;
+    /** 脱敏的身份、前后状态及资金快照，金额为整数分。 */
+    private String resolutionSnapshotJson;
+    /** 人工命令本地完成时间，Asia/Shanghai。 */
+    private LocalDateTime completedAt;
     /** 命令受理时间，Asia/Shanghai。 */
     private LocalDateTime createdAt;
     /** 命令最后更新时间，Asia/Shanghai。 */
