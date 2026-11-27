@@ -11,7 +11,7 @@ import java.util.Objects;
 /**
  * 项目应用统一认证受保护操作注册表，客户端签名与服务端验签同源。
  *
- * <p>登记 INSTORE 四组 API 全部 10 个操作及标准商品 HTTP 三个操作的精确路径、scope 要求与契约版本；
+ * <p>登记 INSTORE 十操作、标准商品六操作及电影浏览八操作的精确路径、scope 要求与契约版本；
  * 服务端过滤器按 (HTTP 方法, 路径) 精确匹配，前缀内未登记路径一律拒绝，杜绝保护缺口；
  * operationCode 由类初始化时构建的不可变索引统一解析，重复登记直接失败，客户端与服务端
  * 禁止各自重建查询规则。
@@ -46,6 +46,18 @@ public final class ProjectAuthOperations {
     public static final String STANDARD_ORDER_QUERY_V2 = "STANDARD_ORDER_QUERY_V2";
     public static final String STANDARD_ORDER_ASSET_QUERY_V2 = "STANDARD_ORDER_ASSET_QUERY_V2";
     public static final String CAPABILITY_STANDARD_PRODUCT = "STANDARD_PRODUCT";
+
+    /** 电影浏览八操作共用 MOVIE 能力；设计见 docs/superpowers/specs/2026-11-06-movie-toc-query-design.md §2、§5。 */
+    public static final String MOVIE_PATH = "/open-api/movie/v1";
+    public static final String CAPABILITY_MOVIE = "MOVIE";
+    public static final String MOVIE_CITY_LIST = "MOVIE_CITY_LIST";
+    public static final String MOVIE_FILM_HOT_LIST = "MOVIE_FILM_HOT_LIST";
+    public static final String MOVIE_FILM_SOON_LIST = "MOVIE_FILM_SOON_LIST";
+    public static final String MOVIE_FILM_DETAIL = "MOVIE_FILM_DETAIL";
+    public static final String MOVIE_CINEMA_LIST = "MOVIE_CINEMA_LIST";
+    public static final String MOVIE_CINEMA_DETAIL = "MOVIE_CINEMA_DETAIL";
+    public static final String MOVIE_CINEMA_SCHEDULE_LIST = "MOVIE_CINEMA_SCHEDULE_LIST";
+    public static final String MOVIE_FILM_SHOW_LIST = "MOVIE_FILM_SHOW_LIST";
 
     /**
      * 注册操作的封闭项目状态策略；状态编码由服务端认证边界判断，API 不依赖交易领域。
@@ -92,13 +104,14 @@ public final class ProjectAuthOperations {
             ApiConstants.PREFIX + "/instore/buyer-entry",
             ApiConstants.PREFIX + "/buyer/instore/payment",
             STANDARD_ORDERS_PATH,
-            STANDARD_ORDERS_V2_PATH);
+            STANDARD_ORDERS_V2_PATH,
+            MOVIE_PATH);
 
     /** 当前契约版本；多传输形态出现时随规范化器一并升级。 */
     private static final String CONTRACT_VERSION = "1.0.0";
     private static final String CAPABILITY_INSTORE = "INSTORE";
 
-    /** INSTORE 十操作与标准商品三个操作；登记认证合同不代表业务 Controller 已开放。 */
+    /** INSTORE、标准商品与电影浏览操作；登记认证合同不代表业务 Controller 已开放。 */
     public static final List<Operation> OPERATIONS = List.of(
             operation("INSTORE_CREATE_PAYMENT_ORDER",
                     ApiConstants.PREFIX + "/instore/channel-command/createPaymentOrder", ScopeType.CHANNEL_CODE),
@@ -130,7 +143,15 @@ public final class ProjectAuthOperations {
             new Operation(STANDARD_ORDER_QUERY_V2, "POST", STANDARD_ORDERS_V2_PATH + "/query", ScopeType.NONE,
                     "2.0.0", CAPABILITY_STANDARD_PRODUCT, ProjectStatePolicy.ACTIVE_OR_SUSPENDED),
             new Operation(STANDARD_ORDER_ASSET_QUERY_V2, "POST", STANDARD_ORDERS_V2_PATH + "/assets/query", ScopeType.NONE,
-                    "2.0.0", CAPABILITY_STANDARD_PRODUCT, ProjectStatePolicy.ACTIVE_ONLY));
+                    "2.0.0", CAPABILITY_STANDARD_PRODUCT, ProjectStatePolicy.ACTIVE_ONLY),
+            movieOperation(MOVIE_CITY_LIST, "/cities/list"),
+            movieOperation(MOVIE_FILM_HOT_LIST, "/films/hot"),
+            movieOperation(MOVIE_FILM_SOON_LIST, "/films/soon"),
+            movieOperation(MOVIE_FILM_DETAIL, "/films/detail"),
+            movieOperation(MOVIE_CINEMA_LIST, "/cinemas/list"),
+            movieOperation(MOVIE_CINEMA_DETAIL, "/cinemas/detail"),
+            movieOperation(MOVIE_CINEMA_SCHEDULE_LIST, "/cinemas/schedules"),
+            movieOperation(MOVIE_FILM_SHOW_LIST, "/films/shows"));
 
     /** operationCode 唯一不可变索引；重复键在类初始化阶段失败，禁止静默覆盖。 */
     private static final Map<String, Operation> OPERATIONS_BY_CODE = indexByOperationCode(OPERATIONS);
@@ -145,6 +166,12 @@ public final class ProjectAuthOperations {
     private static Operation standardOperation(String code, String path, ProjectStatePolicy policy) {
         return new Operation(code, "POST", path, ScopeType.NONE, CONTRACT_VERSION,
                 CAPABILITY_STANDARD_PRODUCT, policy);
+    }
+
+    /** 电影查询只允许启用项目、MOVIE 能力和空 scope，复用原 HMAC 与 nonce 链。 */
+    private static Operation movieOperation(String code, String suffix) {
+        return new Operation(code, "POST", MOVIE_PATH + suffix, ScopeType.NONE, CONTRACT_VERSION,
+                CAPABILITY_MOVIE, ProjectStatePolicy.ACTIVE_ONLY);
     }
 
     private static void requireNonBlank(String value, String fieldName) {

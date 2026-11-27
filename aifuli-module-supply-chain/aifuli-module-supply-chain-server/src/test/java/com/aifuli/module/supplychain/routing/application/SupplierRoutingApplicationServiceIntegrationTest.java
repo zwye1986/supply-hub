@@ -1,6 +1,9 @@
 package com.aifuli.module.supplychain.routing.application;
 
 import com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus;
+import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapper;
+import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
+import com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
@@ -53,10 +56,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
 
 import java.time.LocalDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -126,7 +131,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
             JdbcTemplate jdbc = new JdbcTemplate(context.getBean(
                     "supplyChainDataSource", javax.sql.DataSource.class));
 
-            LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).withNano(0);
+            LocalDateTime now = jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class);
             createBuyerAndSku(buyerService, catalogService, now);
             // 准备既存已上架 SKU，不借人工接口绕过首次合作规则；本类只验证路由。
             jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_001_100'");
@@ -145,25 +150,20 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     supplierMapper, credentialMapper, connectorMapper, connectorVersionMapper,
                     inventoryMapper, offerMapper, offerVersionMapper, capabilityMapper);
 
-            assertThatThrownBy(() -> publication.createDraft(duplicateRuleDraft(now)))
-                    .isInstanceOf(IllegalArgumentException.class)
-                    .hasMessageContaining("Overlapping routing rule scope");
-            assertThatThrownBy(() -> publication.createDraft(emptyCandidateDraft(now)))
+            RoutingPolicyPresetFixture.includeInProjectCatalog(jdbc, List.of(PROJECT_CODE), List.of(sku.getSkuCode()));
+            assertThatThrownBy(() -> publication.createDraft(duplicateRuleDraft(now, jdbc)))
+                    .isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class)
+                    .extracting(error -> ((com.aifuli.framework.common.exception.ServiceException) error).getCode())
+                    .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_SCOPE_DUPLICATED.getCode());
+            assertThatThrownBy(() -> publication.createDraft(emptyCandidateDraft(now, jdbc)))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("at least 2 suppliers");
 
-            // 044 预置引导策略占用同类型唯一 active 位；本测验证低层 createDraft+publish
-            // 的策略引导语义（首版 versionNo=1），先停用预置再发布自有 CARD_PRIMARY 策略。
-            RoutingPolicyPresetFixture.deactivatePresetPolicy(jdbc);
-
-            RoutingPolicyPublicationService.DraftResult draft =
-                    publication.createDraft(validDraft(now));
-            RoutingPolicyPublicationService.PublishResult published = publication.publish(
-                    new RoutingPolicyPublicationService.PublishCommand(
-                            draft.policyVersionId(), 0L, "一期确定性标准商品路由",
-                            1L, "trace-routing-publish", null, null));
-            assertThat(published.versionNo()).isEqualTo(1);
-            assertThat(published.configDigestHex()).hasSize(64);
+            // 接续 044 真实种子发布完整第二版，而非由普通草稿引导新策略。
+            var draft = RoutingPolicyPresetFixture.publishSuccessor(jdbc, publication, validRules(), now);
+            assertThat(draft.versionNo()).isEqualTo(2);
+            assertThat(jdbc.queryForObject("SELECT HEX(config_digest) FROM sc_supplier_routing_policy_version WHERE id=?",
+                    String.class, draft.policyVersionId())).hasSize(64);
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event "
                     + "WHERE event_type = 'ROUTING_POLICY_PUBLISHED'", Long.class)).isEqualTo(1L);
             // PRD 五级范围模型：规则行 + 分销商范围行 + 两条候选行落库
@@ -221,20 +221,84 @@ class SupplierRoutingApplicationServiceIntegrationTest {
             assertThat(quotaAdmin.put("QINAMENG", sku.getSkuCode(), 1L, 1L).dailyLimit())
                     .isEqualTo(1L);
             assertThat(quotaAdmin.get("QINAMENG", sku.getSkuCode()).dailyLimit()).isEqualTo(1L);
-            insertQuotaOrder(jdbc, buyer, sku, qnmSupplier, now);
+            // 昨天的平台订单今天采购，必须按 BOrder 的尝试日占用今天配额。
+            insertQuotaOrder(jdbc, buyer, sku, qnmSupplier, now, 1);
             SupplierRoutingApplicationService.RoutingSnapshot fullQuota = routing.route(input);
             assertThat(fullQuota.decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
             assertThat(fullQuota.decision().orderedCandidates().getFirst().rejectionReasons())
                     .contains(SupplierRoutingApplicationService.REJECT_DAILY_QUOTA_EXCEEDED);
+            Long sourceBOrderId = jdbc.queryForObject("SELECT id FROM sc_b_order WHERE b_order_no = ?",
+                    Long.class, "QUOTA_B_ORDER_1");
+            RoutingInput replacingSource = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now, Map.of(), null, 9_800L, sourceBOrderId);
+            assertThat(routing.route(replacingSource).decision().selectedCandidate().supplierCode())
+                    .isEqualTo("QINAMENG");
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, null)).isTrue();
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, sourceBOrderId)).isFalse();
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, -1L)).isTrue();
+            var reader = context.getBean(CurrentSupplyEligibilityReader.class);
+            assertThat(reader.readProject(replacingSource).routingSnapshot().decision()
+                    .selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            // 仍按原冻结结算价防亏损，排除源尝试不代表可以用最新价格授权。
+            var frozenLow = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now.minusYears(1), Map.of(), null, 800L, sourceBOrderId);
+            var lowPriceDecision = reader.readProject(frozenLow).routingSnapshot().decision();
+            assertThat(lowPriceDecision.orderedCandidates().getFirst().rejectionReasons()).contains("NEGATIVE_MARGIN");
+            assertThat(lowPriceDecision.selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            // 排除源不豁免同供应商的其他订单；重路由也不能选择已被其他订单占满的供应商。
+            insertQuotaOrder(jdbc, buyer, sku, qnmSupplier, now, 2);
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, sourceBOrderId)).isTrue();
+            assertThat(routing.route(replacingSource).decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = 50, active_flag = NULL WHERE b_order_no = ?",
+                    "QUOTA_B_ORDER_2");
+
+            // 同一尝试同时 active 和成功也只能计 1；平台退款不返还供应商采购配额。
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = ? WHERE id = ?",
+                    BOrderFulfillmentStatus.SUCCEEDED.getCode(), sourceBOrderId);
+            var orderMapper = context.getBean(SupplyChainOrderMapper.class);
+            LocalDateTime day = now.toLocalDate().atStartOfDay();
+            assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                    day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), null)).isEqualTo(1L);
+            jdbc.update("UPDATE sc_b_order SET active_flag = NULL WHERE id = ?", sourceBOrderId);
+            jdbc.update("UPDATE sc_supply_chain_order SET order_status = ?, aftersale_status = 30 WHERE order_no = ?",
+                    SupplyChainOrderStatus.SUCCEEDED.getCode(), "QUOTA_ORDER_1");
+            assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, null)).isTrue();
+            assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = 50, active_flag = NULL WHERE b_order_no = ?",
+                    "QUOTA_B_ORDER_1");
             jdbc.update("UPDATE sc_supply_chain_order SET order_status = ? WHERE order_no = ?",
                     SupplyChainOrderStatus.FAILED.getCode(), "QUOTA_ORDER_1");
             assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = ? WHERE id = ?",
+                    BOrderFulfillmentStatus.CANCELLED.getCode(), sourceBOrderId);
             jdbc.update("UPDATE sc_supply_chain_order SET order_status = ? WHERE order_no = ?",
                     SupplyChainOrderStatus.CANCELLED.getCode(), "QUOTA_ORDER_1");
             assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            jdbc.update("UPDATE sc_b_order SET fulfillment_status = 10, active_flag = 1, created_at = ? WHERE b_order_no = ?",
+                    now.minusDays(1), "QUOTA_B_ORDER_1");
             jdbc.update("UPDATE sc_supply_chain_order SET order_status = ?, created_at = ? WHERE order_no = ?",
                     SupplyChainOrderStatus.PROCESSING.getCode(), now.minusDays(1), "QUOTA_ORDER_1");
             assertThat(routing.route(input).decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            // 外层已建立旧 RR 快照，新入口仍看到随后提交的占用；未提交失活不能绕过排除身份。
+            TransactionTemplate outer = new TransactionTemplate(context.getBean("supplyChainTransactionManager",
+                    PlatformTransactionManager.class));
+            outer.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+            TransactionTemplate independent = new TransactionTemplate(context.getBean("supplyChainTransactionManager",
+                    PlatformTransactionManager.class));
+            independent.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            outer.executeWithoutResult(status -> {
+                assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                        day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), null)).isZero();
+                independent.executeWithoutResult(ignored -> jdbc.update(
+                        "UPDATE sc_b_order SET fulfillment_status = 10, active_flag = 1, created_at = ? WHERE id = ?",
+                        now, sourceBOrderId));
+                assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                        day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), null)).isZero();
+                jdbc.update("UPDATE sc_b_order SET active_flag = NULL WHERE id = ?", sourceBOrderId);
+                assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, null)).isTrue();
+                assertThat(routing.exceedsDailyQuotaForRefulfillment(qnmSupplier.getId(), sku.getId(), 1, sourceBOrderId)).isFalse();
+                status.setRollbackOnly();
+            });
             quotaAdmin.delete("QINAMENG", sku.getSkuCode(), 1L);
             assertThat(quotaAdmin.get("QINAMENG", sku.getSkuCode()).dailyLimit()).isNull();
 
@@ -265,8 +329,8 @@ class SupplierRoutingApplicationServiceIntegrationTest {
 
             RoutingPolicyPublicationService.DraftResult overlap = publication.createDraft(
                     new RoutingPolicyPublicationService.CreateDraftCommand(
-                            "CARD_PRIMARY", "卡券与直充主路由", "重叠版本",
-                            now.minusMinutes(30), now.plusDays(2), validRules(), 1L, 40, 30, 30));
+                            RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "重叠版本",
+                            now.plusHours(1), now.plusDays(2), RoutingPolicyPresetFixture.withPublishedDefault(jdbc, validRules()), 1L, 40, 30, 30));
             assertThatThrownBy(() -> publication.publish(
                     new RoutingPolicyPublicationService.PublishCommand(
                             overlap.policyVersionId(), 0L, "非法重叠版本",
@@ -274,10 +338,11 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("overlaps a published version");
 
+            jdbc.update("UPDATE sc_supplier_routing_policy_version SET valid_to=? WHERE id=?", now.plusDays(1), draft.policyVersionId());
             RoutingPolicyPublicationService.DraftResult scheduled = publication.createDraft(
                     new RoutingPolicyPublicationService.CreateDraftCommand(
-                            "CARD_PRIMARY", "卡券与直充主路由", "下一生效版本",
-                            now.plusDays(1), now.plusDays(2), validRules(), 1L, 40, 30, 30));
+                            RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "下一生效版本",
+                            now.plusDays(1), now.plusDays(2), RoutingPolicyPresetFixture.withPublishedDefault(jdbc, validRules()), 1L, 40, 30, 30));
             publication.publish(new RoutingPolicyPublicationService.PublishCommand(
                     scheduled.policyVersionId(), 0L, "按业务时间连续生效",
                     1L, "trace-scheduled", null, null));
@@ -287,6 +352,171 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                     .isEqualTo(scheduled.policyVersionId());
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event "
                     + "WHERE event_type = 'ROUTING_POLICY_PUBLISHED'", Long.class)).isEqualTo(2L);
+
+            // T5：真实 COMPOSITE 选路必须使用业务时刻的版本权重，不能读策略身份行或草稿。
+            // 60/20/20 时 QINAMENG=7000、ZETA=6600；40/30/30 时为6000、6900。
+            // 见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#72-独立草稿与未来版本。
+            var stableRule = validRules().getFirst();
+            var compositeRule = new RoutingPolicyPublicationService.RuleDraft(
+                    stableRule.ruleCode(), stableRule.ruleName(), stableRule.routeMode(), null,
+                    stableRule.distributorMode(), stableRule.distributorCodes(),
+                    stableRule.projectMode(), stableRule.projectCodes(),
+                    stableRule.productTypeMode(), stableRule.productTypeCodes(),
+                    stableRule.supplierMode(), stableRule.supplierCodes(),
+                    stableRule.productMode(), stableRule.skuCodes(),
+                    null, "COMPOSITE", "STABLE", "PRICE", 10, (short) 10, false,
+                    stableRule.candidates());
+            LocalDateTime weightedFrom = now.plusDays(2);
+            LocalDateTime weightSwitchAt = now.plusDays(3);
+            var weightedV1 = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
+                    RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "综合权重v1",
+                    weightedFrom, weightSwitchAt,
+                    RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(compositeRule)),
+                    1L, 60, 20, 20));
+            publication.publish(new RoutingPolicyPublicationService.PublishCommand(
+                    weightedV1.policyVersionId(), 0L, "发布综合权重v1", 1L, "trace-weights-v1", null, null));
+            RoutingInput beforeSwitch = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, weightSwitchAt.minusNanos(1_000_000), Map.of(), null, 9_800L);
+            assertThat(routing.route(beforeSwitch).decision().selectedCandidate().supplierCode())
+                    .isEqualTo("QINAMENG");
+
+            var weightedV2 = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
+                    RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "综合权重v2",
+                    weightSwitchAt, now.plusDays(4),
+                    RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(compositeRule)),
+                    1L, 40, 30, 30));
+            var duringDraft = routing.route(beforeSwitch);
+            assertThat(duringDraft.policyVersionId()).isEqualTo(weightedV1.policyVersionId());
+            assertThat(duringDraft.decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            assertThat(duringDraft.nextFactBoundary()).isEqualTo(weightSwitchAt);
+
+            publication.publish(new RoutingPolicyPublicationService.PublishCommand(
+                    weightedV2.policyVersionId(), 0L, "发布未来综合权重v2", 1L, "trace-weights-v2", null, null));
+            var beforePublishedSwitch = routing.route(beforeSwitch);
+            assertThat(beforePublishedSwitch.decision().selectedCandidate().supplierCode()).isEqualTo("QINAMENG");
+            assertThat(beforePublishedSwitch.nextFactBoundary()).isEqualTo(weightSwitchAt);
+            RoutingInput atSwitch = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, weightSwitchAt, Map.of(), null, 9_800L);
+            var afterSwitch = routing.route(atSwitch);
+            assertThat(afterSwitch.policyVersionId()).isEqualTo(weightedV2.policyVersionId());
+            assertThat(afterSwitch.decision().selectedCandidate().supplierCode()).isEqualTo("ZETA");
+            assertThat(afterSwitch.nextFactBoundary()).isEqualTo(now.plusDays(4));
+
+            // 同SPU新增SKU不能沿用旧SKU指定规则；身份由platformSkuId解析，不由调用者补编码。
+            // 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#8-运行匹配与冻结。
+            catalogService.createSku(new ProductCatalogCommandService.CreateSkuCommand(
+                    "SKU_001_101", "SPU_001", "同SPU后续新增SKU", "DIRECT_RECHARGE", 10_000L, "CNY", 1L));
+            jdbc.update("UPDATE sc_platform_sku SET status=? WHERE sku_code=?", (short) 10, "SKU_001_101");
+            PlatformSkuDO sibling = skuMapper.selectByCode("SKU_001_101");
+            assertThat(sibling.getSpuId()).isEqualTo(sku.getSpuId());
+            createOfferFixture("ETA", "新SKU供应商", 500L, 70, 70, sibling, now,
+                    supplierMapper, credentialMapper, connectorMapper, connectorVersionMapper,
+                    inventoryMapper, offerMapper, offerVersionMapper, capabilityMapper);
+            var skuVersion = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
+                    RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "SKU精确路由",
+                    now.plusDays(4), now.plusDays(5),
+                    RoutingPolicyPresetFixture.withPublishedDefault(jdbc, validRules()), 1L, 60, 20, 20));
+            publication.publish(new RoutingPolicyPublicationService.PublishCommand(
+                    skuVersion.policyVersionId(), 0L, "SKU精确匹配", 1L, "trace-sku-specific", null, null));
+            RoutingInput specifiedInput = new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now.plusDays(4), Map.of(), null, 9_800L);
+            var specifiedSnapshot = routing.route(specifiedInput);
+            assertThat(specifiedSnapshot.ruleCode()).isEqualTo("WS_TELCO");
+            assertThat(specifiedSnapshot.skuCode()).isEqualTo(sku.getSkuCode());
+            assertThat(specifiedSnapshot.productMode()).isEqualTo("SPECIFIED");
+            assertThat(specifiedSnapshot.sortConfig()).isEqualTo(new RoutingSortConfig(
+                    RoutingStrategy.STABLE, RoutingStrategy.PRICE, RoutingStrategy.COMPOSITE, 60, 20, 20));
+            var siblingSnapshot = routing.route(new RoutingInput(buyer.getId(), project.getId(), sibling.getId(),
+                    "DIRECT_RECHARGE", 1L, now.plusDays(4), Map.of(), null, 9_800L));
+            assertThat(siblingSnapshot.ruleCode()).isEqualTo("GLOBAL_DEFAULT");
+            assertThat(siblingSnapshot.productMode()).isEqualTo("ALL");
+            assertThat(siblingSnapshot.skuCode()).isEqualTo("SKU_001_101");
+            assertThat(siblingSnapshot.decision().selectedCandidate().supplierCode()).isEqualTo("ETA");
+
+            var originalRule = validRules().getFirst();
+            var disabledRule = new RoutingPolicyPublicationService.RuleDraft(
+                    originalRule.ruleCode(), originalRule.ruleName(), originalRule.routeMode(), null,
+                    originalRule.distributorMode(), originalRule.distributorCodes(),
+                    originalRule.projectMode(), originalRule.projectCodes(),
+                    originalRule.productTypeMode(), originalRule.productTypeCodes(),
+                    originalRule.supplierMode(), originalRule.supplierCodes(),
+                    originalRule.productMode(), originalRule.skuCodes(), null,
+                    "STABLE", "PRICE", "COMPOSITE", 10, (short) 20, false, originalRule.candidates());
+            var disabledVersion = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
+                    RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "停用指定SKU规则",
+                    now.plusDays(5), now.plusDays(6),
+                    RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(disabledRule)), 1L, 40, 30, 30));
+            publication.publish(new RoutingPolicyPublicationService.PublishCommand(
+                    disabledVersion.policyVersionId(), 0L, "停用后回落默认", 1L, "trace-sku-disabled", null, null));
+            var disabledSnapshot = routing.route(new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now.plusDays(5), Map.of(), null, 9_800L));
+            assertThat(disabledSnapshot.ruleCode()).isEqualTo("GLOBAL_DEFAULT");
+            assertThat(disabledSnapshot.decision().selected()).isTrue();
+            assertThat(specifiedSnapshot.policyVersionId()).isEqualTo(skuVersion.policyVersionId());
+            assertThat(specifiedSnapshot.ruleCode()).isEqualTo("WS_TELCO");
+            assertThat(java.util.HexFormat.of().formatHex(specifiedSnapshot.configDigest()))
+                    .isEqualTo(skuVersion.configDigestHex());
+            assertThat(specifiedSnapshot.sortConfig().stabilityWeight()).isEqualTo(60);
+
+            var rejectedRule = new RoutingPolicyPublicationService.RuleDraft(
+                    originalRule.ruleCode(), originalRule.ruleName(), originalRule.routeMode(), null,
+                    originalRule.distributorMode(), originalRule.distributorCodes(),
+                    originalRule.projectMode(), originalRule.projectCodes(),
+                    originalRule.productTypeMode(), originalRule.productTypeCodes(),
+                    originalRule.supplierMode(), originalRule.supplierCodes(),
+                    originalRule.productMode(), originalRule.skuCodes(), 50L,
+                    "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, originalRule.candidates());
+            var rejectedVersion = publication.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
+                    RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "指定规则无合格候选",
+                    now.plusDays(6), now.plusDays(7),
+                    RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(rejectedRule)), 1L, 40, 30, 30));
+            publication.publish(new RoutingPolicyPublicationService.PublishCommand(
+                    rejectedVersion.policyVersionId(), 0L, "无合格候选不回退规则", 1L, "trace-sku-rejected", null, null));
+            var rejectedSnapshot = routing.route(new RoutingInput(buyer.getId(), project.getId(), sku.getId(),
+                    "DIRECT_RECHARGE", 1L, now.plusDays(6), Map.of(), null, 9_800L));
+            assertThat(rejectedSnapshot.ruleCode()).isEqualTo("WS_TELCO");
+            assertThat(rejectedSnapshot.decision().selected()).isFalse();
+            assertThat(rejectedSnapshot.decision().orderedCandidates()).allSatisfy(candidate ->
+                    assertThat(candidate.rejectionReasons()).contains(SupplierRoutingApplicationService.REJECT_PRICE_OVER_THRESHOLD));
+
+            // 旧版本全空快照不得使用身份行权重或默认40/30/30继续选路。
+            jdbc.update("UPDATE sc_supplier_routing_policy_version "
+                    + "SET stability_weight=NULL, price_weight=NULL, timeliness_weight=NULL WHERE id=?",
+                    weightedV1.policyVersionId());
+            assertThatThrownBy(() -> routing.route(beforeSwitch))
+                    .isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class)
+                    .extracting(error -> ((com.aifuli.framework.common.exception.ServiceException) error).getCode())
+                    .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants
+                            .ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING.getCode());
+
+            // 用跨供应商、跨自然日的独立订单验证精确聚合，并记录真实 Mapper SQL 的执行计划。
+            // 2000 个历史尝试仅 20 个属于目标供应商今天，避免小表 EXPLAIN 掩盖历史扫描成本。
+            outer.executeWithoutResult(ignored -> {
+                for (int sequence = 3; sequence <= 2002; sequence++) {
+                    insertQuotaOrder(jdbc, buyer, sku, sequence % 2 == 0 ? qnmSupplier : zetaSupplier,
+                            sequence % 100 == 0 ? now : now.minusDays(30), sequence);
+                }
+            });
+            assertThat(orderMapper.sumReservedSupplierSkuQuantity("CARD", qnmSupplier.getId(), sku.getId(),
+                    day, day.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), sourceBOrderId)).isEqualTo(20L);
+            // 新批量夹具需先更新统计信息，避免优化器仍按空表估算选择计划。
+            jdbc.execute("ANALYZE TABLE sc_b_order, sc_fulfillment_request, sc_supply_chain_order");
+            Map<String, Object> parameters = new LinkedHashMap<>();
+            parameters.put("orderType", "CARD");
+            parameters.put("supplierId", qnmSupplier.getId());
+            parameters.put("platformSkuId", sku.getId());
+            parameters.put("startInclusive", day);
+            parameters.put("endExclusive", day.plusDays(1));
+            parameters.put("succeededStatus", BOrderFulfillmentStatus.SUCCEEDED.getCode());
+            parameters.put("excludedBOrderId", sourceBOrderId);
+            var statement = context.getBean("supplyChainSqlSessionFactory", org.apache.ibatis.session.SqlSessionFactory.class)
+                    .getConfiguration().getMappedStatement(SupplyChainOrderMapper.class.getName()
+                            + ".sumReservedSupplierSkuQuantity").getBoundSql(parameters);
+            Object[] arguments = statement.getParameterMappings().stream()
+                    .map(mapping -> parameters.get(mapping.getProperty())).toArray();
+            System.out.println("QUOTA_EXPLAIN_2002=" + jdbc.queryForList("EXPLAIN " + statement.getSql(), arguments));
+            System.out.println("QUOTA_EXPLAIN_ANALYZE_2002="
+                    + jdbc.queryForList("EXPLAIN ANALYZE " + statement.getSql(), arguments));
         }
     }
 
@@ -312,7 +542,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
     }
 
     private static void insertQuotaOrder(JdbcTemplate jdbc, BuyerDO buyer, PlatformSkuDO sku,
-                                         SupplierDO supplier, LocalDateTime acceptedAt) {
+                                         SupplierDO supplier, LocalDateTime acceptedAt, int sequence) {
         jdbc.update("""
                 INSERT INTO sc_supply_chain_order
                     (order_no, order_type, buyer_id, buyer_code_snapshot, buyer_name_snapshot,
@@ -325,10 +555,31 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                 VALUES (?, 'CARD', ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         100, 'CNY', ?, ?, ?, 1, 10, 0, 'ACCEPTED', 'FULFILLMENT', 0,
                         ?, 0, ?, ?)
-                """, "QUOTA_ORDER_1", buyer.getId(), buyer.getBuyerCode(), buyer.getBuyerName(),
-                null, "quota-buyer-order", 999_001L,
+                """, "QUOTA_ORDER_" + sequence, buyer.getId(), buyer.getBuyerCode(), buyer.getBuyerName(),
+                null, "quota-buyer-order-" + sequence, 999_000L + sequence,
                 supplier.getId(), supplier.getSupplierCode(), supplier.getSupplierName(),
-                sku.getId(), sku.getSkuCode(), sku.getSkuName(), new byte[32], acceptedAt, acceptedAt);
+                sku.getId(), sku.getSkuCode(), sku.getSkuName(), new byte[32], acceptedAt.minusDays(1), acceptedAt);
+        Long orderId = jdbc.queryForObject("SELECT id FROM sc_supply_chain_order WHERE order_no = ?",
+                Long.class, "QUOTA_ORDER_" + sequence);
+        jdbc.update("""
+                INSERT INTO sc_fulfillment_request
+                    (request_no, order_id, buyer_id, listing_id, listing_version_id, platform_sku_id,
+                     target_schema_code, target_schema_version, target_ciphertext, target_digest,
+                     target_key_version, requested_quantity, status, created_at, updated_at)
+                VALUES (?, ?, ?, 1, 1, ?, 'CARD', 1, ?, ?, 'v1', 1, 20, ?, ?)
+                """, "QUOTA_REQUEST_" + sequence, orderId, buyer.getId(), sku.getId(), new byte[]{1}, new byte[32], acceptedAt, acceptedAt);
+        Long requestId = jdbc.queryForObject("SELECT id FROM sc_fulfillment_request WHERE request_no = ?",
+                Long.class, "QUOTA_REQUEST_" + sequence);
+        jdbc.update("""
+                INSERT INTO sc_b_order
+                    (b_order_no, fulfillment_request_id, order_id, attempt_no, supplier_id, offer_id,
+                     offer_version_id, connector_version_id, inventory_source_id, billno, idempotency_key,
+                     requested_quantity, supplier_settlement_unit_price, expected_supplier_settlement_amount,
+                     currency, fulfillment_status, settlement_status, active_flag, created_at, updated_at)
+                VALUES (?, ?, ?, 1, ?, 1, 1, 1, 1, ?, ?,
+                        1, 100, 100, 'CNY', 10, 0, 1, ?, ?)
+                """, "QUOTA_B_ORDER_" + sequence, requestId, orderId, supplier.getId(),
+                "QUOTA_BILL_" + sequence, "QUOTA_IDEMPOTENCY_" + sequence, acceptedAt, acceptedAt);
     }
 
     private static OfferFixture createOfferFixture(
@@ -430,12 +681,6 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                 .publishedBy(1L).publishedAt(validFrom).createdAt(validFrom).build();
     }
 
-    private static RoutingPolicyPublicationService.CreateDraftCommand validDraft(LocalDateTime now) {
-        return new RoutingPolicyPublicationService.CreateDraftCommand(
-                "CARD_PRIMARY", "卡券与直充主路由", "一期首版",
-                now.minusHours(1), now.plusDays(1), validRules(), 1L, 40, 30, 30);
-    }
-
     /**
      * PRD 四维组合规则：分销商、项目、商品类型及供应商候选均指定，AUTO+SPECIFIED 双候选；
      * 稳定优先策略（QINAMENG 评分 90 &gt; ZETA 60，价格更高仍被选中）。
@@ -447,6 +692,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                 "SPECIFIED", List.of(PROJECT_CODE),
                 "SPECIFIED", List.of(PRODUCT_TYPE_CODE),
                 "SPECIFIED", List.of("QINAMENG", "ZETA"),
+                "SPECIFIED", List.of("SKU_001_100"),
                 null, "STABLE", "PRICE", "COMPOSITE",
                 10, (short) 10, false,
                 List.of(optionalHealthCandidate("QINAMENG", 0),
@@ -460,7 +706,7 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                 "UNSUPPORTED", null, "OPTIONAL", 60);
     }
 
-    private static RoutingPolicyPublicationService.CreateDraftCommand duplicateRuleDraft(LocalDateTime now) {
+    private static RoutingPolicyPublicationService.CreateDraftCommand duplicateRuleDraft(LocalDateTime now, JdbcTemplate jdbc) {
         RoutingPolicyPublicationService.RuleDraft rule = validRules().getFirst();
         RoutingPolicyPublicationService.RuleDraft duplicate =
                 new RoutingPolicyPublicationService.RuleDraft(
@@ -469,14 +715,15 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                         rule.projectMode(), rule.projectCodes(),
                         rule.productTypeMode(), rule.productTypeCodes(),
                         rule.supplierMode(), rule.supplierCodes(),
+                        rule.productMode(), rule.skuCodes(),
                         null, "STABLE", "PRICE", "COMPOSITE",
                         20, (short) 10, false, rule.candidates());
         return new RoutingPolicyPublicationService.CreateDraftCommand(
-                "INVALID_DUP", "非法重复路由", "重复规则",
-                now.minusHours(1), now.plusDays(1), List.of(rule, duplicate), 1L, 40, 30, 30);
+                RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "重复规则",
+                now, now.plusDays(1), RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(rule, duplicate)), 1L, 40, 30, 30);
     }
 
-    private static RoutingPolicyPublicationService.CreateDraftCommand emptyCandidateDraft(LocalDateTime now) {
+    private static RoutingPolicyPublicationService.CreateDraftCommand emptyCandidateDraft(LocalDateTime now, JdbcTemplate jdbc) {
         RoutingPolicyPublicationService.RuleDraft empty =
                 new RoutingPolicyPublicationService.RuleDraft(
                         "EMPTY", "空候选", "AUTO", null,
@@ -484,11 +731,12 @@ class SupplierRoutingApplicationServiceIntegrationTest {
                         "SPECIFIED", List.of(PROJECT_CODE),
                         "SPECIFIED", List.of(PRODUCT_TYPE_CODE),
                         "SPECIFIED", List.of(),
+                        "SPECIFIED", List.of("SKU_001_100"),
                         null, "STABLE", "PRICE", "COMPOSITE",
                         10, (short) 10, false, List.of());
         return new RoutingPolicyPublicationService.CreateDraftCommand(
-                "INVALID_EMPTY", "非法空候选路由", "空候选",
-                now.minusHours(1), now.plusDays(1), List.of(empty), 1L, 40, 30, 30);
+                RoutingPolicyPresetFixture.PRESET_POLICY_CODE, "标准商品供给路由", "空候选",
+                now, now.plusDays(1), RoutingPolicyPresetFixture.withPublishedDefault(jdbc, List.of(empty)), 1L, 40, 30, 30);
     }
 
     private ConfigurableApplicationContext applicationContext() {
@@ -520,8 +768,9 @@ class SupplierRoutingApplicationServiceIntegrationTest {
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class, ProductCatalogCommandService.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class,
             ProductCenterTestConfiguration.class,
-            RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class,
+            RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class, CurrentSupplyEligibilityReader.class,
             SupplierDailyQuotaAdminService.class})
     static class TestConfiguration {
         @Bean

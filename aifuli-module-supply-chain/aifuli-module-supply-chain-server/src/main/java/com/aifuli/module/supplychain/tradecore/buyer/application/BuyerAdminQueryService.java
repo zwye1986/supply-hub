@@ -86,7 +86,7 @@ public class BuyerAdminQueryService {
      * 分页查询分销商组织树。根列表只含一级，二级和三级放进 {@code children}；归档行永不出现。
      *
      * <p>先一次读出未归档分销商，再在内存中筛选、挂接和按一级分页。命中二级或三级时带回一级祖先，
-     * 并且只保留命中分支；挂不回未归档一级的节点丢弃。项目数、SKU 数按可见子树累加，合作模式、
+     * 并且只保留命中分支；挂不回未归档一级的节点丢弃。项目数仅统计本级，SKU 数按可见子树累加，合作模式、
      * 可售品类、商品类型取可见子树并集。设计见
      * {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。</p>
      */
@@ -183,9 +183,10 @@ public class BuyerAdminQueryService {
 
     /**
      * 上级下拉：forLevel=2 只回一级，forLevel=3 只回二级；排除 excludeBuyerCode 及其子孙。
-     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#61-组织树}。
+     * 返回候选上级自身等级供表单展示，不使用表单目标等级替代。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
-    public List<SimpleBuyerItem> listParentOptions(String excludeBuyerCode, Integer forLevel) {
+    public List<ParentBuyerItem> listParentOptions(String excludeBuyerCode, Integer forLevel) {
         log.info("上级分销商下拉 excludeBuyerCode={} forLevel={}", excludeBuyerCode, forLevel);
         short requiredLevel = requiredParentLevel(forLevel);
         Set<Long> excludedIds = excludeIds(excludeBuyerCode);
@@ -193,12 +194,12 @@ public class BuyerAdminQueryService {
                 .eq(BuyerDO::getDistributionLevel, requiredLevel)
                 .ne(BuyerDO::getStatus, BuyerStatus.ARCHIVED.getCode())
                 .orderByDesc(BuyerDO::getUpdatedAt));
-        List<SimpleBuyerItem> items = new ArrayList<>();
+        List<ParentBuyerItem> items = new ArrayList<>();
         for (BuyerDO buyer : buyers) {
             if (excludedIds.contains(buyer.getId())) {
                 continue;
             }
-            items.add(new SimpleBuyerItem(buyer.getBuyerCode(), buyer.getBuyerName()));
+            items.add(new ParentBuyerItem(buyer.getBuyerCode(), buyer.getBuyerName(), buyer.getDistributionLevel()));
         }
         return items;
     }
@@ -576,7 +577,8 @@ public class BuyerAdminQueryService {
     }
 
     /**
-     * 按可见子树生成列表节点。数量先加子节点已经汇总的值，集合先保留本节点顺序再追加下级新值。
+     * 按可见子树生成列表节点。项目数仅取本级，SKU 数累加子节点汇总值，集合保留本节点顺序再追加下级新值。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#62-列表与档案}。
      */
     private BuyerListItem toTreeNode(BuyerDO buyer, Map<Long, List<BuyerDO>> childrenByParent, Set<Long> included,
                                      Map<Long, List<String>> sellableCategories, Map<Long, List<String>> productTypes,
@@ -600,7 +602,6 @@ public class BuyerAdminQueryService {
         long projectCount = projectCounts.getOrDefault(buyer.getId(), 0L);
         long skuCount = skuCounts.getOrDefault(buyer.getId(), 0L);
         for (BuyerListItem child : children) {
-            projectCount += child.projectCount();
             skuCount += child.skuCount();
         }
         return new BuyerListItem(
@@ -770,6 +771,13 @@ public class BuyerAdminQueryService {
             @Schema(description = "采购商标准名称") String buyerName) {
     }
 
+    @Schema(description = "上级分销商下拉项，等级为候选上级自身等级")
+    public record ParentBuyerItem(
+            @Schema(description = "采购商永久业务编码") String buyerCode,
+            @Schema(description = "采购商标准名称") String buyerName,
+            @Schema(description = "组织等级：1一级 2二级 3三级") Short distributionLevel) {
+    }
+
     @Schema(description = "分销商全部下级，包含直属下级和孙级")
     public record BuyerChildItem(
             @Schema(description = "采购商永久业务编码") String buyerCode,
@@ -792,7 +800,7 @@ public class BuyerAdminQueryService {
             @Schema(description = "本级及可见下级可售品类并集") List<String> sellableCategories,
             @Schema(description = "本级及可见下级商品类型并集") List<String> productTypes,
             @Schema(description = "本级及可见下级合作模式并集") List<String> cooperationModes,
-            @Schema(description = "本级及可见下级未归档项目数合计") long projectCount,
+            @Schema(description = "当前分销商未归档关联项目数，不含下级，无关联时为0，只读") long projectCount,
             @Schema(description = "本级及可见下级有效分销商品数合计") long skuCount,
             @Schema(description = "合作时间，取档案合作开始时间；未填或年份不晚于1970时回落创建时间，Asia/Shanghai") LocalDateTime cooperationTime,
             @Schema(description = "主联系人姓名") String primaryContactName,

@@ -903,6 +903,65 @@ databaseChangeLog:
             splitStatements: true
             stripComments: false
 
+  # 电影查询能力只扩展授权元数据，不自动为项目开通（2026-11-06 电影查询设计 §5）。
+  - changeSet:
+      id: 072-project-movie-capability
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 072-project-movie-capability.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
+  # 电影定价模板、表达式规则及项目基础公式（2026-11-17 电影可选定价与 QLExpress 设计 §2）。
+  - changeSet:
+      id: 073-movie-pricing-template
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 073-movie-pricing-template.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
+  - changeSet:
+      id: 072-routing-sku-version-weights
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 072-routing-sku-version-weights.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
+  # 央视频景区票务独立目录、逐票与操作事实，保留旧场景永久键（2026-11-25 详细设计 §2–§4）。
+  - changeSet:
+      id: 074-yangshipin-scenic-ticket
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 074-yangshipin-scenic-ticket.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
+  # 人工线下确认失败与新供应商单号重新采购的审计协议；旧命令与历史证据不回填（2026-11-13 人工失败与重新履约实现方案 §7）。
+  - changeSet:
+      id: 074-manual-failure-and-refulfillment
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 074-manual-failure-and-refulfillment.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+
   - changeSet:
       id: 068-case-action-time-comments
       author: supply-chain

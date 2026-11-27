@@ -241,6 +241,7 @@ class ProjectCallContextAccessorImplTest {
         assertBuyerAuthInvalid(accessor::requireBuyerContext);
         assertBuyerAuthInvalid(accessor::requireChannelContext);
         assertBuyerAuthInvalid(accessor::requireProjectContext);
+        assertBuyerAuthInvalid(() -> accessor.requireMovieContext(ProjectAuthOperations.MOVIE_CITY_LIST));
     }
 
     @Test
@@ -277,6 +278,29 @@ class ProjectCallContextAccessorImplTest {
         }
     }
 
+    /** 精确电影操作可读取项目，跨能力/跨操作与无快照均拒绝（2026-11-06 设计 §5）。 */
+    @Test
+    void movieAccessorRequiresExactMovieOperationAndRejectsOtherNoneScopes() {
+        for (ProjectAuthOperations.Operation operation : ProjectAuthOperations.OPERATIONS.stream()
+                .filter(op -> ProjectAuthOperations.CAPABILITY_MOVIE.equals(op.requiredCapability())).toList()) {
+            ProjectAuthContextHolder.set(new ProjectAuthContext(1L, 2L, APP_ID_SENTINEL, 1,
+                    operation.operationCode(), null, null));
+            assertThat(accessor.requireMovieContext(operation.operationCode()).projectId()).isEqualTo(1L);
+            assertBuyerAuthInvalid(() -> accessor.requireMovieContext(
+                    operation.operationCode().equals(ProjectAuthOperations.MOVIE_CITY_LIST)
+                            ? ProjectAuthOperations.MOVIE_FILM_DETAIL : ProjectAuthOperations.MOVIE_CITY_LIST));
+            assertBuyerAuthInvalid(() -> accessor.requireMovieContext(ProjectAuthOperations.STANDARD_ORDER_QUERY));
+            assertBuyerAuthInvalid(() -> accessor.requireStandardProductContext(operation.operationCode()));
+        }
+        for (String other : java.util.List.of(ProjectAuthOperations.STANDARD_ORDER_QUERY,
+                "INSTORE_CONFIRM_PAYMENT_CALLBACK")) {
+            ProjectAuthContextHolder.set(new ProjectAuthContext(1L, 2L, APP_ID_SENTINEL, 1, other, null, null));
+            assertBuyerAuthInvalid(() -> accessor.requireMovieContext(ProjectAuthOperations.MOVIE_CITY_LIST));
+        }
+        ProjectAuthContextHolder.clear();
+        assertBuyerAuthInvalid(() -> accessor.requireMovieContext(ProjectAuthOperations.MOVIE_CITY_LIST));
+    }
+
     @Test
     void legacySpiDefaultFailsClosedAndSnapshotRejectsInvalidCoreIdentity() {
         ProjectCallContextAccessor legacy = new ProjectCallContextAccessor() {
@@ -288,6 +312,7 @@ class ProjectCallContextAccessorImplTest {
                 .extracting(java.lang.reflect.RecordComponent::getName)
                 .containsExactly("projectId", "buyerId", "appId", "keyVersion", "operationCode");
         assertBuyerAuthInvalid(() -> legacy.requireStandardProductContext(ProjectAuthOperations.STANDARD_ORDER_QUERY));
+        assertBuyerAuthInvalid(() -> legacy.requireMovieContext(ProjectAuthOperations.MOVIE_CITY_LIST));
         for (Long id : java.util.Arrays.asList(null, 0L, -1L)) {
             assertInvalidContext(() -> new ProjectCallContextAccessor.StandardProductContext(id, 2L,
                     APP_ID_SENTINEL, 1, ProjectAuthOperations.STANDARD_ORDER_QUERY));

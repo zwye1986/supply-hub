@@ -105,15 +105,14 @@ public class ConnectorPublicationService {
             throw new IllegalStateException("Connector version is not valid for publication");
         }
         List<StatusMappingDefinitionDO> statuses = statusMappingMapper.selectByConnectorVersionId(version.getId());
-        if (statuses.isEmpty() || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 0)) {
+        if ((metadata.requiresOrderMappings() && statuses.isEmpty())
+                || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 0)) {
             throw new IllegalStateException("Connector status mappings are not publishable");
         }
-        // 发布前重核适配器协议合同，不能仅信任早先的验证结果；
-        // 设计见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#22-发布合同。
+        // 发布重复检查协议约束：华昇保持十行非终态，LX 必须无订单映射；禁止验证后绕过。
+        // 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
         metadata.validateMappings(statuses, errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
-        if (metadata instanceof com.aifuli.module.supplychain.supplieradapter.metadata.HuashengOrderV1Metadata huasheng) {
-            credentialBindingValidator.extraParameters(huasheng, version.getExtraConfig());
-        }
+        credentialBindingValidator.extraParameters(metadata, version.getExtraConfig());
         // D1 供应商级唯一守卫：同供应商已存在其它已发布连接器（current_version_id 非空的其它行）时，
         // 先于 DB 唯一键 uk_sc_connector_supplier_published 抛清晰业务异常，避免裸 DuplicateKeyException。
         // 设计见 docs/superpowers/specs/2026-10-03-supplier-offer-publication-admin-design.md#55-d1-published_flag-唯一键变更集-056。

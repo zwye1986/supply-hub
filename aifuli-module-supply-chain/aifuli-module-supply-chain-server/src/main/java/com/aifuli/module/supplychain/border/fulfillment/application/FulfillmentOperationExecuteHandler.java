@@ -72,6 +72,8 @@ public class FulfillmentOperationExecuteHandler implements PersistentTimerHandle
     void setSingleStepRunners(ObjectProvider<com.aifuli.module.supplychain.border.fulfillment.application.singlestep.SingleStepFulfillmentRunner> runners) {
         this.singleStepRunners = runners;
     }
+    @Autowired
+    private ObjectProvider<com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopRecoveryService> cardshopRecoveryProvider;
 
     @Autowired
     public FulfillmentOperationExecuteHandler(
@@ -161,6 +163,11 @@ public class FulfillmentOperationExecuteHandler implements PersistentTimerHandle
                 return singleStep.runExecute(operationNo, payload.path("originTraceId").asText(null));
             }
             PublishedConnectorConfiguration connectorConfig = connectorResolver.resolve(bOrder.getConnectorVersionId());
+            if (connectorConfig != null && com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
+                var cardshop = cardshopRecoveryProvider != null ? cardshopRecoveryProvider.getIfAvailable() : null;
+                if (cardshop == null) throw new IllegalStateException("卡管履约执行器未启用");
+                return cardshop.run(operationNo, false, null, payload.path("originTraceId").asText(null));
+            }
             if (connectorConfig != null && HuashengOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
                 HuashengFulfillmentRunner huashengRunner = huashengRunnerProvider != null ? huashengRunnerProvider.getIfAvailable() : null;
                 if (huashengRunner == null) {

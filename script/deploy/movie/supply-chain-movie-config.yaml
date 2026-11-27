@@ -3,8 +3,24 @@
 # MOVIE_JC_APP_SECRET / MOVIE_JY_APP_SECRET / MOVIE_LX_APP_SECRET。
 # 电影与中台的MOVIE_CONFIG_RPC_TOKEN必须相同，32至512字符。
 movie:
+  browse:
+    # 与电影进程相同的查询专用令牌，32..512字符；不复用下方配置RPC令牌。
+    rpc-token: ${MOVIE_BROWSE_RPC_TOKEN:}
   supply:
     config-token: ${MOVIE_CONFIG_RPC_TOKEN:}
     # 默认要求HTTPS。生产须配置TLS或可信代理终止，不能直接信任外部伪造转发头。
     # 只有受控本地HTTP联调时才设置为false；这会让密钥响应通过HTTP传输。
     config-require-https: true
+
+# 查询内部 RPC 默认由电影端强制 HTTPS；配置TLS直连时在中台合并以下节点。
+# 受控本地HTTP联调才在电影端显式 movie.browse.rpc-require-https=false。
+spring:
+  cloud:
+    openfeign:
+      client:
+        config:
+          movieBrowse:
+            # 不填写url时使用movie-server服务发现；HTTPS直连需填写真实受控地址。
+            # url: https://填写电影受控服务地址
+            connectTimeout: 5000
+            readTimeout: 10000

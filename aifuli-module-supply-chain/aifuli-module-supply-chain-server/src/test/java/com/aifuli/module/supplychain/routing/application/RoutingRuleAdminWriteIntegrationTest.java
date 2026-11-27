@@ -79,7 +79,9 @@ class RoutingRuleAdminWriteIntegrationTest {
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("supply_chain")
             .withUsername("supply_chain")
-            .withPassword("supply_chain");
+            .withPassword("supply_chain")
+            // 仅可销毁容器允许测试账号创建故障注入触发器，沿用Timer集成测试配置。
+            .withCommand("--log-bin-trust-function-creators=1");
 
     private static final String EXTERNAL_JDBC_URL = System.getProperty("supply-chain.test.jdbc-url");
     private static final String POLICY_CODE = "STANDARD_PRODUCT_PRIMARY";
@@ -88,6 +90,7 @@ class RoutingRuleAdminWriteIntegrationTest {
     private static final String PROJECT_CODE = "WRITE_PROJECT";
     private static final String PRODUCT_TYPE_CODE = "EQUITY_PRODUCT";
     private static final String SKU_200 = "SKU_001_200";
+    private static final String SKU_OTHER = "SKU_001_100";
     private static final String SUPPLIER_A = "QINAMENG_WRITE";
     private static final String SUPPLIER_B = "ZETA_WRITE";
     private static final String RULE_1 = "RR_WRITE_1";
@@ -152,6 +155,24 @@ class RoutingRuleAdminWriteIntegrationTest {
             // 路由写测使用既存 ACTIVE 目录，不测试草稿首次合作上架流程。
             sku200.setStatus(CatalogEntityStatus.ACTIVE.getCode());
             skuMapper.updateById(sku200);
+            PlatformSkuDO otherSku = skuMapper.selectByCode(SKU_OTHER);
+            otherSku.setStatus(CatalogEntityStatus.ACTIVE.getCode());
+            skuMapper.updateById(otherSku);
+            var buyerProductMapper = context.getBean(
+                    com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMapper.class);
+            var listingMapper = context.getBean(
+                    com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper.class);
+            for (PlatformSkuDO selected : List.of(sku200, otherSku)) {
+                var product = com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO.builder()
+                        .buyerProductCode("BP_WRITE_" + selected.getSkuCode()).buyerId(buyer.getId())
+                        .platformSkuId(selected.getId()).status((short) 10).version(0L)
+                        .createdBy(1L).createdAt(seedNow).updatedBy(1L).updatedAt(seedNow).build();
+                buyerProductMapper.insert(product);
+                listingMapper.insert(com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.ProjectListingDO.builder()
+                        .listingCode("PL_WRITE_" + selected.getSkuCode()).projectId(project.getId())
+                        .buyerProductId(product.getId()).status((short) 10).version(0L)
+                        .createdBy(1L).createdAt(seedNow).updatedBy(1L).updatedAt(seedNow).build());
+            }
             // 双候选同价（500 分）且无评分：三策略打平，候选优先级裁决。
             createOfferFixture(SUPPLIER_A, "奇那梦写测", 500L, sku200, seedNow,
                     supplierMapper, credentialMapper, connectorMapper, connectorVersionMapper,
@@ -172,12 +193,23 @@ class RoutingRuleAdminWriteIntegrationTest {
                             new RoutingPolicyPublicationService.SuccessorPublishCommand(
                                     POLICY_CODE, POLICY_NAME, 1L, "trace-write-seed",
                                     List.of(disabledRule(RULE_1, "写测规则一"),
-                                            enabledRule(RULE_2, "写测规则二")),
+                                            enabledRule(RULE_2, "写测规则二"), defaultRule()),
                                     presetVersion.getId(), presetVersion.getVersion(), seedNow,
                                     40, 30, 30));
             assertThat(published.versionNo()).isEqualTo(2);
             Long firstVersionId = published.policyVersionId();
 
+            var jdbc = new org.springframework.jdbc.core.JdbcTemplate(
+                    context.getBean("supplyChainDataSource", javax.sql.DataSource.class));
+            // 历史空编辑人必须如实继承，不能因后继复制变成本次操作人。
+            jdbc.update("UPDATE sc_std_routing_rule SET created_by=NULL,updated_by=NULL,created_at=?,updated_at=? WHERE policy_version_id=? AND rule_code=?",
+                    seedNow.minusDays(2), seedNow.minusDays(1), firstVersionId, RULE_1);
+            Map<String, Object> untouchedMetadata = jdbc.queryForMap(
+                    "SELECT created_by,created_at,updated_by,updated_at FROM sc_std_routing_rule WHERE policy_version_id=? AND rule_code=?",
+                    firstVersionId, RULE_1);
+            Map<String, Object> editedMetadata = jdbc.queryForMap(
+                    "SELECT created_by,created_at,updated_by,updated_at FROM sc_std_routing_rule WHERE policy_version_id=? AND rule_code=?",
+                    firstVersionId, RULE_2);
             RoutingRuleView before = queryService.get(RULE_2);
             assertThat(before.supplierCodes()).containsExactly(SUPPLIER_A, SUPPLIER_B);
 
@@ -198,10 +230,22 @@ class RoutingRuleAdminWriteIntegrationTest {
                     null,
                     List.of(RoutingRuleStrategy.STABLE, RoutingRuleStrategy.PRICE,
                             RoutingRuleStrategy.COMPOSITE),
-                    new WeightInput(40, 30, 30), null);
+                    new WeightInput(40, 30, 30), null, List.of(SKU_200));
             RoutingRuleView updatedView = commandService.update(RULE_2, swapPatch, OPERATOR_ID);
             assertThat(updatedView.ruleCode()).isEqualTo(RULE_2);
             assertThat(updatedView.supplierCodes()).containsExactly(SUPPLIER_B, SUPPLIER_A);
+            assertThat(updatedView.skuCodes()).containsExactly(SKU_200);
+            assertThat(queryService.get(RULE_1).skuCodes()).containsExactly(SKU_OTHER);
+            assertThat(jdbc.queryForMap(
+                    "SELECT created_by,created_at,updated_by,updated_at FROM sc_std_routing_rule WHERE policy_version_id=? AND rule_code=?",
+                    updatedView.policyVersionId(), RULE_1)).isEqualTo(untouchedMetadata);
+            Map<String, Object> changedMetadata = jdbc.queryForMap(
+                    "SELECT created_by,created_at,updated_by,updated_at FROM sc_std_routing_rule WHERE policy_version_id=? AND rule_code=?",
+                    updatedView.policyVersionId(), RULE_2);
+            assertThat(changedMetadata).containsEntry("created_by", editedMetadata.get("created_by"))
+                    .containsEntry("created_at", editedMetadata.get("created_at"))
+                    .containsEntry("updated_by", OPERATOR_ID);
+            assertThat(queryService.get(RULE_1).updater()).isNull();
 
             LocalDateTime afterUpdateAt = clock.now();
             SupplierRoutingPolicyVersionDO closed = versionMapper.selectById(firstVersionId);
@@ -231,16 +275,115 @@ class RoutingRuleAdminWriteIntegrationTest {
             assertThat(afterRoute.decision().reasonCode())
                     .isEqualTo("SELECTED_BY_STRATEGY_STABLE_PRICE_COMPOSITE");
 
+            NormalizedRulePatch weightOnly = new NormalizedRulePatch(
+                    RULE_2, swapPatch.name(), swapPatch.routeMode(), swapPatch.status(),
+                    swapPatch.distributorMode(), swapPatch.distributorCodes(),
+                    swapPatch.projectMode(), swapPatch.projectCodes(),
+                    swapPatch.productTypeMode(), swapPatch.productTypeCodes(),
+                    swapPatch.supplierMode(), swapPatch.orderedSupplierCodes(), null,
+                    swapPatch.strategies(), new WeightInput(60, 20, 20), null, swapPatch.skuCodes());
+            RoutingRuleView weightChanged = commandService.update(RULE_2, weightOnly, OPERATOR_ID + 1);
+            assertThat(weightChanged.weights().stability()).isEqualTo(60);
+            assertThat(jdbc.queryForMap(
+                    "SELECT created_by,created_at,updated_by,updated_at FROM sc_std_routing_rule WHERE policy_version_id=? AND rule_code=?",
+                    weightChanged.policyVersionId(), RULE_2)).isEqualTo(changedMetadata);
+
+            NormalizedRulePatch sparseWeightOnly = new NormalizedRulePatch(
+                    RULE_1, "写测规则一", swapPatch.routeMode(), RoutingRuleStatus.DISABLED,
+                    swapPatch.distributorMode(), swapPatch.distributorCodes(),
+                    swapPatch.projectMode(), swapPatch.projectCodes(),
+                    swapPatch.productTypeMode(), swapPatch.productTypeCodes(),
+                    swapPatch.supplierMode(), List.of(SUPPLIER_A, SUPPLIER_B), null,
+                    swapPatch.strategies(), weightOnly.weights(), null, List.of(SKU_OTHER));
+            var sparseUnchanged = commandService.update(RULE_1, sparseWeightOnly, OPERATOR_ID + 1);
+            assertThat(jdbc.queryForMap(
+                    "SELECT created_by,created_at,updated_by,updated_at FROM sc_std_routing_rule WHERE policy_version_id=? AND rule_code=?",
+                    sparseUnchanged.policyVersionId(), RULE_1)).isEqualTo(untouchedMetadata);
+            assertThat(jdbc.queryForList("SELECT c.candidate_priority FROM sc_std_routing_candidate c "
+                            + "JOIN sc_std_routing_rule r ON r.id=c.rule_id WHERE r.policy_version_id=? AND r.rule_code=? ORDER BY c.candidate_priority",
+                    Integer.class, sparseUnchanged.policyVersionId(), RULE_1)).containsExactly(0, 10);
+
+            // 新增配置从当前已发布规则读取共享权重，提交同值不回退旧默认40/30/30。
+            var initializedWeights = queryService.get("GLOBAL_DEFAULT").weights();
+            NormalizedRulePatch initializedNew = new NormalizedRulePatch(
+                    null, "继承当前权重的新规则", swapPatch.routeMode(), RoutingRuleStatus.DISABLED,
+                    swapPatch.distributorMode(), swapPatch.distributorCodes(),
+                    swapPatch.projectMode(), swapPatch.projectCodes(),
+                    swapPatch.productTypeMode(), swapPatch.productTypeCodes(),
+                    swapPatch.supplierMode(), swapPatch.orderedSupplierCodes(), null,
+                    swapPatch.strategies(), new WeightInput(initializedWeights.stability(),
+                            initializedWeights.price(), initializedWeights.timeliness()), null, List.of(SKU_OTHER));
+            var initializedView = commandService.create(initializedNew, OPERATOR_ID);
+            assertThat(initializedView.weights()).isEqualTo(new RoutingRuleAdminQueryService.WeightView(60, 20, 20));
+            commandService.delete(initializedView.ruleCode(), OPERATOR_ID);
+
+            Long rollbackVersionId = queryService.get(RULE_2).policyVersionId();
+            Long versionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_routing_policy_version", Long.class);
+            Long eventsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event", Long.class);
+            jdbc.execute("CREATE TRIGGER t5_reject_outbox BEFORE INSERT ON sc_outbox_event "
+                    + "FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='T5_OUTBOX_FAILURE'");
+            try {
+                assertThatThrownBy(() -> commandService.update(RULE_2, swapPatch, OPERATOR_ID + 2))
+                        .hasStackTraceContaining("T5_OUTBOX_FAILURE");
+            } finally {
+                jdbc.execute("DROP TRIGGER t5_reject_outbox");
+            }
+            assertThat(queryService.get(RULE_2).policyVersionId()).isEqualTo(rollbackVersionId);
+            assertThat(queryService.get(RULE_2).weights()).isEqualTo(initializedView.weights());
+            assertThat(versionMapper.selectById(rollbackVersionId).getValidTo()).isNull();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_routing_policy_version", Long.class))
+                    .isEqualTo(versionsBefore);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event", Long.class)).isEqualTo(eventsBefore);
+
+            // 同规则的下架项可保留；复制到另一规则不得冒用保留资格。
+            otherSku.setStatus(CatalogEntityStatus.INACTIVE.getCode());
+            skuMapper.updateById(otherSku);
+            NormalizedRulePatch retainedPatch = new NormalizedRulePatch(
+                    RULE_1, "写测规则一改名", RoutingRuleRouteMode.AUTO, RoutingRuleStatus.DISABLED,
+                    swapPatch.distributorMode(), swapPatch.distributorCodes(),
+                    swapPatch.projectMode(), swapPatch.projectCodes(),
+                    swapPatch.productTypeMode(), swapPatch.productTypeCodes(),
+                    swapPatch.supplierMode(), swapPatch.orderedSupplierCodes(), null,
+                    swapPatch.strategies(), swapPatch.weights(), null, List.of(SKU_OTHER));
+            commandService.update(RULE_1, retainedPatch, OPERATOR_ID);
+            assertThat(queryService.get(RULE_1).skuCodes()).containsExactly(SKU_OTHER);
+            assertThat(queryService.get(RULE_2).skuCodes()).containsExactly(SKU_200);
+            Long stableVersionId = queryService.get(RULE_2).policyVersionId();
+            Long outboxBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type = ?",
+                    Long.class, "ROUTING_POLICY_PUBLISHED");
+            for (String invalidCode : List.of(SKU_OTHER, "MISSING_SKU")) {
+                NormalizedRulePatch copiedPatch = new NormalizedRulePatch(
+                        RULE_2, swapPatch.name(), swapPatch.routeMode(), swapPatch.status(),
+                        swapPatch.distributorMode(), swapPatch.distributorCodes(),
+                        swapPatch.projectMode(), swapPatch.projectCodes(),
+                        swapPatch.productTypeMode(), swapPatch.productTypeCodes(),
+                        swapPatch.supplierMode(), swapPatch.orderedSupplierCodes(), null,
+                        swapPatch.strategies(), swapPatch.weights(), null, List.of(invalidCode));
+                assertThatThrownBy(() -> commandService.update(RULE_2, copiedPatch, OPERATOR_ID))
+                        .isInstanceOf(ServiceException.class).hasMessageContaining(invalidCode)
+                        .extracting(ex -> ((ServiceException) ex).getCode())
+                        .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PRODUCT_INVALID.getCode());
+                assertThat(queryService.get(RULE_2).policyVersionId()).isEqualTo(stableVersionId);
+                assertThat(queryService.get(RULE_2).skuCodes()).containsExactly(SKU_200);
+                assertThat(versionMapper.selectById(stableVersionId).getValidTo()).isNull();
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type = ?",
+                        Long.class, "ROUTING_POLICY_PUBLISHED")).isEqualTo(outboxBefore);
+            }
+
             commandService.delete(RULE_1, OPERATOR_ID);
             assertThatThrownBy(() -> queryService.get(RULE_1))
                     .isInstanceOf(ServiceException.class);
             assertThat(queryService.get(RULE_2).ruleCode()).isEqualTo(RULE_2);
 
-            // 删除最后一条规则拒绝：空规则集不允许发布。
-            assertThatThrownBy(() -> commandService.delete(RULE_2, OPERATOR_ID))
+            // 默认规则始终保留，不能经删除或状态入口破坏兜底。
+            assertThatThrownBy(() -> commandService.delete("GLOBAL_DEFAULT", OPERATOR_ID))
                     .isInstanceOf(ServiceException.class)
                     .extracting(ex -> ((ServiceException) ex).getCode())
-                    .isEqualTo(ROUTING_RULE_NOT_FOUND.getCode());
+                    .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PROTECTED.getCode());
+            assertThatThrownBy(() -> commandService.changeStatus("GLOBAL_DEFAULT", RoutingRuleStatus.DISABLED, OPERATOR_ID))
+                    .isInstanceOf(ServiceException.class)
+                    .extracting(ex -> ((ServiceException) ex).getCode())
+                    .isEqualTo(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PROTECTED.getCode());
 
             String otherBuyerCode = buyerService.createBuyer(new BuyerCommandService.CreateBuyerCommand(
                     null, "异属路由分销商", "异属路由分销商", null, null,
@@ -249,7 +392,7 @@ class RoutingRuleAdminWriteIntegrationTest {
             assertThatThrownBy(() -> publication.createDraft(
                     new RoutingPolicyPublicationService.CreateDraftCommand(
                             POLICY_CODE, POLICY_NAME, "项目归属不符草稿", clock.now().plusMinutes(1), null,
-                            List.of(projectAllSuppliersRule("RR_WRONG_PROJECT", otherBuyerCode)),
+                            List.of(projectAllSuppliersRule("RR_WRONG_PROJECT", otherBuyerCode), defaultRule()),
                             OPERATOR_ID, 40, 30, 30)))
                     .isInstanceOf(ServiceException.class)
                     .extracting(ex -> ((ServiceException) ex).getCode())
@@ -261,11 +404,13 @@ class RoutingRuleAdminWriteIntegrationTest {
                     RoutingRuleScopeMode.SPECIFIED, List.of(PROJECT_CODE),
                     RoutingRuleScopeMode.ALL, List.of(), RoutingRuleScopeMode.ALL, List.of(),
                     null, List.of(RoutingRuleStrategy.STABLE, RoutingRuleStrategy.PRICE,
-                            RoutingRuleStrategy.COMPOSITE), new WeightInput(40, 30, 30), null);
+                            RoutingRuleStrategy.COMPOSITE), new WeightInput(40, 30, 30), null, List.of(SKU_200));
             RoutingRuleView projectView = commandService.create(projectPatch, OPERATOR_ID);
             assertThat(projectView.supplierMode()).isEqualTo(RoutingRuleScopeMode.ALL);
             assertThat(projectView.supplierCodes()).isEmpty();
             commandService.changeStatus(RULE_2, RoutingRuleStatus.DISABLED, OPERATOR_ID);
+            assertThat(queryService.get(RULE_2).skuCodes()).containsExactly(SKU_200);
+            assertThat(queryService.get(projectView.ruleCode()).skuCodes()).containsExactly(SKU_200);
 
             SupplierRoutingApplicationService.RoutingSnapshot projectRoute = routing.route(
                     new RoutingInput(buyer.getId(), project.getId(), sku200.getId(), "DIRECT_RECHARGE",
@@ -283,7 +428,7 @@ class RoutingRuleAdminWriteIntegrationTest {
         return new RoutingPolicyPublicationService.RuleDraft(
                 ruleCode, "项目通用规则", "AUTO", null,
                 "SPECIFIED", List.of(buyerCode), "SPECIFIED", List.of(PROJECT_CODE),
-                "ALL", List.of(), "ALL", List.of(), null,
+                "ALL", List.of(), "ALL", List.of(), "SPECIFIED", List.of(SKU_200), null,
                 "STABLE", "PRICE", "COMPOSITE", 100, (short) 10, false, List.of());
     }
 
@@ -296,9 +441,10 @@ class RoutingRuleAdminWriteIntegrationTest {
                 "SPECIFIED", List.of(PROJECT_CODE),
                 "SPECIFIED", List.of(PRODUCT_TYPE_CODE),
                 "SPECIFIED", List.of(SUPPLIER_A, SUPPLIER_B),
+                "SPECIFIED", List.of(SKU_OTHER),
                 null, "STABLE", "PRICE", "COMPOSITE",
                 5, (short) 20, false,
-                List.of(candidate(SUPPLIER_A, 0), candidate(SUPPLIER_B, 1)));
+                List.of(candidate(SUPPLIER_A, 0), candidate(SUPPLIER_B, 10)));
     }
 
     /** 启用规则：四维组合，AUTO+SPECIFIED 双候选。 */
@@ -310,9 +456,16 @@ class RoutingRuleAdminWriteIntegrationTest {
                 "SPECIFIED", List.of(PROJECT_CODE),
                 "SPECIFIED", List.of(PRODUCT_TYPE_CODE),
                 "SPECIFIED", List.of(SUPPLIER_A, SUPPLIER_B),
+                "SPECIFIED", List.of(SKU_200),
                 null, "STABLE", "PRICE", "COMPOSITE",
                 10, (short) 10, false,
                 List.of(candidate(SUPPLIER_A, 0), candidate(SUPPLIER_B, 1)));
+    }
+
+    private static RoutingPolicyPublicationService.RuleDraft defaultRule() {
+        return new RoutingPolicyPublicationService.RuleDraft("GLOBAL_DEFAULT", "全局默认规则", "AUTO", null,
+                "ALL", List.of(), "ALL", List.of(), "ALL", List.of(), "ALL", List.of(),
+                "ALL", List.of(), null, "STABLE", "PRICE", "COMPOSITE", 9999, (short) 10, true, List.of());
     }
 
     private static void seedBuyerAndSku(
@@ -333,6 +486,9 @@ class RoutingRuleAdminWriteIntegrationTest {
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
                 SKU_200, "SPU_001", "写测话费直充 200 元",
                 "DIRECT_RECHARGE", 20_000L, "CNY", 1L));
+        catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(
+                SKU_OTHER, "SPU_001", "写测话费直充 100 元",
+                "DIRECT_RECHARGE", 10_000L, "CNY", 1L));
     }
 
     private static void createOfferFixture(
@@ -459,6 +615,7 @@ properties.put("aifuli.supply-chain.connector.allowed-adapter-types", "QNM_GAME_
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             OutboxEventRepository.class, BuyerCommandService.class, ProductCatalogCommandService.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class,
             ProductCenterTestConfiguration.class,
             RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class,
             RoutingRuleAdminQueryService.class, RoutingRuleAdminCommandService.class})

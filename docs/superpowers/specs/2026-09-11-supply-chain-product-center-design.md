@@ -6,6 +6,12 @@
 
 2026-09-27 起，新建 SPU、SKU、品牌、分类的编码与分类父级不可变规则，以[《供应链中台业务编码规范化设计》](./2026-09-27-supply-chain-business-code-design.md)为准；下文涉及这四类对象的 ULID 编码或分类改挂的早期描述不再适用。商品类型 `PT_` 编码规则不变。
 
+2026-11-10 电影商品身份与模板规则以[《电影快慢票 SPU 与分销商、项目定价模板设计》](./2026-11-10-movie-pricing-template-design.md)为准，状态为业务已确认、待工程实现。电影快票、慢票是两个独立 SPU，各自拥有真实服务 SKU；规格均可展示“在线选座（实时）”，但不得共用同一 SKU。`sku_code` 保持非空、唯一，分销商和项目目录关联真实服务 SKU，不放宽 `sc_buyer_product.platform_sku_id` 非空约束。具体编码沿用平台编号规则，不以历史商品类型编码锁定新的 SPU/SKU 身份。
+
+电影场景的快票、慢票栏目分别关联两个真实 SPU，不能仅凭 Tab、名称或供应商编码推断归属。模板归属“分销商 + SPU”或“分销商 + 项目 + SPU”，取消适用全部分销商；项目没有专属价时专属模板引用为空，运行时解析同 SPU 的分销商模板，首次专属改价才创建并绑定当前项目模板。分销商、项目的快捷入口只编辑各自模板全国规则并保留城市例外，完整城市配置在电影场景维护，三处共用模板及版本。
+
+下文 SKU 通用定价初始化、L2/L3 和固定数量的标准履约契约仅描述原标准商品模型，不作为电影定价或准入条件。电影服务目录金额、资料库存不代表场次价格、座位库存或零价可成交；具体场次和座位仍由电影进程动态供给，不物化为静态 SKU，交易仍走验座、短时有效报价、锁座和出票，不因存在服务 SKU 改走 CARD。现有 REST、履约类型和 Schema 的电影接线、模板物理表/DTO 尚待工程设计，本文同步不表示已经支持。城市规则复制/继承、删除或取消绑定、金额基数等未确认事项见新基线 §7。
+
 ---
 
 ## 1. 核心决策与设计基线
@@ -15,7 +21,7 @@
 | **d1** | **实施范围与 8.7 闭环** | 完整实现 PRD 8.4~8.7 管理端后端能力：商品列表（SPU+SKU 复合创建/编辑/分页/详情/上下架/逻辑删除）、商品分类树（可见性、同级防重与无限级层级递归）、商品品牌 CRUD、商品类型管理（卡片列表/CRUD/状态），并无缝对接供应商供货配置和分销商选品池。 | 8.7 闭环覆盖 |
 | **d2** | **Liquibase 变更集编号** | 追加变更集 `028-platform-product-center-enhancement.sql`（接续仓库中已有的 `025`、`026`、`027`），负责 SPU/SKU/类目扩展、品牌唯一约束、解绑 DB CHECK 约束以及新建商品类型表。 | 变更集序号规范 |
 | **d3** | **商品类型与 DB 约束、Java 枚举解耦** | 新建平台商品类型表 `sc_product_type`，预置 5 种基础类型；同时在 `028` SQL 中移除 `sc_platform_spu` 与 `sc_supplier_supply_scope` 上的硬编码 CHECK 约束。所有写入或校验 `productType` 的入口统一通过 `ProductTypeValidationService` 查询 `sc_product_type`，包括商品创建、供应商供货范围、分销商经营范围和存量主数据接口；`ProductTypeTag` 不再作为运行时准入规则。运营新增并启用类型后，无需修改 Java 枚举或重新发布服务即可贯通供销匹配。 | 解决类型扩展与 DB/Java 封闭枚举冲突 |
-| **d4** | **业务 Tab 复合解构与动态来源** | 商品类型 Tab 由 `sc_product_type` 动态加载，普通类型 Tab 直接映射为 `productType=typeCode`；一期仅预置需要复合解构的虚拟卡密、虚拟直充和京东 Tab。电影、点餐仅作为普通商品类型数据保留，暂不设计电影快/慢充、点餐专属过滤或履约逻辑。 | 明确本期 Tab 边界 |
+| **d4** | **业务 Tab 复合解构与动态来源** | 商品类型 Tab 由 `sc_product_type` 动态加载，普通类型 Tab 直接映射为 `productType=typeCode`；原接口仅预置需要复合解构的虚拟卡密、虚拟直充和京东 Tab。2026-11-10 电影场景目标为快票、慢票两栏目分别关联两个独立 SPU，不再以“普通类型数据保留”排除电影；具体筛选接线待实现，见本文电影修订及新基线。点餐仍不设计专属过滤或履约逻辑。 | 保留原接口事实并同步电影 SPU 边界 |
 | **d5** | **类目无限级支持、同级重名校验与双维度控制** | 严格对齐 PRD 8.5.1「无限级分类」要求，取消人为硬限深度，支持多级树形扩展。在 `sc_product_category` 新增 `visible`（前端可见性：1-显示，0-隐藏）字段；新增/编辑分类时增加同一父类目下 `category_name` 不得重复的校验，并通过仅对未归档记录生效的数据库唯一索引防止并发穿透；父类目隐藏时子类目级联判定为不可见（`effectiveVisible`）。原先允许改挂并递归重算层级的决策由 2026-09-27 编码设计覆盖：分类创建后父级不可变，层级只在创建时计算。SPU 增加 `secondary_category_ids` 辅助类目。 | 严格对齐 PRD 8.5 |
 | **d6** | **删除强校验准确路径（4 表物理主键联合关联）** | 物理/逻辑删除平台 SPU 或 SKU 时，通过底层整数主键 `platform_sku_id` 扫描下游依赖：<br>1. `sc_supplier_offer.platform_sku_id = :skuId AND status != 90`<br>2. `sc_buyer_listing.platform_sku_id = :skuId AND status != 90`<br>3. `sc_buyer_product.platform_sku_id = :skuId AND status = 10`<br>4. `sc_project_listing.buyer_product_id IN (...) AND status = 10`（经由该 SKU 的全部 `sc_buyer_product` 间接关联，不按 BuyerProduct 状态过滤）。任一存在有效引用拒绝删除并抛出具名业务异常。 | 纠正关联列名、间接路径及已移除 BuyerProduct 漏检 |
 | **d7** | **状态值域明确与枚举命名对齐** | 严格对齐代码现有枚举：`CatalogEntityStatus` 包含 `DRAFT (0)`、`ACTIVE (10)`、`INACTIVE (20)`、`ARCHIVED (90)`。文档统一使用 `INACTIVE` 替代 `DISABLED`；同时说明 `sc_buyer_product` 与 `sc_project_listing` 仅包含 `(10, 90)` 两态，而供给与上架单包含 `(0, 10, 20, 90)` 四态。 | 消除命名与状态域歧义 |
@@ -31,7 +37,7 @@
 | **d17** | **品牌与商品类型管理模型原型对齐** | 严格按管理端原型对齐主数据能力：<br>1. `sc_brand` 增加 `short_name`（品牌简称）和 `description`（品牌介绍与说明）；`BrandSaveReqVO.logoUrl` 增加 `@NotBlank` 必填校验；`BrandView` 补充 `shortName`、`description` 并显式投影 `spuCount`。<br>2. `sc_product_type` 增加 `icon_url`（类型图标）和 `description`（类型详细描述）；`ProductTypeSaveReqVO.iconUrl` 必填，支持创建时指定 `status`（10启用/20停用，缺省10）；`ProductTypeView` 补充 `iconUrl`、`description`，并一次性聚合未归档 `spuCount` 与 `skuCount` 两项统计指标，避免 N+1 查询。变更由 `029` 变更集执行。 | 彻底对齐原型字段与卡片双指标展示 |
 | **d18** | **旧品牌创建接口终止写入** | 品牌创建统一使用 `POST /supply-chain/brands`。已废弃的 `POST /supply-chain/master-data/brands` 不再委托应用服务、不再执行参数校验或数据库写入，而是固定返回稳定业务错误 `BRAND_LEGACY_API_DEPRECATED`（`1_050_001_106`，不可重试），提示调用方迁移至新接口。其他 M1 兼容接口不受本决策影响。 | 关闭旧品牌入口绕过 Logo 必填约束的写入旁路 |
 | **d19** | **商品管理列表端管理端聚合读模型与批量上下架** | 针对运营管理端原型中「SPU 嵌套多 SKU 展开展示」与复杂多维检索诉求：<br>1. 新增管理端聚合读接口 `GET /supply-chain/products/management-page`，整页一次批量拉取 SPU、SKU、生效 Offer 及供应商信息在内存组装，返回包含市场价、销售建议价、供货价、不含税供货价、税率、税额、供应商名称列表、总库存、兑换方式、下架方式的聚合模型。<br>2. 新增批量上下架接口 `PUT /supply-chain/products/batch-status`，支持批量上架、下架并记录 `unshelve_mode`（`MANUAL_UNSHELVE`）。<br>3. `030` 变更集：`sc_platform_spu` 增加 `unshelve_mode`；`sc_platform_sku` 增加 `tax_rate`；存量商品类型回填默认 icon 图标；为 `sc_platform_spu` 补充 `idx_sc_platform_spu_type_status` 复合索引；商品类型卡片双指标重构为数据库 `GROUP BY` 聚合，彻底消除大数据量下的内存风险。 | 支撑商品列表管理端原型与批量操作 |
-| **d20** | **分销商/项目通用批量定价** | 2026-09-15 起由 `docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md` 取代：分销价、销售价、服务费、利润隐藏和税务默认归属分销商 + SKU，项目可分组覆盖；持久化公式与结果并在依赖变化时发布新版本。`031` 的平台 SKU 税务列仅保留为商品资料历史字段，不再作为分销结算税务来源。 | 扩展截图中的完整通用定价能力 |
+| **d20** | **分销商/项目通用批量定价** | 原标准商品定价自 2026-09-15 起由 `docs/superpowers/specs/2026-09-15-generic-batch-pricing-design.md` 取代：分销价、销售价、服务费、利润隐藏和税务默认归属分销商 + SKU，项目可分组覆盖；持久化公式与结果并在依赖变化时发布新版本。`031` 的平台 SKU 税务列仅保留为商品资料历史字段，不再作为分销结算税务来源。电影使用独立 SPU 模板及动态报价，不套用本条通用定价。 | 扩展标准商品通用定价能力 |
 | **d21** | **SKU 限购配置与项目级交易校验** | 限购配置归属平台 SKU。每人限购支持 `LIFETIME`（终身）、`YEAR`（每年）、`MONTH`（每月）、`WEEK`（每周）、`DAY`（每天）五种自然周期，计数维度固定为 `采购项目 + 用户标识（规范化手机号） + 平台 SKU`；每订单限购限制本次请求购买数量。标准履约请求新增必填 `projectCode`，由服务端校验项目属于已解析采购商，禁止把采购商 ID 或外部租户标识替代项目 ID。并发受理在 SKU 行锁内统计有效订单并校验额度；订单失败、取消或全额退款后通过订单状态投影自然退出计数，释放额度。现有一期 `quantity=1` 与单履约目标契约保持不变。 | 对齐商品编辑原型限购区并形成可并发校验闭环 |
 | **d22** | **权益商品绑定手机号限购** | 原型「限购绑定手机号数量（权益商品专用）」对齐原卡管 `limit_number`：限制的是履约目标手机号，不是买家 `buyerUserId`，也不是一单绑几个号。配置仍归属平台 SKU，周期复用每人限购五值。计数维度为 `采购项目 + 履约目标手机号（target.accountValue 且 accountType=MOBILE） + 平台 SKU`。仅 `DIRECT_RECHARGE` 与 `ACCOUNT_BOUND_BENEFIT` 允许开启；卡号卡密/兑换码/券链不得开启，也不扩展其无手机号目标 Schema。直充与账户绑定权益订单把规范化手机号写入 `sc_supply_chain_order.fulfillment_account_value` 供行锁内聚合；卡密类该列为空。失败、取消、全额退款释放，部分退款不释放。一期 `quantity=1` 与单履约目标不变。 | 纠正原型「每订单」误读，并对齐卡管直充账号当日限量语义 |
 | **d23** | **SKU 展示资料与商品分类映射** | 商品编辑原型中的 SKU 主图、SKU 详情图和商品描述归属平台 SKU，分别持久化为 `main_image_url`、`detail_image_urls` 与 `description`，通过 SPU+SKU 复合创建、编辑和详情接口统一保存与回显。原型「商品分类」唯一映射 `primaryCategoryId`，取值来自供应链独立库 `sc_product_category`，由 `GET /supply-chain/categories` 返回启用树，不是 system 数据字典；`productClassification` 继续作为供货范围命中的 `supply_chain_product_classification` 字典标签，两者不得混用。库存写能力由 d38 补齐，不再保持只读占位。 | 补齐 SKU 展示字段并消除两个“商品分类”的契约歧义 |
@@ -457,7 +463,7 @@ ALTER TABLE sc_platform_sku
   - `description` 与原型别名 `remark` 互为别名兼容，最长 200 字，空字符串与纯空白统一保存为 `NULL`；历史数据的 `productType`、`typeCodes`、`description` 为空时原样返回 `null`，不得推断填充。
 
 ### 3.4 列表 Tab 复合解构映射与动态来源
-PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取卡片标签。普通类型以 `typeCode` 作为 `tabCode` 并直接过滤 `productType`；仅以下复合 Tab 需要服务端解构：
+原商品目录接口的 PRD 8.4.1 列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取卡片标签。普通类型以 `typeCode` 作为 `tabCode` 并直接过滤 `productType`；以下为现有复合 Tab 的映射，不代表新的电影栏目接线已经实现：
 | Tab 代码 (`tabCode`) | Tab 显示名 | 映射 `productType` | 映射 `fulfillmentType` | 扩展过滤条件 |
 | --- | --- | --- | --- | --- |
 | `ALL` | 全部 | 无 | 无 | 无 |
@@ -465,7 +471,7 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
 | `VIRTUAL_RECHARGE` | 虚拟直充 | `EQUITY_PRODUCT` | `DIRECT_RECHARGE` | 无 |
 | `JD` | 京东 | `JD` | 无 | 无 |
 
-`MOVIE`、`DINING` 如保持启用，可与其他普通类型一样按 `typeCode` 生成通用 Tab；本期不提供 `MOVIE_FAST`、`MOVIE_SLOW` 等细分 Tab，也不引入电影速度属性、点餐扩展过滤或专属履约分支。
+`MOVIE`、`DINING` 如保持启用，现有目录接口可与其他普通类型一样按 `typeCode` 生成通用 Tab。电影场景的目标快票、慢票栏目按[新基线 §2](./2026-11-10-movie-pricing-template-design.md#2-商品身份与目录边界)关联两个独立 SPU，不能把旧接口未定义细分 `tabCode` 解释为不提供电影快慢 SPU，也不能仅新增类型或速度属性代替真实 SPU 关联；具体查询字段、履约类型与能力接线待工程设计。点餐扩展过滤和专属履约分支仍不在本文范围。
 
 ### 3.5 SKU 限购计算、并发与释放规则
 
@@ -540,6 +546,9 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
   * SPU 完整信息：编码、名称、副标题、品牌内部主键（`brandId`）、品牌业务编码（`brandCode`）、品牌名称（`brandName`）、主分类、辅助分类列表、三码、封面图、轮播图列表、图文详情、配送模式、履约方式（`fulfillmentType` 与 `fulfillmentTypeDisplay`）、起购/限购、状态、以及从首个 SKU 投影的每人/每订单/绑定手机号限购（d35）。
   * `status` 等数据字典码 JSON 必须是字符串（d36），例如草稿 `"0"`、启用 `"10"`、停用 `"20"`。
   * `skus: List<SkuDetailVO>`：挂载的每个 SKU 详情（编码、名称、主图、详情图、描述、履约模式、面值、市场价、销售建议价与规则、税务展示、起购/限购、每人/每订单/绑定手机号限购、SKU库存数量、有效可售状态、只读 schema 配置等）。SKU `status` 同样返回字符串。主图/详情图除 `mainImageUrl`/`detailImageUrls` 外，必须再输出同值别名 `picUrl`/`detailPics`（d35），供管理端编辑表单按提交字段回填。`skuInventory` 回显 `sc_platform_sku.sku_inventory`（d38）。
+  * **供应商补齐（2026-11-04，禅道164）**：每个 SKU 增加只读 `suppliers: List<SupplierSimpleInfo>`，元素仅含 `supplierCode`、`supplierName`，复用 §4.1.9 列表模型和展示口径：仅关联该 SKU 的未退役 Offer，且供应商状态为 `ACTIVE`。暂停但未退役的 Offer 仍可证明合作关系，不要求已有有效供货价或已发布履约版本；退役 Offer、暂停/黑名单/归档供应商不展示。没有符合条件的关联时显式返回 `[]`，不省略字段、不返回 `null`，不同 SKU 的关联不可混合。
+  * 列表与详情共用应用服务内的批量供应商展示投影：整批 SKU 查询一次未退役 Offer，再批量读取其供应商并过滤 `ACTIVE`；不逐 SKU 查询，不增加 Mapper SQL 或跨模块依赖。不修改列表的商品准入、分页、SKU/供应商既有顺序或价格计算，保留 `supplyPrice` 的最低有效供货价口径及 `null`/真实0语义。供应商数组表示合作关系，不表示最低价来源。
+  * 本次只增加响应字段，不改变复合保存请求、权限或数据库结构。前端详情已有 `row.suppliers` 展示及空列表占位，无需增加请求或从列表缓存拼接；发布后仍须实际页面验收。回归覆盖同 SPU 多 SKU 不串关联、正常供应商多条合作、暂停 Offer、退役 Offer、非正常供应商、空关联及无 SKU，契约检查实际 JSON 空数组/编码/名称；列表和供应价原有回归必须保持。
 
 #### 4.1.3 SPU+SKU 复合创建：`POST /supply-chain/products/spus`
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_CREATE_EXPRESSION`。
@@ -628,6 +637,7 @@ PRD 8.4.1 的列表 Tab 支持从 `GET /supply-chain/product-types` 动态拉取
 #### 4.1.9 管理端商品列表聚合查询：`GET /supply-chain/products/management-page`
 * **设计目的**：支撑商品管理后台原型中「SPU 包含多 SKU 行内平铺展开」、「复杂多维度组合检索」与「供货价、税率、税额、供应商换行展示及总库存聚合展示」，避免前端逐条查询详情造成数百次网络请求。
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_QUERY_EXPRESSION`。
+* **统一目录排序（2026-11-04）**：SPU 主查询在数据库分页前按 `spu_code ASC, id ASC` 排序，替代 `updated_at DESC, id DESC`；每个 SPU 的 SKU 明细按 `sku_code ASC, id ASC` 排序，替代 SKU 主键升序。按数据库现有字符串排序规则比较永久业务编码，不解析编号、不改写历史编码。商品管理、供应商选品、分销商选品及全部筛选分支共用此顺序，创建/更新时间不参与排序。仍按 SPU 分页及计数，SKU 嵌套结构、供应商数组、准入、价格、筛选和 `pageSize=-1` 语义不变；前端顺序展开即可，无需本地重排。合作商品的同口径排序及按 Offer 分页见管理端 API 设计 §5.5。
 * **Query 参数**：
   * `keyword` (String, 可选): 包含匹配 SPU 编码、SPU 名称、副标题、SKU 名称、SKU 编码。省略或空白不筛选。SPU 文本命中时返回该 SPU 下符合其它 SKU 条件的规格；只命中 SKU 时不返回同 SPU 下未命中的规格。
   * `productType` (`List<String>`, 可选): 商品类型编码，可多选。兼容单个 `productType=PT_CARD`；多个使用重复键 `productType=A&productType=B` 或逗号拼接 `productType=A,B`。规范化时 trim、丢空白、去重并保持传入顺序；多个类型为 OR（`product_type IN (...)`）。显式传入时覆盖 `tabCode` 解出的类型；未传、空列表或全空白不按类型过滤。筛选参数不校验类型是否存在。
@@ -779,7 +789,7 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 
 #### 4.1.12 分销商与项目分层批量定价
 
-批量定价沿用现有 L1/L2/L3 价格链：L3 项目价 > L2 分销商价 > L1 平台价。L2 与 L3 是两个不同作用域，不提供跨分销商或跨项目的全局价格覆盖。
+本节保留原标准商品 L1/L2/L3 批量接口的历史契约，标准商品现行通用定价以[通用批量定价设计](./2026-09-15-generic-batch-pricing-design.md)为准，不用于电影全国改价。历史价格链为 L3 项目价 > L2 分销商价 > L1 平台价；L2 与 L3 是两个不同作用域，不提供跨分销商或跨项目的全局价格覆盖。电影快捷入口与电影场景共用独立模板及版本，见本文开头的电影修订与新基线，不能由下列旧入参推断电影合同已实现。
 
 * `POST /supply-chain/buyers/{buyerCode}/products/pricing/preview`：批量试算选中分销商品的新 L2 有效价，不写数据库。请求包含 `buyerProductCodes`、`l2AdjustMode`、`percent`、`amountCents`、`displayThresholdPercent`；响应逐项返回 L1、当前 L2 与试算后 L2。
 * `PUT /supply-chain/buyers/{buyerCode}/products/pricing`：批量保存该分销商下选中商品的 L2 规则，复用不可变 `BuyerProductL2OverrideVersion`，单事务全量成功或回滚。

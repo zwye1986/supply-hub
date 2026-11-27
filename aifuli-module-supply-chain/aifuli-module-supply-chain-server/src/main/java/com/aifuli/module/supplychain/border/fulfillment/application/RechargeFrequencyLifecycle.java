@@ -444,7 +444,15 @@ public class RechargeFrequencyLifecycle {
      */
     public record LockedExecution(RechargeFrequencyQueueDO queue, RechargeFrequencyEntryDO entry,
                                   FulfillmentRequestDO request, SupplyChainOrderDO order, BOrderDO bOrder, FulfillmentOperationDO operation,
-                                  java.util.List<BOrderDO> relatedBOrders, java.util.List<FulfillmentOperationDO> relatedOperations, Long waitingHeadId) { }
+                                  java.util.List<BOrderDO> relatedBOrders, java.util.List<FulfillmentOperationDO> relatedOperations, Long waitingHeadId) {
+        /**
+         * 聚合锁内的当前尝试资格；活动标记和Request引用须同时成立，不能仅凭代次推进共享状态。
+         * 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#62-旧尝试绝不能更新共享request和原预留。
+         */
+        public boolean isActiveAttempt() {
+            return Boolean.TRUE.equals(bOrder.getActiveFlag()) && Objects.equals(request.getActiveBOrderId(), bOrder.getId());
+        }
+    }
     public static final class MissingFrequencyEntryException extends IllegalStateException {
         MissingFrequencyEntryException() { super(FulfillmentExecutionFailureCodes.FREQUENCY_MIGRATION_MISSING); }
     }

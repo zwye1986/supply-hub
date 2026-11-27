@@ -25,6 +25,9 @@ public final class FulfillmentTimerTaskTypes {
     public static final String SINGLE_STEP_PREPARATION_WATCHDOG = "SINGLE_STEP_PREPARATION_WATCHDOG";
     public static final int SINGLE_STEP_PREPARATION_WATCHDOG_MINUTES = 5;
 
+    /** 卡管原单查询及租约到期恢复，绝不重发create。 */
+    public static final String CARDSHOP_ORDER_RECOVER = "CARDSHOP_ORDER_RECOVER";
+
     /** 华昇唯一下一步与首次执行 Timer 任务类型。 */
     public static final String HUASHENG_EXECUTE = "HS_FULFILLMENT_EXECUTE";
 

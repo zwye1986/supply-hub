@@ -1,7 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
-import com.aifuli.framework.common.pojo.PageParam;
-import com.aifuli.framework.common.pojo.PageResult;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
@@ -54,7 +53,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
- * 项目列表必须分别回显 C 端销售建议价、当前 B 端分销价及不变的冻结结算价。
+ * 项目列表分别回显销售建议价、当前上级分销价与当前项目结算价，不修改历史冻结记录。
  * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品}。
  */
 class ProjectListingQueryServiceTest {
@@ -69,9 +68,9 @@ class ProjectListingQueryServiceTest {
         var now = java.time.LocalDateTime.of(2026, 10, 19, 12, 0);
         when(clock.now()).thenReturn(now);
         when(projects.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listings.selectPage(any(PageParam.class), any())).thenReturn(new PageResult<>(List.of(
+        when(listings.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(new Page<ProjectListingDO>(1, 20, 2).setRecords(List.of(
                 ProjectListingDO.builder().id(2L).buyerProductId(3L).build(),
-                ProjectListingDO.builder().id(4L).buyerProductId(5L).build()), 2L));
+                ProjectListingDO.builder().id(4L).buyerProductId(5L).build())));
         when(products.selectById(3L)).thenReturn(BuyerProductDO.builder().id(3L).platformSkuId(6L).build());
         when(products.selectById(5L)).thenReturn(BuyerProductDO.builder().id(5L).platformSkuId(7L).build());
         var first = PlatformSkuDO.builder().id(6L).spuId(8L).suggestedSalePrice(99999L).marketPrice(10000L)
@@ -87,7 +86,7 @@ class ProjectListingQueryServiceTest {
         var service = new ProjectListingQueryService(projects, mock(BuyerMapper.class), listings,
                 mock(ProjectListingVersionMapper.class), mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class),
                 products, skus, mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), new ObjectMapper());
+                mock(ProjectListingPriceSource.class), new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "suggestedSalePriceResolver", resolver);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "databaseClock", clock);
 
@@ -111,14 +110,18 @@ class ProjectListingQueryServiceTest {
                 .id(8L).buyerName("关联分销商").distributionLevel(level).parentBuyerId(99L).build());
         fixture.freeze(4L, PriceSource.L1);
         fixture.freeze(6L, PriceSource.L2);
+        when(fixture.priceSource.resolve(any())).thenReturn(
+                new PriceBasis(9_000L, 9_500L, PriceSource.L1, true),
+                new PriceBasis(9_000L, 9_500L, PriceSource.L2, true));
 
         var page = fixture.service().page("PRJ_1", 1, 20);
 
         assertThat(page.getTotal()).isEqualTo(2L);
         for (var row : page.getList()) {
             assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
+            assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
             assertThat(row.projectPriceCovered()).isFalse();
-            assertThat(row.finalPriceCents()).isEqualTo(9_800L);
+            assertThat(row.finalPriceCents()).isEqualTo(9_500L);
         }
         assertThat(page.getList().getFirst().priceSource()).isEqualTo("L1");
         assertThat(page.getList().getLast().priceSource()).isEqualTo("L2");
@@ -142,6 +145,8 @@ class ProjectListingQueryServiceTest {
         assertThat(row.priceSource()).isEqualTo("L3");
         assertThat(row.projectPriceCovered()).isTrue();
         assertThat(row.finalPriceCents()).isEqualTo(amount);
+        assertThat(fixture.json.valueToTree(row).has("pricingRule")).isTrue();
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
     }
 
     /** 历史 L3 仍是项目专属价，不能因没有新通用定价版本而标记为分销商。 */
@@ -155,6 +160,8 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("福利项目");
         assertThat(row.projectPriceCovered()).isTrue();
         assertThat(row.projectPricingConfig()).isNull();
+        assertThat(fixture.json.valueToTree(row).has("pricingRule")).isTrue();
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
     }
 
     /** 税务单独覆盖不改变分销价来源。 */
@@ -170,6 +177,9 @@ class ProjectListingQueryServiceTest {
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").asText()).isEqualTo("关联分销商");
         assertThat(row.projectPriceCovered()).isFalse();
         assertThat(row.priceSource()).isEqualTo("L2");
+        assertThat(fixture.json.valueToTree(row).path("pricingRule").isNull()).isTrue();
+        assertThat(fixture.json.valueToTree(row.projectPricingConfig()).path("taxInherited").asBoolean()).isFalse();
+        assertThat(row.projectPricingConfig().distributionRule()).isNull();
     }
 
     /** 缺失分销商档案只影响来源名称，不伪造项目或平台名称，不改变原价格。 */
@@ -183,7 +193,7 @@ class ProjectListingQueryServiceTest {
 
         assertThat(fixture.json.valueToTree(row).has("priceSourceName")).isTrue();
         assertThat(fixture.json.valueToTree(row).path("priceSourceName").isNull()).isTrue();
-        assertThat(row.finalPriceCents()).isEqualTo(9_800L);
+        assertThat(row.finalPriceCents()).isEqualTo(9_500L);
     }
 
     @Test
@@ -212,7 +222,7 @@ class ProjectListingQueryServiceTest {
 
     private static ProjectListingDO sourceListing(Long id, Long frozenVersionId) {
         return ProjectListingDO.builder().id(id).projectId(1L).listingCode("PLT_" + id)
-                .currentVersionId(frozenVersionId).build();
+                .buyerProductId(id + 100L).currentVersionId(frozenVersionId).build();
     }
 
     /** 仅隔离数据库依赖，真实执行分页装配、原始覆盖解析和 JSON 序列化。 */
@@ -223,14 +233,18 @@ class ProjectListingQueryServiceTest {
         private final ProjectListingVersionMapper frozenVersions = mock(ProjectListingVersionMapper.class);
         private final ProjectSkuPricingMapper pricing = mock(ProjectSkuPricingMapper.class);
         private final ProjectSkuPricingVersionMapper pricingVersions = mock(ProjectSkuPricingVersionMapper.class);
+        private final BuyerProductMapper products = mock(BuyerProductMapper.class);
+        private final ProjectListingPriceSource priceSource = mock(ProjectListingPriceSource.class);
         private final ObjectMapper json = new ObjectMapper();
 
         private SourceFixture(List<ProjectListingDO> rows) {
             when(projects.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder()
                     .id(1L).buyerId(8L).projectName("福利项目").build());
             when(buyers.selectById(8L)).thenReturn(BuyerDO.builder().id(8L).buyerName("关联分销商").build());
-            when(listings.selectPage(any(PageParam.class), any()))
-                    .thenReturn(new PageResult<>(rows, (long) rows.size()));
+            when(listings.selectPageByProductTypes(any(), any(), any(), any()))
+                    .thenReturn(new Page<ProjectListingDO>(1, 20, rows.size()).setRecords(rows));
+            when(products.selectById(any())).thenReturn(BuyerProductDO.builder().id(102L).build());
+            when(priceSource.resolve(any())).thenReturn(new PriceBasis(9_000L, 9_500L, PriceSource.L2, true));
         }
 
         private void freeze(Long versionId, PriceSource source) {
@@ -248,14 +262,39 @@ class ProjectListingQueryServiceTest {
 
         private ProjectListingQueryService service() {
             return new ProjectListingQueryService(projects, buyers, listings, frozenVersions, pricing, pricingVersions,
-                    mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class), mock(PlatformSpuMapper.class),
+                    products, mock(PlatformSkuMapper.class), mock(PlatformSpuMapper.class),
                     mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                    mock(ProjectListingPriceSource.class), json);
+                    priceSource, json, mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         }
     }
 
+    /** 当前项目继承必须盖过旧 L3；旧快照、原始残留规则和版本金额均不能冒充当前专属价。 */
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(longs = {0L, 9_500L})
+    void currentInheritanceUsesUpstreamPriceEvenWithLegacyL3(Long currentPrice) throws Exception {
+        SourceFixture fixture = new SourceFixture(List.of(sourceListing(2L, 4L)));
+        fixture.freeze(4L, PriceSource.L3);
+        fixture.pricing(new ProjectOverrides(true,
+                new FormulaRule(PriceMode.DIRECT_MARKET_PRICE, null, null, null, null),
+                true, null, true, null, true, null, true, null), 7_700L);
+        when(fixture.priceSource.resolve(any())).thenReturn(new PriceBasis(9_000L, currentPrice, PriceSource.L2, true));
+
+        var row = fixture.service().page("PRJ_1", 1, 20).getList().getFirst();
+
+        assertThat(row.finalPriceCents()).isEqualTo(currentPrice);
+        assertThat(row.distPriceCents()).isEqualTo(currentPrice);
+        assertThat(row.projectPriceCovered()).isFalse();
+        assertThat(row.projectPriceCents()).isNull();
+        assertThat(row.priceSource()).isEqualTo("L2");
+        assertThat(row.priceSourceName()).isEqualTo("关联分销商");
+        assertThat(row.pricingRule()).isNull();
+        assertThat(row.projectPricingConfig().distributionRule()).isNotNull();
+        assertThat(fixture.frozenVersions.selectById(4L).getBuyerSettlementUnitPrice()).isEqualTo(9_800L);
+    }
+
     @Test
-    void genericBuyerPriceDoesNotChangeFrozenProjectPriceOrLegacyField() {
+    void genericBuyerPriceIsUsedForFinalPriceWithoutChangingLegacyField() {
         BuyerProjectMapper projectMapper = mock(BuyerProjectMapper.class);
         ProjectListingMapper listingMapper = mock(ProjectListingMapper.class);
         ProjectListingVersionMapper versionMapper = mock(ProjectListingVersionMapper.class);
@@ -270,12 +309,12 @@ class ProjectListingQueryServiceTest {
         ProjectListingQueryService service = new ProjectListingQueryService(projectMapper, mock(BuyerMapper.class), listingMapper,
                 versionMapper, projectPricingMapper, projectPricingVersionMapper,
                 productMapper, skuMapper, spuMapper, productTypeMapper, categoryMapper,
-                priceSource, new ObjectMapper());
+                priceSource, new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         ProjectListingDO listing = ProjectListingDO.builder().id(2L).listingCode("PLT_1")
                 .buyerProductId(3L).currentVersionId(4L).build();
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(java.util.List.of(listing), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(listing)));
         when(projectPricingMapper.selectList(any())).thenReturn(List.of());
         when(productMapper.selectById(3L)).thenReturn(BuyerProductDO.builder().id(3L).platformSkuId(5L).build());
         when(skuMapper.selectById(5L)).thenReturn(PlatformSkuDO.builder().id(5L).skuCode("SKU_1")
@@ -306,8 +345,11 @@ class ProjectListingQueryServiceTest {
         assertThat(row.categoryName()).isEqualTo("会员权益");
         assertThat(row.platformBasePriceCents()).isEqualTo(9_000L);
         assertThat(row.distPriceCents()).isEqualTo(9_800L);
-        assertThat(row.finalPriceCents()).isEqualTo(8_800L);
+        assertThat(row.finalPriceCents()).isEqualTo(9_800L);
+        assertThat(row.priceSource()).isEqualTo("L2");
         assertThat(row.projectPricingConfig()).isNull();
+        assertThat(new ObjectMapper().valueToTree(row).path("pricingRule").isNull()).isTrue();
+        assertThat(row.projectPriceCents()).isNull();
     }
 
     /** 市场价 0 分必须保留；缺失类型及主类目时展示字段为空，不影响 SKU 行返回。 */
@@ -322,11 +364,11 @@ class ProjectListingQueryServiceTest {
                 mock(ProjectListingVersionMapper.class), mock(ProjectSkuPricingMapper.class),
                 mock(ProjectSkuPricingVersionMapper.class), productMapper, skuMapper, spuMapper,
                 mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), new ObjectMapper());
+                mock(ProjectListingPriceSource.class), new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(
-                        ProjectListingDO.builder().id(2L).buyerProductId(3L).build()), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(
+                        ProjectListingDO.builder().id(2L).buyerProductId(3L).build())));
         when(productMapper.selectById(3L)).thenReturn(BuyerProductDO.builder().platformSkuId(5L).build());
         when(skuMapper.selectById(5L)).thenReturn(PlatformSkuDO.builder().spuId(6L).marketPrice(0L).build());
         when(spuMapper.selectBatchIds(any())).thenReturn(List.of(PlatformSpuDO.builder()
@@ -353,12 +395,12 @@ class ProjectListingQueryServiceTest {
                 listingVersionMapper, projectPricingMapper, projectPricingVersionMapper,
                 mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class),
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), objectMapper);
+                mock(ProjectListingPriceSource.class), objectMapper, mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
         ProjectListingDO configured = ProjectListingDO.builder().id(2L).listingCode("PLT_1").build();
         ProjectListingDO unpriced = ProjectListingDO.builder().id(3L).listingCode("PLT_2").build();
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(configured, unpriced), 2L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 2).setRecords(List.of(configured, unpriced)));
         when(projectPricingMapper.selectList(any())).thenReturn(List.of(
                 ProjectSkuPricingDO.builder().id(10L).listingId(2L).currentVersionId(12L).build(),
                 ProjectSkuPricingDO.builder().id(11L).listingId(3L).build()));
@@ -399,11 +441,11 @@ class ProjectListingQueryServiceTest {
                 listingVersionMapper, projectPricingMapper, projectPricingVersionMapper,
                 mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class),
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), objectMapper);
+                mock(ProjectListingPriceSource.class), objectMapper, mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(
-                        ProjectListingDO.builder().id(2L).listingCode("PLT_1").currentVersionId(4L).build()), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(List.of(
+                        ProjectListingDO.builder().id(2L).listingCode("PLT_1").currentVersionId(4L).build())));
         when(listingVersionMapper.selectById(4L)).thenReturn(ProjectListingVersionDO.builder()
                 .buyerSettlementUnitPrice(9_800L).settlementPriceLevel(PriceSource.L2.name()).build());
         when(projectPricingMapper.selectList(any())).thenReturn(List.of(
@@ -434,11 +476,11 @@ class ProjectListingQueryServiceTest {
                 mock(ProjectListingVersionMapper.class), projectPricingMapper, projectPricingVersionMapper,
                 mock(BuyerProductMapper.class), mock(PlatformSkuMapper.class),
                 mock(PlatformSpuMapper.class), mock(ProductTypeMapper.class), mock(ProductCategoryMapper.class),
-                mock(ProjectListingPriceSource.class), new ObjectMapper());
+                mock(ProjectListingPriceSource.class), new ObjectMapper(), mock(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class));
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder().id(1L).build());
-        when(listingMapper.selectPage(any(PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(
-                        List.of(ProjectListingDO.builder().id(2L).listingCode("PLT_1").build()), 1L));
+        when(listingMapper.selectPageByProductTypes(any(), any(), any(), any())).thenReturn(
+                new Page<ProjectListingDO>(1, 20, 1).setRecords(
+                        List.of(ProjectListingDO.builder().id(2L).listingCode("PLT_1").build())));
         when(projectPricingMapper.selectList(any())).thenReturn(List.of(
                 ProjectSkuPricingDO.builder().id(10L).listingId(2L).currentVersionId(12L).build()));
         when(projectPricingVersionMapper.selectList(any())).thenReturn(List.of(

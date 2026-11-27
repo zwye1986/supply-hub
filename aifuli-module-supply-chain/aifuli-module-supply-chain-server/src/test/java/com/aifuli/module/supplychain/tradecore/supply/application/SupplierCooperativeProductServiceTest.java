@@ -78,8 +78,9 @@ class SupplierCooperativeProductServiceTest {
                 publicationService, eligibilityService);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "shelfService",
                 mock(com.aifuli.module.supplychain.tradecore.catalog.application.ProductSupplyShelfService.class));
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMapper",
-                mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper.class));
+        var pricingMapper = mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuPricingMapper.class);
+        org.mockito.Mockito.lenient().when(pricingMapper.selectProductTypeBySkuId(any())).thenReturn("EQUITY_PRODUCT");
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMapper", pricingMapper);
     }
 
     /** 用给定类目快照构建真实归属判定器（与生产同一实现），避免在命中规则上再打 mock。 */
@@ -594,10 +595,11 @@ class SupplierCooperativeProductServiceTest {
             when(versions.selectById(99L)).thenReturn(com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject
                     .PlatformSettlementPriceVersionDO.builder().unitPriceCents(legacyPrice).build());
         }
-        when(offerMapper.selectPage(any(com.aifuli.framework.common.pojo.PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(SupplierOfferDO.builder()
+        when(offerMapper.selectCatalogPage(any(), any(), any(), any())).thenReturn(
+                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<SupplierOfferDO>(1, 20, 1)
+                        .setRecords(List.of(SupplierOfferDO.builder()
                         .offerNo("OFR_1").platformSkuId(11L).priceMode("FIXED").draftUnitPrice(9500L)
-                        .status(OfferStatus.PUBLISHED.getCode()).build()), 1L));
+                        .status(OfferStatus.PUBLISHED.getCode()).build())));
         var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(
                 service.page("SPL_A", null, null, null, 1, 20).getList().getFirst());
         assertThat(json.has("suggestedSalePriceCents")).isTrue();
@@ -611,9 +613,10 @@ class SupplierCooperativeProductServiceTest {
     @Test
     void pageWithMissingSkuKeepsSalePriceNullRatherThanFallingBackToL1() {
         stubSupplier();
-        when(offerMapper.selectPage(any(com.aifuli.framework.common.pojo.PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(SupplierOfferDO.builder()
-                        .offerNo("OFR_1").platformSkuId(11L).status(OfferStatus.PUBLISHED.getCode()).build()), 1L));
+        when(offerMapper.selectCatalogPage(any(), any(), any(), any())).thenReturn(
+                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<SupplierOfferDO>(1, 20, 1)
+                        .setRecords(List.of(SupplierOfferDO.builder()
+                        .offerNo("OFR_1").platformSkuId(11L).status(OfferStatus.PUBLISHED.getCode()).build())));
         var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(
                 service.page("SPL_A", null, null, null, 1, 20).getList().getFirst());
         assertThat(json.has("suggestedSalePriceCents")).isTrue();
@@ -717,8 +720,9 @@ class SupplierCooperativeProductServiceTest {
         SupplierOfferDO offer = SupplierOfferDO.builder()
                 .offerNo("OFR_1").platformSkuId(11L).status(OfferStatus.SUSPENDED.getCode())
                 .priceMode("FIXED").draftUnitPrice(9500L).build();
-        when(offerMapper.selectPage(any(com.aifuli.framework.common.pojo.PageParam.class), any())).thenReturn(
-                new com.aifuli.framework.common.pojo.PageResult<>(List.of(offer), 1L));
+        when(offerMapper.selectCatalogPage(any(), any(), any(), any())).thenReturn(
+                new com.baomidou.mybatisplus.extension.plugins.pagination.Page<SupplierOfferDO>(1, 20, 1)
+                        .setRecords(List.of(offer)));
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
                 .id(11L).spuId(21L).suggestedSalePrice(9600L).marketPrice(10000L).build());
         when(eligibilityService.checkPublishEligibility(any(), any(), any(), any()))

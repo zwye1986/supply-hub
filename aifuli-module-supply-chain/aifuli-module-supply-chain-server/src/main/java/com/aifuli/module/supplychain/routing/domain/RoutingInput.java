@@ -15,7 +15,19 @@ import java.util.Map;
 public record RoutingInput(Long buyerId, Long projectId, Long platformSkuId, String fulfillmentType,
                            long quantity, LocalDateTime businessTime,
                            Map<String, CandidateFacts> factsBySupplierCode, String deliveryAdcode,
-                           Long distributionUnitPriceCents) {
+                           Long distributionUnitPriceCents, Long excludedBOrderId) {
+
+    /**
+     * 普通目录和首次受理不排除尝试；人工重履约仅由锁内源尝试提供排除身份。
+     * 见 {@code docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#61-配额不能继续只依赖平台订单的创建日期}。
+     */
+    public RoutingInput(Long buyerId, Long projectId, Long platformSkuId, String fulfillmentType,
+                        long quantity, LocalDateTime businessTime,
+                        Map<String, CandidateFacts> factsBySupplierCode, String deliveryAdcode,
+                        Long distributionUnitPriceCents) {
+        this(buyerId, projectId, platformSkuId, fulfillmentType, quantity,
+                businessTime, factsBySupplierCode, deliveryAdcode, distributionUnitPriceCents, null);
+    }
 
     /**
      * 兼容未携带价格的目录请求；null 只能由只读 Reader 解析本范围当前定价，直接路由时失败关闭。

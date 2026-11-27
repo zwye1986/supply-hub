@@ -306,7 +306,7 @@ public class SupplierOrderAdminQueryService {
             @Schema(description = "B端履约尝试最后更新时间") LocalDateTime updatedAt,
             @Schema(description = "首次开始外部履约时间") LocalDateTime startedAt,
             @Schema(description = "履约尝试进入终态时间") LocalDateTime completedAt,
-            @Schema(description = "失败处置详情；列表及成功尝试为空") OrderFailureViewQuery.View failureClosure,
+            @Schema(description = "失败处置详情；列表为空，成功尝试仅在请求仍人工且有关联Case时返回，操作资格由Case详情判断") OrderFailureViewQuery.View failureClosure,
             @Schema(description = "页面业务类型，与平台订单一致；缺少CARD商品事实时为空") String bizType,
             @Schema(description = "该Offer供货模式（当前合作商品配置），不是订单历史快照") String supplyMode) {
     }

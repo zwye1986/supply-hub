@@ -86,4 +86,9 @@ sessionStore
 /.playwright-mcp/page-2026-10-13T08-32-25-756Z.yml
 /.amp/settings.json.amp-write-meta
 /.amp/settings.json
+
+# 大润发到店购分阶段改造方案为拟议稿，暂不入库；其中引用的验收清单在 docs/集成测试.md
+/docs/superpowers/plans/2026-11-26-rtmart-closure.md
+
 /.playwright-mcp/
+/.qoder-input-files/

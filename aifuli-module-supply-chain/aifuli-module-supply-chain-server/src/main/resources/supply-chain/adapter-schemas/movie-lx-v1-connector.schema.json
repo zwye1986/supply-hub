@@ -1,0 +1,13 @@
+{
+  "title": "影乐星 LX 采集账号配置",
+  "description": "非秘密账号参数；签名密钥由加密凭据集单独管理。",
+  "type": "object",
+  "properties": {
+    "channel": { "type": "string", "enum": ["LX"], "description": "电影供应商渠道" },
+    "accountRef": { "type": "string", "description": "稳定账号引用，与连接器编码一致" },
+    "appId": { "type": "string", "description": "影乐星应用标识，对应协议 app_id" },
+    "minRequestIntervalMs": { "type": "integer", "description": "账号请求最小间隔，单位毫秒" }
+  },
+  "required": ["channel", "accountRef", "appId", "minRequestIntervalMs"],
+  "additionalProperties": false
+}

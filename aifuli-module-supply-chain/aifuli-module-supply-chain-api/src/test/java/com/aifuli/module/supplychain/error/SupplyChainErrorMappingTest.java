@@ -30,11 +30,11 @@ class SupplyChainErrorMappingTest {
      */
     @org.junit.jupiter.api.Test
     void merchantQuotaCodesDoNotShadowDevProductContracts() {
-        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_NOT_FOUND, 1_050_001_187,
+        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_NOT_FOUND, 1_050_001_203,
                 "商户额度不存在", RetryDirective.DO_NOT_RETRY);
-        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_VERSION_CONFLICT, 1_050_001_188,
+        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_VERSION_CONFLICT, 1_050_001_204,
                 "商户额度已存在或版本已变化，请刷新后重新确认", RetryDirective.DO_NOT_RETRY);
-        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_PARAMETER_INVALID, 1_050_001_189,
+        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_PARAMETER_INVALID, 1_050_001_205,
                 "商户额度管理参数不正确", RetryDirective.DO_NOT_RETRY);
     }
 
@@ -226,6 +226,53 @@ class SupplyChainErrorMappingTest {
                 "受理目录身份竞争未收敛，请稍后重试", RetryDirective.RETRY_SAME_KEY);
         assertErrorContract(SupplyChainErrorCodeConstants.BUYER_CATALOG_REFRESH_FAILED, 1_050_001_176,
                 "受理目录刷新失败，将由后台扫描自动重试", RetryDirective.RETRY_SAME_KEY);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "MOVIE_PRICING_BASE_FORMULA_NOT_FOUND,1050001195,项目电影商品尚未配置基础公式,DO_NOT_RETRY",
+            "MOVIE_PRICING_EXECUTION_FAILED,1050001196,电影定价规则执行失败：{},DO_NOT_RETRY",
+            "MOVIE_PRICING_UNAVAILABLE,1050001197,电影商品当前定价不可用：{},DO_NOT_RETRY",
+            "MOVIE_PRICING_AREA_NOT_FOUND,1050001198,所选座位价格区在排期分区中不存在,DO_NOT_RETRY",
+            "MOVIE_PRICING_TEMPLATE_NOT_FOUND,1050001199,电影定价模板不存在,DO_NOT_RETRY",
+            "MOVIE_PRICING_SCOPE_INVALID,1050001200,电影定价模板归属或服务商品不匹配,DO_NOT_RETRY",
+            "MOVIE_PRICING_VERSION_CONFLICT,1050001201,电影定价模板已变化，请刷新后重试,DO_NOT_RETRY",
+            "MOVIE_PRICING_RULE_INVALID,1050001202,电影定价规则不合法：{},DO_NOT_RETRY",
+            "MOVIE_PRICING_USE_TEMPLATE,1050001187,电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价,DO_NOT_RETRY",
+            "MOVIE_PRICING_VERSION_INVALID,1050001188,电影模板版本缺失、未发布或内容不完整,DO_NOT_RETRY",
+            "MOVIE_PRICING_PRODUCT_NOT_SELECTED,1050001189,采购商或项目尚未开通该电影服务商品,DO_NOT_RETRY",
+            "MOVIE_PRICING_TYPE_CHANGE_BLOCKED,1050001190,商品已有供给或选品引用，不能在电影与非电影类型之间切换,RETRY_SAME_KEY_AFTER_CONDITION_CHANGE"
+    })
+    void moviePricingErrorsHaveExplicitRetryContracts(String fieldName, int expectedCode, String expectedMessage,
+                                                       RetryDirective expectedDirective) throws Exception {
+        ErrorCode code = (ErrorCode) SupplyChainErrorCodeConstants.class.getField(fieldName).get(null);
+        assertErrorContract(code, expectedCode, expectedMessage, expectedDirective);
+        assertThat(SupplyChainErrorCodeConstants.RETRY_DIRECTIVES)
+                .containsEntry(expectedCode, expectedDirective);
+    }
+
+    @Test
+    void nonDeprecatedNonAliasErrorCodesAreUniqueAndDoNotCollideWithMoviePricing() throws Exception {
+        java.util.Map<Integer, String> codeOwners = new java.util.HashMap<>();
+        for (Field field : SupplyChainErrorCodeConstants.class.getFields()) {
+            if (!ErrorCode.class.equals(field.getType())) {
+                continue;
+            }
+            if (field.isAnnotationPresent(Deprecated.class) || "ENUM_NOT_OPEN".equals(field.getName())) {
+                continue;
+            }
+            ErrorCode errorCode = (ErrorCode) field.get(null);
+            String previous = codeOwners.putIfAbsent(errorCode.getCode(), field.getName());
+            assertThat(previous)
+                    .withFailMessage("错误码 %s 同时被 %s 与 %s 占用", errorCode.getCode(), previous, field.getName())
+                    .isNull();
+        }
+        assertThat(SupplyChainErrorCodeConstants.retryDirective(
+                SupplyChainErrorCodeConstants.PRODUCT_TYPE_DISABLE_FORBIDDEN_HAS_PRODUCTS.getCode()))
+                .isEqualTo(RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE);
+        assertThat(SupplyChainErrorCodeConstants.retryDirective(
+                SupplyChainErrorCodeConstants.MOVIE_PRICING_RULE_INVALID.getCode()))
+                .isEqualTo(RetryDirective.DO_NOT_RETRY);
     }
 
     @Test

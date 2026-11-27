@@ -52,6 +52,11 @@ class SingleStepFrozenConfigurationIntegrationTest {
                 java.util.Arrays.stream(additions)).toArray(Class<?>[]::new));
         fixture.seed(context);
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+        var databaseClock = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class);
+        if (databaseClock instanceof SingleStepRecoveryIntegrationTest.TestClock testClock) {
+            // 路由种子以真实库时钟发布，使用固定时钟的场景从路由生效后开始。
+            testClock.fixed = jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class);
+        }
         context.getBean(FulfillmentCallbackProperties.class).setPublicCallbackBaseUrl("https://platform.invalid");
         price(1000);
         jdbc.update("UPDATE sc_supplier_connector SET adapter_type=?", TYPE);

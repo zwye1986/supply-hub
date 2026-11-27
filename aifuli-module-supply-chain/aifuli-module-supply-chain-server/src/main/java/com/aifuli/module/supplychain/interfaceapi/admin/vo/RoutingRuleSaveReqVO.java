@@ -67,6 +67,10 @@ public class RoutingRuleSaveReqVO {
             allowableValues = {"ALL", "SPECIFIED"}, example = "ALL")
     private String productTypeMode;
 
+    /** 指定平台 SKU 编码；普通规则非空，可信默认规则仅允许空列表。 */
+    @Schema(description = "指定平台SKU编码；普通规则必选，系统默认规则为空")
+    private List<String> skuCodes;
+
     /**
      * 路由模式：FIXED 固定主供应商，AUTO 自动路由多候选失败降级
      */

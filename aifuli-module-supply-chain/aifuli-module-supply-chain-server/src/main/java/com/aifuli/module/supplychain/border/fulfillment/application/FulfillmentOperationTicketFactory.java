@@ -316,6 +316,9 @@ public class FulfillmentOperationTicketFactory {
                                   SupplierDO supplier, SupplierOfferVersionDO offerVersion,
                                   PublishedConnectorConfiguration connectorConfig, FulfillmentOperationKind kind,
                                   String rechargeAccount, String secretKey, String traceId) {
+        if (com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
+            return createForCardshop(operation,bOrder,request,supplier,offerVersion,connectorConfig,kind,traceId);
+        }
         return ticketBuilder(operation, bOrder, request, supplier, offerVersion, connectorConfig, kind, rechargeAccount, traceId)
                 .secretKey(connectorConfig.credentialBindingMode() == com.aifuli.module.supplychain.supplieradapter.metadata.CredentialBindingMode.SINGLE_SLOT ? secretKey : null)
                 .credentialMaterial(resolveMaterial(connectorConfig))
@@ -354,6 +357,46 @@ public class FulfillmentOperationTicketFactory {
                     .traceId(traceId)
                     .checkpointPayload(operation.getCheckpointCiphertext())
                     .extraParameters(connectorConfig.extraParameters());
+    }
+
+    /**
+     * 卡管单张执行只使用原BOrder成交额及冻结Offer/连接器/凭据项，不回退最新版本或业务订单号。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#61-元数据和冻结执行参数。
+     */
+    private OperationTicket createForCardshop(FulfillmentOperationDO operation, BOrderDO order, FulfillmentRequestDO request,
+            SupplierDO supplier, SupplierOfferVersionDO offer, PublishedConnectorConfiguration config,
+            FulfillmentOperationKind kind, String traceId) {
+        if (frozenSetResolver == null || config.credentialSetId()==null || config.credentialSlotId()!=null
+                || config.credentialBindingMode()!=com.aifuli.module.supplychain.supplieradapter.metadata.CredentialBindingMode.CREDENTIAL_SET
+                || order.getId()==null || !java.util.Objects.equals(operation.getBOrderId(),order.getId())
+                || order.getBillno()==null || !order.getBillno().matches("[A-Za-z0-9_-]{1,64}")
+                || !Long.valueOf(1).equals(order.getRequestedQuantity()) || !"CNY".equals(order.getCurrency())
+                || offer==null || !java.util.Objects.equals(order.getOfferVersionId(),offer.getId())
+                || !java.util.Objects.equals(order.getConnectorVersionId(),config.connectorVersionId())
+                || !java.util.Objects.equals(order.getConnectorVersionId(),offer.getConnectorVersionId())
+                || !"CNY".equals(offer.getCurrency()) || order.getExpectedSupplierSettlementAmount()==null
+                || order.getExpectedSupplierSettlementAmount()<0
+                || !java.util.Objects.equals(order.getExpectedSupplierSettlementAmount(),order.getSupplierSettlementUnitPrice())
+                || !java.util.Objects.equals(order.getExpectedSupplierSettlementAmount(),offer.getSupplierSettlementUnitPrice())
+                || offer.getExternalSkuCode()==null || !offer.getExternalSkuCode().matches(com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.EXTERNAL_SKU_CODE_PATTERN)) {
+            throw new IllegalStateException("卡管冻结成交身份或材料不完整");
+        }
+        var keys = com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.OUTBOUND_KEYS;
+        var values = frozenSetResolver.resolve(config.credentialSetId(),config.frozenCredentialItems(),keys);
+        try {
+            var material = new OperationTicket.CardshopCredentialMaterial(new String(values.get("appSecret")),new String(values.get("aesKey")));
+            return OperationTicket.builder().operationNo(operation.getOperationNo()).bOrderNo(order.getBOrderNo()).billno(order.getBillno())
+                    .externalOrderNo(order.getExternalOrderNo()).supplierCode(supplier.getSupplierCode()).adapterType(config.adapterType())
+                    .connectorVersionId(order.getConnectorVersionId()).offerVersionId(order.getOfferVersionId()).operationKind(kind)
+                    .adapterStepCode(kind==FulfillmentOperationKind.QUERY_ORDER ? AdapterStepCode.QUERY_ORDER : AdapterStepCode.SEND_KM)
+                    .sequenceNo(operation.getSequenceNo()!=null?operation.getSequenceNo():1).idempotencyKey(operation.getIdempotencyKey())
+                    .externalSkuCode(offer.getExternalSkuCode()).quantity(order.getRequestedQuantity())
+                    .targetSchemaCode(request.getTargetSchemaCode()).baseUrl(config.baseUrl()).merchantAccount(config.merchantAccount())
+                    .cardshopCredentialMaterial(material).expectedSupplierSettlementAmount(order.getExpectedSupplierSettlementAmount())
+                    .connectTimeoutMs(config.connectTimeoutMs()).readTimeoutMs(config.readTimeoutMs()).traceId(traceId)
+                    .credentialSetId(config.credentialSetId()).frozenCredentialItems(config.frozenCredentialItems())
+                    .executionGeneration(operation.getExecutionGeneration()!=null?operation.getExecutionGeneration():0).build();
+        } finally { values.values().forEach(chars -> java.util.Arrays.fill(chars,'\0')); }
     }
 
     /**
@@ -442,6 +485,14 @@ public class FulfillmentOperationTicketFactory {
                 ? FulfillmentOperationKind.QUERY_ORDER
                 : FulfillmentOperationKind.FULFILL;
 
+        // 已冻结PLACE参数是实际业务请求的唯一来源，避免重新采购时被商品或连接器额外参数覆盖。
+        // 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#51-同供应商沿用冻结业务参数。
+        var place = checkpoint.placeParameters();
+        var extras = new java.util.HashMap<>(connectorConfig.extraParameters());
+        extras.put("expireTime", Integer.toString(place.expireTime()));
+        extras.remove("outMobile");
+        if (place.outMobile() != null) extras.put("outMobile", place.outMobile());
+
         return OperationTicket.builder()
                 .operationNo(operation.getOperationNo())
                 .bOrderNo(bOrder.getBOrderNo())
@@ -456,8 +507,8 @@ public class FulfillmentOperationTicketFactory {
                 .adapterStepCode(permit.step())
                 .sequenceNo(operation.getSequenceNo() != null ? operation.getSequenceNo() : 1)
                 .idempotencyKey(operation.getIdempotencyKey())
-                .externalSkuCode(offerVersion != null ? offerVersion.getExternalSkuCode() : null)
-                .quantity(bOrder.getRequestedQuantity() != null ? bOrder.getRequestedQuantity() : 1L)
+                .externalSkuCode(Long.toString(place.couponId()))
+                .quantity((long) place.num())
                 .rechargeAccount(null)
                 .targetSchemaCode(request != null ? request.getTargetSchemaCode() : null)
                 .callbackUrl(checkpoint.placeParameters().notifyUrl())
@@ -469,7 +520,7 @@ public class FulfillmentOperationTicketFactory {
                 .readTimeoutMs(connectorConfig.readTimeoutMs())
                 .traceId(traceId != null && !traceId.isBlank() ? traceId : operation.getOperationNo())
                 .checkpointPayload(plaintext)
-                .extraParameters(connectorConfig.extraParameters())
+                .extraParameters(extras)
                 .credentialSetId(connectorConfig.credentialSetId())
                 .frozenCredentialItems(connectorConfig.frozenCredentialItems())
                 .executionGeneration(permit.executionGeneration())

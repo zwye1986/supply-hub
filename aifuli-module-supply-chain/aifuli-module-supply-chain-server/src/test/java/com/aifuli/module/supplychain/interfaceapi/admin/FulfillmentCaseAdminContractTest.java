@@ -53,6 +53,33 @@ class FulfillmentCaseAdminContractTest {
         verify(service).submitVerify(new FulfillmentCaseAdminService.VerifySubmitCommand("case", "action", 2L, 3L, "reason", 7L));
         assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
     }
+    @Test void queryPermissionCannotSubmitOriginalOrderVerification() {
+        login(UserTypeEnum.ADMIN);
+        permissions.specific = java.util.Set.of("supply-chain:fulfillment-case:query");
+        assertThatThrownBy(() -> controller.submitVerify("case",
+                new FulfillmentCaseAdminController.VerifySubmitRequest("action", 2L, 3L, "核对退款")))
+                .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(service);
+    }
+    @Test void cardshopActionResponseKeepsFlatExactStringsAndUnknownAmounts() {
+        login(UserTypeEnum.ADMIN); permissions.specific = java.util.Set.of("supply-chain:fulfillment-case:query");
+        var status = new com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCaseService.SupplierStatus(
+                "FAILED_FINAL", "REFUND_PENDING", "10300", null, "9007199254740993", null, false, "PAY-1", null);
+        var action = new FulfillmentCaseAdminService.CaseActionView("action", "VERIFY_ORIGIN", "SUCCEEDED",
+                null, "FAILED_FINAL", null, null, 2L, 3L, "退款未到账", null, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, status);
+        when(service.getAction("case", "action")).thenReturn(action);
+        var body = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                .valueToTree(controller.getAction("case", "action")).path("data");
+        assertThat(body.path("chargedAmountFen").isTextual()).isTrue();
+        assertThat(body.path("chargedAmountFen").textValue()).isEqualTo("10300");
+        assertThat(body.path("supplierObservedVersion").textValue()).isEqualTo("9007199254740993");
+        assertThat(body.path("refundedAmountFen").isNull()).isTrue();
+        assertThat(body.path("canVerifyOriginalOrder").booleanValue()).isFalse();
+        assertThat(body.has("cardshop")).isFalse();
+        assertThat(body.has("cardSecret")).isFalse();
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+    }
     @Test void retryTakeHasIndependentPermissionAndRequiredReason() throws Exception {
         var method = java.util.Arrays.stream(FulfillmentCaseAdminController.class.getDeclaredMethods())
                 .filter(candidate -> java.util.Arrays.stream(candidate.getAnnotationsByType(org.springframework.web.bind.annotation.PostMapping.class))
@@ -98,6 +125,48 @@ class FulfillmentCaseAdminContractTest {
             assertThat(violations).extracting(violation -> violation.getPropertyPath().toString())
                     .containsExactlyInAnyOrder("actionNo", "verifyActionNo", "expectedCaseVersion", "expectedGeneration", "reason");
         }
+    }
+
+    @Test void offlineCommandsDoNotRequireVerificationAndHaveIndependentPermissions() {
+        login(UserTypeEnum.ADMIN);
+        var failure = new FulfillmentCaseAdminController.ManualFailureRequest("failure", 2L, 3L, "线下已核实");
+        var same = new FulfillmentCaseAdminController.RefulfillRequest("same", 2L, 3L, "重新采购",
+                FulfillmentCaseAdminService.RefulfillMode.SAME_SUPPLIER);
+        var reroute = new FulfillmentCaseAdminController.RefulfillRequest("route", 2L, 3L, "按当前规则采购",
+                FulfillmentCaseAdminService.RefulfillMode.REROUTE);
+        permissions.specific = java.util.Set.of("supply-chain:fulfillment-case:manual-failure");
+        controller.manualFailure("case", failure);
+        assertThatThrownBy(() -> controller.refulfill("case", same)).isInstanceOf(AccessDeniedException.class);
+        permissions.specific = java.util.Set.of("supply-chain:fulfillment-case:refulfill-same-supplier");
+        controller.refulfill("case", same);
+        assertThatThrownBy(() -> controller.refulfill("case", reroute)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.manualFailure("case", failure)).isInstanceOf(AccessDeniedException.class);
+        permissions.specific = java.util.Set.of("supply-chain:fulfillment-case:refulfill-reroute");
+        controller.refulfill("case", reroute);
+        assertThatThrownBy(() -> controller.refulfill("case", same)).isInstanceOf(AccessDeniedException.class);
+        verify(service).manualFailure(new FulfillmentCaseAdminService.ManualFailureCommand("case", "failure", 2L, 3L, "线下已核实", 7L));
+        verify(service).refulfill(new FulfillmentCaseAdminService.RefulfillCommand("case", "same", 2L, 3L, "重新采购", 7L,
+                FulfillmentCaseAdminService.RefulfillMode.SAME_SUPPLIER));
+        verify(service).refulfill(new FulfillmentCaseAdminService.RefulfillCommand("case", "route", 2L, 3L, "按当前规则采购", 7L,
+                FulfillmentCaseAdminService.RefulfillMode.REROUTE));
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            assertThat(factory.getValidator().validate(failure)).isEmpty();
+            assertThat(factory.getValidator().validate(same)).isEmpty();
+            assertThat(factory.getValidator().validate(new FulfillmentCaseAdminController.ManualFailureRequest("", -1L, null, " ")))
+                    .extracting(v -> v.getPropertyPath().toString())
+                    .containsExactlyInAnyOrder("actionNo", "expectedCaseVersion", "expectedGeneration", "reason");
+        }
+    }
+
+    @Test void memberCannotIssueOfflineCommandsEvenWithPermissions() {
+        login(UserTypeEnum.MEMBER); permissions.allowed = true;
+        assertThatThrownBy(() -> controller.manualFailure("case",
+                new FulfillmentCaseAdminController.ManualFailureRequest("failure", 2L, 3L, "线下已核实")))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.refulfill("case", new FulfillmentCaseAdminController.RefulfillRequest("same", 2L, 3L, "重新采购",
+                FulfillmentCaseAdminService.RefulfillMode.SAME_SUPPLIER))).isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(service);
     }
     public static class Permissions {
         boolean allowed;

@@ -428,6 +428,11 @@ class SupplierConfigurationQueryIntegrationTest {
             SupplierConfigurationCommandService.class, ConnectorValidationRecordService.class,
             ConnectorValidationService.class,
             com.aifuli.module.supplychain.tradecore.supply.application.ConnectorPublicationService.class,
+            com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService.class,
+            com.aifuli.module.supplychain.infrastructure.security.AdapterTypeAllowList.class,
+            com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer.class,
+            com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry.class,
+            com.aifuli.module.supplychain.infrastructure.ledger.DefaultAppendScheduleIdentityLedgerService.class,
             SupplierConfigurationQueryService.class})
     static class TestConfiguration {
         @Bean

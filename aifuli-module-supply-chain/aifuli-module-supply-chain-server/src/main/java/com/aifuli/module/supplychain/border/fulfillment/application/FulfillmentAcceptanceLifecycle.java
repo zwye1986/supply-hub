@@ -129,6 +129,12 @@ public class FulfillmentAcceptanceLifecycle {
      */
     private static final short FINGERPRINT_FORMAT_NO_USER = 2;
 
+    /** 路由轮次事实版本，与候选检查版本及履约请求指纹分别演进。 */
+    private static final int ROUTING_SNAPSHOT_SCHEMA_VERSION = 2;
+
+    /** 路由输入摘要格式2包含真实命中商品、策略及权重，不改变履约幂等指纹。 */
+    private static final int ROUTING_INPUT_DIGEST_FORMAT_VERSION = 2;
+
     /**
      * 启用「每人每周期限购」但本单无可用手机号（卡券/非手机号账号）时写入订单的内部备注，
      * 不向项目接口返回。文案见设计 §4。
@@ -395,7 +401,8 @@ public class FulfillmentAcceptanceLifecycle {
             return snapshot(receiptId, true);
         }
         Objects.requireNonNull(numbers, "预分配订单号码不可为空");
-        Objects.requireNonNull(numbers.billno(), "标准履约必须预分配双号");
+        Objects.requireNonNull(numbers.billno(), "标准履约必须预分配商户单号");
+        Objects.requireNonNull(numbers.bOrderNo(), "标准履约必须预分配供应商尝试号");
         requireProcessingReceipt(receipt, command);
         if (command.quantity() != 1) {
             throw rejection(receiptId, null, AcceptanceReceiptStatus.REJECTED_FINAL,
@@ -524,11 +531,11 @@ public class FulfillmentAcceptanceLifecycle {
         }
         inject(AcceptanceFailureInjector.Stage.REQUEST_ATTACHED);
 
-        RoutingPersistence routingPersistence = persistRouting(command, order, fulfillmentRequest, routing,
-                frozenQuote.distributionUnitPriceCents(), now);
+        RoutingPersistence routingPersistence = persistRouting(order, fulfillmentRequest, routing,
+                command.buyerSkuCode(), frozenQuote.distributionUnitPriceCents(), 1, now);
         inject(AcceptanceFailureInjector.Stage.ROUTING_RECORDED);
 
-        BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now, numbers.billno());
+        BOrderDO bOrder = createBOrder(order, fulfillmentRequest, selected, now, numbers.billno(), numbers.bOrderNo(), 1);
         bOrderMapper.insert(bOrder);
         if (requestMapper.activateBOrder(fulfillmentRequest.getId(), bOrder.getId(), now) != 1
                 || routingRecordMapper.attachBOrder(routingPersistence.selectedRecordId(), bOrder.getId()) != 1) {
@@ -537,21 +544,10 @@ public class FulfillmentAcceptanceLifecycle {
         if (orderMapper.advanceDetailVersion(order.getId(), 0L, 1L, now) != 1) {
             throw new IllegalStateException("Supply-chain order detail version lost monotonicity");
         }
-        FulfillmentOperationDO operation = createOperation(command, bOrder, fulfillmentRequest, listing.sku(), now);
+        FulfillmentOperationDO operation = createOperation(bOrder, fulfillmentRequest, listing.sku(), order.getFulfillmentAccountType(), command.fulfillmentAccountValue(), command.traceId(), now);
         operationMapper.insert(operation);
         inject(AcceptanceFailureInjector.Stage.B_ORDER_CREATED);
-        scheduleHuashengPreparationWatchdogIfApplicable(operation, command.traceId(), now);
-        if (AdapterStepCode.SEND.name().equals(operation.getAdapterStepCode()) && operation.getCheckpointCiphertext() != null) {
-            inject(AcceptanceFailureInjector.Stage.CHECKPOINT_FROZEN);
-            var timer = persistentTimerProvider.getIfAvailable();
-            if (timer == null) throw new IllegalStateException("单步骤准备Timer不可用");
-            var payload = objectMapper.createObjectNode().put("operationNo", operation.getOperationNo());
-            if (command.traceId() != null) payload.put("originTraceId", command.traceId());
-            timer.scheduleOnce(FulfillmentTimerTaskTypes.SINGLE_STEP_PREPARATION_WATCHDOG,
-                    FulfillmentTimerTaskTypes.SINGLE_STEP_PREPARATION_WATCHDOG + ":" + operation.getOperationNo(), payload,
-                    databaseClock.toInstant(now.plusMinutes(FulfillmentTimerTaskTypes.SINGLE_STEP_PREPARATION_WATCHDOG_MINUTES)));
-            inject(AcceptanceFailureInjector.Stage.PREPARATION_WATCHDOG_SCHEDULED);
-        }
+        schedulePreparationWatchdogIfApplicable(operation, command.traceId(), now);
 
         rechargeFrequencyLifecycle.enqueue(new RechargeFrequencyLifecycle.EnqueueCommand(
                 order.getId(), order.getOrderNo(), fulfillmentRequest.getId(), operation.getOperationNo(),
@@ -721,25 +717,26 @@ public class FulfillmentAcceptanceLifecycle {
         return new ListingSnapshot(listing, version, sku);
     }
 
-    private RoutingPersistence persistRouting(PreparedAcceptance command, SupplyChainOrderDO order,
+    RoutingPersistence persistRouting(SupplyChainOrderDO order,
                                               FulfillmentRequestDO request,
                                               SupplierRoutingApplicationService.RoutingSnapshot routing,
-                                              long distributionUnitPriceCents,
+                                              String buyerSkuCode, long distributionUnitPriceCents, int roundSequence,
                                               LocalDateTime now) {
         List<RoutingCandidate> candidates = routing.decision().orderedCandidates();
         SupplierRoutingRoundDO round = SupplierRoutingRoundDO.builder()
-                .routingRoundNo(businessNoGenerator.next(BusinessNoPrefixes.RR)).buyerId(command.buyerId())
+                .routingRoundNo(businessNoGenerator.next(BusinessNoPrefixes.RR)).buyerId(order.getBuyerId())
                 .routingSubjectType(RoutingSubjectType.STANDARD_REQUEST.code())
                 // STANDARD_REQUEST 主体键统一为全局 orderNo，避免同一分销商不同项目同号时路由轮次撞键；
                 // 历史 key 由 052 严格关联迁移，重路由/恢复沿用同一全局键。
                 // 设计见 docs/superpowers/specs/2026-10-02-standard-acceptance-project-key-design.md#5-052增量历史清理与安全覆盖。
                 .routingSubjectKey(order.getOrderNo())
                 .routingType(RoutingType.STANDARD_PRODUCT.code()).orderId(order.getId())
-                .fulfillmentRequestId(request.getId()).roundSequence(1)
+                .fulfillmentRequestId(request.getId()).roundSequence(roundSequence)
                 .policyId(routing.policyId()).policyVersionId(routing.policyVersionId())
                 .matchedRuleId(routing.ruleId())
-                .routingInputDigest(routingInputDigest(command, routing, distributionUnitPriceCents))
-                .snapshotSchemaVersion(1).factSnapshotJson(factSnapshotJson(routing, distributionUnitPriceCents))
+                .routingInputDigest(routingInputDigest(order, buyerSkuCode, routing, distributionUnitPriceCents))
+                .snapshotSchemaVersion(ROUTING_SNAPSHOT_SCHEMA_VERSION)
+                .factSnapshotJson(factSnapshotJson(routing, distributionUnitPriceCents))
                 .candidateCount(candidates.size()).decisionStatus(RoutingDecisionStatus.SELECTED.getCode())
                 .decisionReasonCode(routing.decision().reasonCode())
                 .decisionReasonMessage("按已发布路由规则选中首个合格供应商")
@@ -777,13 +774,13 @@ public class FulfillmentAcceptanceLifecycle {
         return new RoutingPersistence(round.getId(), selectedRecordId);
     }
 
-    private BOrderDO createBOrder(SupplyChainOrderDO order, FulfillmentRequestDO request,
-                                  RoutingCandidate selected, LocalDateTime now, String billno) {
-        String bOrderNo = businessNoGenerator.next(BusinessNoPrefixes.BO);
+    /** 使用事务外预分配的采购编号；首次受理及人工重采共用落库契约。 */
+    BOrderDO createBOrder(SupplyChainOrderDO order, FulfillmentRequestDO request,
+                          RoutingCandidate selected, LocalDateTime now, String billno, String bOrderNo, int attemptNo) {
         // billno 独立于内部 bOrderNo，便于多供应商路由与重放时供应商侧单号稳定唯一。
         long expectedAmount = Math.multiplyExact(selected.supplierSettlementUnitPrice(), order.getQuantity());
         return BOrderDO.builder().bOrderNo(bOrderNo).fulfillmentRequestId(request.getId())
-                .orderId(order.getId()).attemptNo(1).supplierId(selected.supplierId())
+                .orderId(order.getId()).attemptNo(attemptNo).supplierId(selected.supplierId())
                 .offerId(selected.offerId()).offerVersionId(selected.offerVersionId())
                 .connectorVersionId(selected.connectorVersionId()).inventorySourceId(selected.inventorySourceId())
                 .billno(billno).idempotencyKey(FulfillmentIdempotencyKeys.bOrderFulfill(
@@ -796,12 +793,12 @@ public class FulfillmentAcceptanceLifecycle {
                 .activeFlag(Boolean.TRUE).version(0L).createdAt(now).updatedAt(now).build();
     }
 
-    private FulfillmentOperationDO createOperation(PreparedAcceptance command, BOrderDO bOrder, FulfillmentRequestDO request,
-                                                  PlatformSkuDO sku, LocalDateTime now) {
+    FulfillmentOperationDO createOperation(BOrderDO bOrder, FulfillmentRequestDO request, PlatformSkuDO sku,
+                                           String targetAccountType, String fulfillmentAccountValue, String traceId, LocalDateTime now) {
         PublishedConnectorConfigurationResolver connectorResolver = connectorResolverProvider != null
                 ? connectorResolverProvider.getIfAvailable() : null;
         if (connectorResolver != null && connectorResolver.singleStepRecoveryContract(bOrder.getConnectorVersionId()) != null) {
-            return createSingleStepOperation(command, bOrder, request, sku, connectorResolver, now);
+            return createSingleStepOperation(bOrder, request, sku, targetAccountType, connectorResolver, now);
         }
         PublishedConnectorConfiguration connectorConfig = null;
         if (connectorResolver != null && bOrder.getConnectorVersionId() != null) {
@@ -814,7 +811,7 @@ public class FulfillmentAcceptanceLifecycle {
         }
 
         if (connectorConfig != null && HuashengOrderV1Metadata.TYPE.equals(connectorConfig.adapterType())) {
-            return createHuashengInitialOperation(command, bOrder, connectorConfig, now);
+            return createHuashengInitialOperation(bOrder, connectorConfig, fulfillmentAccountValue, traceId, now);
         }
 
         AdapterStepCode step = AdapterStepCode.forFulfillmentType(sku.getFulfillmentType());
@@ -834,10 +831,10 @@ public class FulfillmentAcceptanceLifecycle {
      * 不解析凭据材料，不计算首次CREATE日期/截止/租约。
      * 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#31-单步骤检查点v1。
      */
-    private FulfillmentOperationDO createSingleStepOperation(PreparedAcceptance command, BOrderDO bOrder,
-            FulfillmentRequestDO request, PlatformSkuDO sku, PublishedConnectorConfigurationResolver resolver, LocalDateTime now) {
-        if (!FulfillmentType.DIRECT_RECHARGE.code().equals(sku.getFulfillmentType()) || command.quantity() != 1
-                || !FulfillmentTargetFields.ACCOUNT_TYPE_MOBILE.equals(command.targetAccountType())) {
+    private FulfillmentOperationDO createSingleStepOperation(BOrderDO bOrder, FulfillmentRequestDO request,
+            PlatformSkuDO sku, String targetAccountType, PublishedConnectorConfigurationResolver resolver, LocalDateTime now) {
+        if (!FulfillmentType.DIRECT_RECHARGE.code().equals(sku.getFulfillmentType()) || !Long.valueOf(1L).equals(request.getRequestedQuantity())
+                || !FulfillmentTargetFields.ACCOUNT_TYPE_MOBILE.equals(targetAccountType)) {
             throw new IllegalStateException("单步骤首期仅支持单份手机号直充");
         }
         var codec = singleStepCheckpointCodecProvider.getIfAvailable();
@@ -860,7 +857,7 @@ public class FulfillmentAcceptanceLifecycle {
                         + (config.callbackPath().startsWith("/") ? config.callbackPath() : "/" + config.callbackPath());
         var target = new SingleStepCheckpoint.TargetReference(request.getId(), request.getRequestNo(), request.getTargetSchemaVersion(),
                 HexFormat.of().formatHex(request.getTargetDigest()), request.getTargetKeyVersion());
-        var business = new SingleStepCheckpoint.Business(bOrder.getBillno(), frozen.offer().getExternalSkuCode(), command.quantity(),
+        var business = new SingleStepCheckpoint.Business(bOrder.getBillno(), frozen.offer().getExternalSkuCode(), request.getRequestedQuantity(),
                 request.getTargetSchemaCode(), target, callback, bOrder.getSupplierSettlementUnitPrice(), bOrder.getCurrency());
         var recovery = frozen.metadata().singleStepRecoveryContract();
         String digest = SingleStepCheckpointCodec.contentDigest(frozen.content(), business, frozen.credentials(), recovery);
@@ -876,9 +873,9 @@ public class FulfillmentAcceptanceLifecycle {
                 .executionGeneration(0L).recoveryCount(0).createdAt(now).updatedAt(now).version(0L).build();
     }
 
-    private FulfillmentOperationDO createHuashengInitialOperation(PreparedAcceptance command, BOrderDO bOrder,
+    private FulfillmentOperationDO createHuashengInitialOperation(BOrderDO bOrder,
                                                                    PublishedConnectorConfiguration connectorConfig,
-                                                                   LocalDateTime now) {
+                                                                   String fulfillmentAccountValue, String traceId, LocalDateTime now) {
         HuashengCheckpointCodec codec = checkpointCodecProvider != null ? checkpointCodecProvider.getIfAvailable() : null;
         if (codec == null) {
             throw new IllegalStateException("HuashengCheckpointCodec 不可用，无法执行华昇首单受理");
@@ -924,8 +921,8 @@ public class FulfillmentAcceptanceLifecycle {
         if (connectorConfig.extraParameters() != null && connectorConfig.extraParameters().containsKey("outMobile")) {
             outMobile = connectorConfig.extraParameters().get("outMobile");
         }
-        if ((outMobile == null || outMobile.isBlank()) && command.fulfillmentAccountValue() != null && !command.fulfillmentAccountValue().isBlank()) {
-            outMobile = command.fulfillmentAccountValue();
+        if ((outMobile == null || outMobile.isBlank()) && fulfillmentAccountValue != null && !fulfillmentAccountValue.isBlank()) {
+            outMobile = fulfillmentAccountValue;
         }
         if (outMobile != null && outMobile.isBlank()) {
             outMobile = null;
@@ -945,6 +942,14 @@ public class FulfillmentAcceptanceLifecycle {
         }
         String notifyUrl = normalizedBase + normalizedPath + bOrder.getConnectorVersionId();
 
+        return createHuashengPreparedOperation(bOrder, new HuashengCheckpoint.PlaceParameters(
+                bOrder.getBillno(), couponId, HuashengFlowCodes.TYPE201_ORDER_QUANTITY, expireTime, outMobile, notifyUrl), traceId, now);
+    }
+
+    /** 初始检查点构造共用新身份及预算；同供应商重采直接传原PLACE参数，不读取当前商品。见人工重履约设计§5.1。 */
+    FulfillmentOperationDO createHuashengPreparedOperation(BOrderDO bOrder, HuashengCheckpoint.PlaceParameters placeParams,
+                                                          String traceId, LocalDateTime now) {
+        HuashengCheckpointCodec codec = checkpointCodecProvider.getObject();
         String operationNo = businessNoGenerator.next(BusinessNoPrefixes.OP);
         String idempotencyKey = FulfillmentIdempotencyKeys.operation(bOrder.getBOrderNo(), 1);
         byte[] configDigest = sha256((idempotencyKey + "|" + bOrder.getOfferVersionId()
@@ -960,16 +965,8 @@ public class FulfillmentAcceptanceLifecycle {
                 bOrder.getOfferVersionId(),
                 configDigest
         );
-        HuashengCheckpoint.PlaceParameters placeParams = new HuashengCheckpoint.PlaceParameters(
-                bOrder.getBillno(),
-                couponId,
-                HuashengFlowCodes.TYPE201_ORDER_QUANTITY,
-                expireTime,
-                outMobile,
-                notifyUrl
-        );
         HuashengCheckpoint.Progress progress = new HuashengCheckpoint.Progress(
-                0, 0, 0, null, null, command.traceId()
+                0, 0, 0, null, null, traceId
         );
         HuashengCheckpoint checkpoint = new HuashengCheckpoint(
                 binding, placeParams, null, null, progress, null
@@ -997,8 +994,18 @@ public class FulfillmentAcceptanceLifecycle {
                 .build();
     }
 
-    private void scheduleHuashengPreparationWatchdogIfApplicable(FulfillmentOperationDO operation, String originTraceId, LocalDateTime now) {
-        if (AdapterStepCode.PLACE_ORDER.name().equals(operation.getAdapterStepCode())
+    void schedulePreparationWatchdogIfApplicable(FulfillmentOperationDO operation, String originTraceId, LocalDateTime now) {
+        if (AdapterStepCode.SEND.name().equals(operation.getAdapterStepCode()) && operation.getCheckpointCiphertext() != null) {
+            inject(AcceptanceFailureInjector.Stage.CHECKPOINT_FROZEN);
+            var timer = persistentTimerProvider.getIfAvailable();
+            if (timer == null) throw new IllegalStateException("单步骤准备Timer不可用");
+            var payload = objectMapper.createObjectNode().put("operationNo", operation.getOperationNo());
+            if (originTraceId != null) payload.put("originTraceId", originTraceId);
+            timer.scheduleOnce(FulfillmentTimerTaskTypes.SINGLE_STEP_PREPARATION_WATCHDOG,
+                    FulfillmentTimerTaskTypes.SINGLE_STEP_PREPARATION_WATCHDOG + ":" + operation.getOperationNo(), payload,
+                    databaseClock.toInstant(now.plusMinutes(FulfillmentTimerTaskTypes.SINGLE_STEP_PREPARATION_WATCHDOG_MINUTES)));
+            inject(AcceptanceFailureInjector.Stage.PREPARATION_WATCHDOG_SCHEDULED);
+        } else if (AdapterStepCode.PLACE_ORDER.name().equals(operation.getAdapterStepCode())
                 && operation.getCheckpointCiphertext() != null) {
             PersistentTimer persistentTimer = persistentTimerProvider != null ? persistentTimerProvider.getIfAvailable() : null;
             if (persistentTimer != null) {
@@ -1120,18 +1127,26 @@ public class FulfillmentAcceptanceLifecycle {
         }
     }
 
-    private byte[] routingInputDigest(PreparedAcceptance command,
+    private byte[] routingInputDigest(SupplyChainOrderDO order, String buyerSkuCode,
                                       SupplierRoutingApplicationService.RoutingSnapshot routing,
                                       long distributionUnitPriceCents) {
-        String canonical = command.buyerCode() + '|' + command.buyerSkuCode() + '|'
-                + command.quantity() + '|' + routing.policyVersionNo() + '|'
-                + HexFormat.of().formatHex(routing.configDigest()) + '|' + distributionUnitPriceCents;
+        var sortConfig = routing.sortConfig();
+        String canonical = ROUTING_INPUT_DIGEST_FORMAT_VERSION + "|"
+                + order.getBuyerCodeSnapshot() + '|' + buyerSkuCode + '|'
+                + order.getQuantity() + '|' + routing.policyVersionNo() + '|'
+                + HexFormat.of().formatHex(routing.configDigest()) + '|' + distributionUnitPriceCents + '|'
+                + routing.skuCode() + '|' + routing.productMode() + '|'
+                + sortConfig.stabilityWeight() + '|' + sortConfig.priceWeight() + '|'
+                + sortConfig.timelinessWeight() + '|' + sortConfig.first().name() + '|'
+                + sortConfig.second().name() + '|' + sortConfig.third().name();
         return sha256(canonical.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
      * 防亏损的订单冻结输入与候选决策一同留证，不以最新项目价重建历史诊断。
      * 见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#65-分销结算价的可信传递。
+     * 商品、命中规则及实际策略权重只取本次路由快照，不回查当前配置或补造旧轮次；
+     * 见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#82-快照版本2。
      */
     private String factSnapshotJson(SupplierRoutingApplicationService.RoutingSnapshot routing,
                                     long distributionUnitPriceCents) {
@@ -1144,8 +1159,14 @@ public class FulfillmentAcceptanceLifecycle {
             item.put("rejectionReasons", candidate.rejectionReasons());
             candidates.add(item);
         }
-        return writeJson(Map.of("schemaVersion", 1, "distributionUnitPriceCents", distributionUnitPriceCents,
-                "candidates", candidates));
+        var sortConfig = routing.sortConfig();
+        return writeJson(Map.of("schemaVersion", ROUTING_SNAPSHOT_SCHEMA_VERSION,
+                "skuCode", routing.skuCode(), "matchedRuleCode", routing.ruleCode(),
+                "productMode", routing.productMode(),
+                "strategies", List.of(sortConfig.first().name(), sortConfig.second().name(), sortConfig.third().name()),
+                "weights", Map.of("stability", sortConfig.stabilityWeight(),
+                        "price", sortConfig.priceWeight(), "timeliness", sortConfig.timelinessWeight()),
+                "distributionUnitPriceCents", distributionUnitPriceCents, "candidates", candidates));
     }
 
     private String checkResultJson(RoutingCandidate candidate) {
@@ -1408,6 +1429,6 @@ public class FulfillmentAcceptanceLifecycle {
     private record LockedListing(BuyerListingDO listing, PlatformSkuDO sku) {
     }
 
-    private record RoutingPersistence(Long roundId, Long selectedRecordId) {
+    record RoutingPersistence(Long roundId, Long selectedRecordId) {
     }
 }

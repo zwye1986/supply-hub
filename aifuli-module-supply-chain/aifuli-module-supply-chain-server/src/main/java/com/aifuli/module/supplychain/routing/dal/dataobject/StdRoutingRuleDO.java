@@ -11,10 +11,10 @@ import lombok.Data;
 import java.time.LocalDateTime;
 
 /**
- * 标准商品路由规则（PRD 四级范围模型）。
+ * 标准商品路由规则，保存版本内旧四级范围与平台SKU范围模式。
  *
  * <p>范围明细见 {@link StdRoutingRuleScopeDO}，保序候选见 {@link StdRoutingCandidateDO}；
- * 设计见 {@code docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#52-新表-ddl}。</p>
+ * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#3-数据模型与增量迁移}。</p>
  */
 @TableName("sc_std_routing_rule")
 @Data
@@ -31,6 +31,8 @@ public class StdRoutingRuleDO {
     private String projectMode;
     private String productTypeMode;
     private String supplierMode;
+    /** 适用平台SKU范围：ALL全部（含后续新增），SPECIFIED指定。 */
+    private String productMode;
     private Long maxSupplyPriceCents;
     /** 列名 strategy_priority_1：数字前缀默认驼峰转下划线不会补下划线，须显式映射。 */
     @TableField("strategy_priority_1")

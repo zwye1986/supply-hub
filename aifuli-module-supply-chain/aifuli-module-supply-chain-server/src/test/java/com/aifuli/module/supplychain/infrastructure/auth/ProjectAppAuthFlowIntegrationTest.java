@@ -17,9 +17,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.redisson.Redisson;
-import org.redisson.api.RedissonClient;
-import org.redisson.config.Config;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -70,9 +67,11 @@ class ProjectAppAuthFlowIntegrationTest {
             .withUsername("supply_chain")
             .withPassword("supply_chain");
     private static final String EXTERNAL_JDBC_URL = System.getProperty("supply-chain.test.jdbc-url");
-    private static final GenericContainer<?> ORDER_REDIS = new GenericContainer<>("redis:7.4")
-            .withExposedPorts(6379);
-    private static RedissonClient orderRedisClient;
+    /** 一次性容器的合成凭证，不读取任何环境凭证。 */
+    private static final String REDIS_TEST_PASSWORD = "project-auth-redis-it";
+    private static final GenericContainer<?> REDIS =
+            new GenericContainer<>("redis:7.4").withExposedPorts(6379)
+                    .withCommand("redis-server", "--requirepass", REDIS_TEST_PASSWORD);
 
     /** 测试持有的原始主密钥字节；正常结束与异常启动均清零。 */
     private static final byte[] MASTER_KEY = Base64.getDecoder()
@@ -130,13 +129,10 @@ class ProjectAppAuthFlowIntegrationTest {
             if (EXTERNAL_JDBC_URL == null) {
                 MYSQL.start();
             }
-            ORDER_REDIS.start();
-            Config redisConfig = new Config();
-            redisConfig.useSingleServer().setAddress(
-                    "redis://" + ORDER_REDIS.getHost() + ":" + ORDER_REDIS.getMappedPort(6379));
-            orderRedisClient = Redisson.create(redisConfig);
+            REDIS.start();
             server = new SpringApplicationBuilder(SupplyChainServerApplication.class, IdentityKeyTestConfiguration.class)
-                    // 完整进程只扫描生产组件，不让其它测试的裸@Configuration污染本门禁。
+                    // 与StandardProjectHttpClosureIntegrationTest一致，只自动扫描生产组件；
+                    // 本类显式提供的身份端口仍装配，不扫描其它测试中的mock和重复Controller。
                     .initializers(context -> context.getBeanFactory().registerSingleton("authFixtureTypeExcludeFilter",
                             new org.springframework.boot.context.TypeExcludeFilter() {
                                 @Override
@@ -643,7 +639,8 @@ class ProjectAppAuthFlowIntegrationTest {
     /**
      * 高优先级启动参数隔离本机 local profile 与固定端口，同时禁用本门禁无关的注册中心、监控、
      * 文档、定时器、Outbox、渠道 RPC 及本门禁不覆盖的租户子系统。项目认证 nonce 使用 MySQL，
-     * 订单编号装配则使用真实隔离 Redis，不伪造客户端或关闭生产缺依赖门禁。
+     * 发号依赖使用本类独占的真实Redis，不伪造Redis Bean；nonce仍存MySQL。
+     * 数据源、Redis地址及主密钥不能被application-local覆盖。
      * 详见 {@code docs/superpowers/specs/2026-08-23-project-app-auth-design.md#9-测试门禁}。
      */
     private static String[] commandLineArguments() {
@@ -658,15 +655,13 @@ class ProjectAppAuthFlowIntegrationTest {
                 "--spring.cloud.nacos.config.import-check.enabled=false",
                 "--spring.boot.admin.client.enabled=false",
                 "--aifuli.tenant.enable=false",
-                "--aifuli.supply-chain.order-no.env=test",
-                "--aifuli.supply-chain.order-no.scope=project-app-auth",
                 "--spring.data.redis.repositories.enabled=false",
-                "--spring.autoconfigure.exclude="
-                        + "org.redisson.spring.starter.RedissonAutoConfigurationV2,"
-                        + "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,"
-                        + "org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration,"
-                        + "com.aifuli.framework.redis.config.AifuliRedisAutoConfiguration,"
-                        + "com.aifuli.framework.redis.config.AifuliCacheAutoConfiguration",
+                "--spring.data.redis.host=" + REDIS.getHost(),
+                "--spring.data.redis.port=" + REDIS.getMappedPort(6379),
+                "--spring.data.redis.database=0",
+                "--spring.data.redis.password=" + REDIS_TEST_PASSWORD,
+                "--aifuli.supply-chain.order-no.env=test",
+                "--aifuli.supply-chain.order-no.scope=project-app-auth-it",
                 "--springdoc.api-docs.enabled=false",
                 "--springdoc.swagger-ui.enabled=false",
                 "--knife4j.enable=false",
@@ -701,15 +696,6 @@ class ProjectAppAuthFlowIntegrationTest {
      */
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     static class IdentityKeyTestConfiguration {
-        /**
-         * 仅为完整应用的生产发号配置提供真实隔离客户端；资源由本类统一回收。
-         * 设计见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#104-t00基线收口修订2026-10-16。
-         */
-        @org.springframework.context.annotation.Bean(destroyMethod = "")
-        RedissonClient orderNoRedisClient() {
-            return orderRedisClient;
-        }
-
         @org.springframework.context.annotation.Bean
         com.aifuli.module.supplychain.infrastructure.security.RechargeFrequencyIdentityKeyProvider
                 testRechargeFrequencyIdentityKeyProvider() {
@@ -747,17 +733,7 @@ class ProjectAppAuthFlowIntegrationTest {
             firstFailure = appendCleanupFailure(firstFailure, failure);
         }
         try {
-            if (orderRedisClient != null) {
-                orderRedisClient.shutdown();
-                orderRedisClient = null;
-            }
-        } catch (Throwable failure) {
-            firstFailure = appendCleanupFailure(firstFailure, failure);
-        }
-        try {
-            if (ORDER_REDIS.isRunning()) {
-                ORDER_REDIS.stop();
-            }
+            if (REDIS.isRunning()) REDIS.stop();
         } catch (Throwable failure) {
             firstFailure = appendCleanupFailure(firstFailure, failure);
         }

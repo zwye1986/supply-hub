@@ -17,6 +17,9 @@ import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProductDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BrandDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
@@ -66,12 +69,18 @@ import java.util.stream.Collectors;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PROFILE_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_DISABLED;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_TYPE_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PROJECT_BUYER_MISMATCH;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PRODUCT_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SPU_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_CODE_REQUIRED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_NOT_FOUND;
 
 /**
- * 商品中心 SPU 聚合查询。
+ * 商品中心 SPU 聚合查询及路由配置所需的SKU目录与当前商品投影。
  * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#41-平台商品管理productadmincontroller}。
  */
 
@@ -80,8 +89,14 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @RequiredArgsConstructor
 public class ProductCatalogQueryService {
 
+    private static final int ROUTING_DEFAULT_PAGE_SIZE = 20;
+    private static final String ROUTING_CATALOG_MISMATCH_REASON = "CATALOG_MISMATCH";
+
     @Resource
     private SuggestedSalePriceResolver suggestedSalePriceResolver;
+
+    @Resource
+    private BuyerProjectMapper buyerProjectMapper;
 
     private final PlatformSpuMapper spuMapper;
     private final PlatformSkuMapper skuMapper;
@@ -99,6 +114,177 @@ public class ProductCatalogQueryService {
     private final SupplierOfferEligibilityService eligibilityService;
     private final SupplierSupplyScopeMapper scopeMapper;
     private final ProductCategoryCoverageService categoryCoverageService;
+
+    /**
+     * 路由SKU目录选品：批量解析引用，同维并集、跨维交集在数据库分页前完成。
+     * 不依赖活动路由版本，也不把库存或当前建议价可用性作为配置资格。
+     * 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#5-sku-查询与校验实现。
+     */
+    public PageResult<RoutingProductView> routingProductOptions(RoutingProductQuery query) {
+        RoutingCatalogScope scope = resolveRoutingCatalogScope(query);
+        String keyword = hasText(query.keyword()) ? query.keyword().trim() : null;
+        int pageNo = query.pageNo() == null ? 1 : query.pageNo();
+        int pageSize = query.pageSize() == null ? ROUTING_DEFAULT_PAGE_SIZE : query.pageSize();
+        long total = skuMapper.countRoutingOptions(scope.buyerIds(), scope.projectIds(), scope.productTypes(), keyword);
+        if (total == 0) return new PageResult<>(List.of(), total);
+        List<Long> ids = skuMapper.selectRoutingOptionIds(scope.buyerIds(), scope.projectIds(), scope.productTypes(), keyword,
+                (long) (pageNo - 1) * pageSize, pageSize);
+        if (ids.isEmpty()) return new PageResult<>(List.of(), total);
+        Map<Long, PlatformSkuDO> skus = skuMapper.selectBatchIds(ids).stream()
+                .collect(Collectors.toMap(PlatformSkuDO::getId, s -> s));
+        List<PlatformSkuDO> ordered = ids.stream().map(skus::get).filter(Objects::nonNull).toList();
+        return new PageResult<>(routingProductViews(ordered.stream().map(PlatformSkuDO::getSkuCode).toList(), ordered), total);
+    }
+
+    /**
+     * 批量核对保存/发布的SKU及当前目录范围，不受候选分页、库存、建议价或SPU启用状态影响。
+     * skuCodes由外层完成trim、去重与非空校验；retainedSkuCodes仅接受同ruleCode可信已发布前驱的集合，
+     * 只豁免下架SKU的新增限制，不豁免目录/类型或父SPU可用性；失败按提交顺序报告首个编码及原因。
+     * 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#52-请求和跨时间校验边界。
+     */
+    public void validateRoutingProducts(List<String> skuCodes, List<String> retainedSkuCodes, RoutingProductQuery query) {
+        RoutingCatalogScope scope = resolveRoutingCatalogScope(query);
+        List<PlatformSkuDO> skus = skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
+                .in(PlatformSkuDO::getSkuCode, skuCodes));
+        Map<String, PlatformSkuDO> byCode = skus.stream().collect(Collectors.toMap(PlatformSkuDO::getSkuCode, s -> s));
+        List<Long> spuIds = skus.stream().map(PlatformSkuDO::getSpuId).filter(Objects::nonNull).distinct().toList();
+        Map<Long, PlatformSpuDO> spus = spuIds.isEmpty() ? Map.of() : spuMapper.selectBatchIds(spuIds).stream()
+                .collect(Collectors.toMap(PlatformSpuDO::getId, p -> p));
+        Set<String> matching = new HashSet<>(skuMapper.selectRoutingMatchingCodes(skuCodes,
+                scope.buyerIds(), scope.projectIds(), scope.productTypes()));
+        Set<String> retained = new HashSet<>(retainedSkuCodes);
+        for (String code : skuCodes) {
+            PlatformSkuDO sku = byCode.get(code);
+            if (sku == null) throw exception(ROUTING_RULE_PRODUCT_INVALID, code, RoutingProductUnavailableReason.SKU_MISSING);
+            PlatformSpuDO spu = sku.getSpuId() == null ? null : spus.get(sku.getSpuId());
+            if (spu == null || Objects.equals(spu.getStatus(), CatalogEntityStatus.ARCHIVED.getCode())) {
+                throw exception(ROUTING_RULE_PRODUCT_INVALID, code, RoutingProductUnavailableReason.SPU_UNAVAILABLE);
+            }
+            if (Objects.equals(sku.getStatus(), CatalogEntityStatus.DRAFT.getCode())) {
+                throw exception(ROUTING_RULE_PRODUCT_INVALID, code, RoutingProductUnavailableReason.SKU_DRAFT);
+            }
+            if (Objects.equals(sku.getStatus(), CatalogEntityStatus.ARCHIVED.getCode())) {
+                throw exception(ROUTING_RULE_PRODUCT_INVALID, code, RoutingProductUnavailableReason.SKU_ARCHIVED);
+            }
+            if (!Objects.equals(sku.getStatus(), CatalogEntityStatus.ACTIVE.getCode())
+                    && !(Objects.equals(sku.getStatus(), CatalogEntityStatus.INACTIVE.getCode()) && retained.contains(code))) {
+                throw exception(ROUTING_RULE_PRODUCT_INVALID, code, RoutingProductUnavailableReason.SKU_INACTIVE);
+            }
+            if (!matching.contains(code)) {
+                throw exception(ROUTING_RULE_PRODUCT_INVALID, code, ROUTING_CATALOG_MISMATCH_REASON);
+            }
+        }
+    }
+
+    private record RoutingCatalogScope(List<Long> buyerIds, List<Long> projectIds, List<String> productTypes) { }
+
+    /** 候选与保存共用引用解析，避免空目录误作未筛选或两条路径的归属校验漂移。 */
+    private RoutingCatalogScope resolveRoutingCatalogScope(RoutingProductQuery query) {
+        List<String> buyerCodes = normalizeRoutingCodes(query.distributorCodes());
+        List<String> projectCodes = normalizeRoutingCodes(query.projectCodes());
+        List<String> types = normalizeRoutingCodes(query.productTypeCodes());
+        List<BuyerDO> buyers = buyerCodes.isEmpty() ? List.of() : buyerMapper.selectList(
+                new LambdaQueryWrapper<BuyerDO>().in(BuyerDO::getBuyerCode, buyerCodes));
+        Map<String, BuyerDO> buyersByCode = buyers.stream().collect(Collectors.toMap(BuyerDO::getBuyerCode, b -> b));
+        for (String code : buyerCodes) {
+            BuyerDO buyer = buyersByCode.get(code);
+            if (buyer == null) throw exception(BUYER_NOT_FOUND);
+            if (buyer.getStatus() == null || buyer.getStatus() != BuyerStatus.ACTIVE.getCode()) {
+                throw exception(BUYER_DISABLED);
+            }
+        }
+        List<Long> buyerIds = buyers.stream().map(BuyerDO::getId).toList();
+        List<BuyerProjectDO> projects = projectCodes.isEmpty() ? List.of() : buyerProjectMapper.selectList(
+                new LambdaQueryWrapper<BuyerProjectDO>().in(BuyerProjectDO::getProjectCode, projectCodes));
+        Set<String> foundProjects = projects.stream().map(BuyerProjectDO::getProjectCode).collect(Collectors.toSet());
+        for (String code : projectCodes) {
+            if (!foundProjects.contains(code)) throw exception(PROJECT_NOT_FOUND);
+        }
+        for (BuyerProjectDO project : projects) {
+            if (!buyerIds.isEmpty() && !buyerIds.contains(project.getBuyerId())) {
+                throw exception(ROUTING_RULE_PROJECT_BUYER_MISMATCH);
+            }
+        }
+        if (!types.isEmpty()) {
+            Set<String> foundTypes = typeMapper.selectList(new LambdaQueryWrapper<ProductTypeDO>()
+                    .in(ProductTypeDO::getTypeCode, types)).stream().map(ProductTypeDO::getTypeCode)
+                    .collect(Collectors.toSet());
+            for (String code : types) {
+                if (!foundTypes.contains(code)) throw exception(PRODUCT_TYPE_NOT_FOUND);
+            }
+        }
+        return new RoutingCatalogScope(buyerIds, projects.stream().map(BuyerProjectDO::getId).toList(), types);
+    }
+
+    /**
+     * 已配置身份按调用方顺序批量投影；不套候选状态过滤，缺失编码保留占位。
+     * 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#43-get-routing-rulesrulecodeproducts。
+     */
+    public List<RoutingProductView> routingProducts(List<String> skuCodes) {
+        if (skuCodes.isEmpty()) return List.of();
+        return routingProductViews(skuCodes, skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
+                .in(PlatformSkuDO::getSkuCode, skuCodes)));
+    }
+
+    private List<RoutingProductView> routingProductViews(List<String> codes, List<PlatformSkuDO> skus) {
+        Map<String, PlatformSkuDO> byCode = skus.stream().collect(Collectors.toMap(PlatformSkuDO::getSkuCode, s -> s));
+        List<Long> spuIds = skus.stream().map(PlatformSkuDO::getSpuId).filter(Objects::nonNull).distinct().toList();
+        List<PlatformSpuDO> spus = spuIds.isEmpty() ? List.of() : spuMapper.selectBatchIds(spuIds);
+        Map<Long, PlatformSpuDO> byId = spus.stream().collect(Collectors.toMap(PlatformSpuDO::getId, p -> p));
+        Map<Long, String> brands = brandNames(spus.stream().map(PlatformSpuDO::getBrandId).toList());
+        Map<Long, String> categories = categoryNames(spus.stream().map(PlatformSpuDO::getPrimaryCategoryId).toList());
+        List<String> types = spus.stream().map(PlatformSpuDO::getProductType).filter(Objects::nonNull).distinct().toList();
+        Map<String, String> typeNames = types.isEmpty() ? Map.of() : typeMapper.selectList(
+                new LambdaQueryWrapper<ProductTypeDO>().in(ProductTypeDO::getTypeCode, types)).stream()
+                .collect(Collectors.toMap(ProductTypeDO::getTypeCode, ProductTypeDO::getTypeName));
+        Map<Long, Resolution> prices = skus.isEmpty() ? Map.of() : resolveSuggestedPrices(skus, databaseClock.now());
+        return codes.stream().map(code -> {
+            PlatformSkuDO sku = byCode.get(code);
+            if (sku == null) return new RoutingProductView(code, null, null, null, null, null, null, null,
+                    null, null, null, null, null, null, null, null, null, null, RoutingProductUnavailableReason.SKU_MISSING);
+            PlatformSpuDO spu = sku.getSpuId() == null ? null : byId.get(sku.getSpuId());
+            Resolution price = prices.get(sku.getId());
+            RoutingProductUnavailableReason reason = null;
+            if (spu == null || Objects.equals(spu.getStatus(), CatalogEntityStatus.ARCHIVED.getCode())) {
+                reason = RoutingProductUnavailableReason.SPU_UNAVAILABLE;
+            } else if (Objects.equals(sku.getStatus(), CatalogEntityStatus.DRAFT.getCode())) {
+                reason = RoutingProductUnavailableReason.SKU_DRAFT;
+            } else if (Objects.equals(sku.getStatus(), CatalogEntityStatus.INACTIVE.getCode())) {
+                reason = RoutingProductUnavailableReason.SKU_INACTIVE;
+            } else if (Objects.equals(sku.getStatus(), CatalogEntityStatus.ARCHIVED.getCode())) {
+                reason = RoutingProductUnavailableReason.SKU_ARCHIVED;
+            }
+            return new RoutingProductView(code, sku.getSkuName(), spu == null ? null : spu.getSpuCode(),
+                    spu == null ? null : spu.getSpuName(), spu == null ? null : spu.getCoverUrl(),
+                    spu == null ? null : spu.getProductType(), spu == null || spu.getProductType() == null ? null
+                    : typeNames.getOrDefault(spu.getProductType(), spu.getProductType()),
+                    spu == null || spu.getPrimaryCategoryId() == null ? null : categories.get(spu.getPrimaryCategoryId()),
+                    spu == null || spu.getBrandId() == null ? null : brands.get(spu.getBrandId()), sku.getMarketPrice(),
+                    price.amountCents(), toSuggestedSalePriceRuleView(price.normalizedRule()), price.status().name(),
+                    price.unavailableReason(), sku.getSkuInventory() == null ? 0L : sku.getSkuInventory(),
+                    sku.getFulfillmentType(), resolveFulfillmentTypeDisplay(sku.getFulfillmentType()), sku.getStatus(), reason);
+        }).toList();
+    }
+
+    private static List<String> normalizeRoutingCodes(List<String> codes) {
+        return codes == null ? List.of() : codes.stream().filter(Objects::nonNull).map(String::trim)
+                .filter(ProductCatalogQueryService::hasText).distinct().toList();
+    }
+
+    /** 路由目录维度筛选；重复键trim后去重，不额外限制项目管理状态。 */
+    public record RoutingProductQuery(List<String> distributorCodes, List<String> projectCodes,
+                                      List<String> productTypeCodes, String keyword, Integer pageNo, Integer pageSize) { }
+
+    /** 已配置商品占位原因；与建议价不可用原因独立。 */
+    public enum RoutingProductUnavailableReason { SKU_DRAFT, SKU_INACTIVE, SKU_ARCHIVED, SKU_MISSING, SPU_UNAVAILABLE }
+
+    /** 路由商品当前投影；金额单位CNY分，库存为平台SKU录入库存，缺失字段不伪造默认值。 */
+    public record RoutingProductView(String skuCode, String skuName, String spuCode, String spuName,
+            String coverUrl, String productType, String productTypeName, String primaryCategoryName, String brandName,
+            Long marketPrice, Long suggestedSalePrice, SuggestedSalePriceRuleView suggestedSalePriceRule,
+            String suggestedSalePriceStatus, String suggestedSalePriceUnavailableReason, Long totalInventory,
+            String fulfillmentType, String fulfillmentTypeDisplay,
+            @JsonFormat(shape = JsonFormat.Shape.STRING) Short status, RoutingProductUnavailableReason unavailableReason) { }
 
     public PageResult<SpuListItem> page(SpuPageQuery query) {
         TabFilter tab = resolveTab(query.tabCode());
@@ -137,9 +323,10 @@ public class ProductCatalogQueryService {
         ProductCategoryDO category = spu.getPrimaryCategoryId() == null ? null
                 : categoryMapper.selectById(spu.getPrimaryCategoryId());
         List<PlatformSkuDO> detailSkus = skus(List.of(spu.getId()), null);
+        List<Long> skuIds = detailSkus.stream().map(PlatformSkuDO::getId).toList();
+        Map<Long, List<SupplierSimpleInfo>> suppliers = suppliersBySkuIds(skuIds);
         LocalDateTime now = databaseClock.now();
-        Map<Long, Long> supplyPrices = eligibilityService.resolveMinimumSupplyPrices(
-                detailSkus.stream().map(PlatformSkuDO::getId).toList(), now);
+        Map<Long, Long> supplyPrices = eligibilityService.resolveMinimumSupplyPrices(skuIds, now);
         Map<Long, Resolution> suggestedPrices = resolveSuggestedPrices(detailSkus, now);
         List<SkuDetail> skus = detailSkus.stream()
                 .map(sku -> new SkuDetail(sku.getSkuCode(), sku.getSkuName(), sku.getMainImageUrl(),
@@ -154,7 +341,8 @@ public class ProductCatalogQueryService {
                         sku.getSkuInventory(),
                         sku.getTargetSchemaCode(), sku.getTargetSchemaVersion(),
                         sku.getResultSchemaCode(), sku.getResultSchemaVersion(), sku.getStatus(),
-                        sellabilityService.isSellable(sku, spu), supplyPrices.get(sku.getId()), suggestedPrices.get(sku.getId())))
+                        sellabilityService.isSellable(sku, spu), supplyPrices.get(sku.getId()),
+                        suppliers.getOrDefault(sku.getId(), List.of()), suggestedPrices.get(sku.getId())))
                 .toList();
         SkuDetail firstSku = skus.isEmpty() ? null : skus.getFirst();
         return new SpuDetail(spu.getSpuCode(), spu.getCodeScopeNo(), spu.getSpuName(), spu.getSubtitle(), spu.getBrandId(),
@@ -173,6 +361,38 @@ public class ProductCatalogQueryService {
                 firstSku == null ? null : firstSku.phoneBindLimitPeriod(),
                 firstSku == null ? null : firstSku.phoneBindLimitQuantity(),
                 skus, spu.getCreatedAt(), spu.getUpdatedAt());
+    }
+
+    /**
+     * 列表与详情共用的 SKU 合作供应商投影，批量读取避免逐规格查库。
+     * 未退役 Offer 证明合作关系，不要求其已生效或已有履约版本；供货价另走既有解析。
+     * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#412-spu-详情查询get-supply-chainproductsspusspucode}。
+     */
+    private Map<Long, List<SupplierSimpleInfo>> suppliersBySkuIds(List<Long> skuIds) {
+        if (skuIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<SupplierOfferDO> offers = offerMapper.selectList(new LambdaQueryWrapper<SupplierOfferDO>()
+                .in(SupplierOfferDO::getPlatformSkuId, skuIds)
+                .ne(SupplierOfferDO::getStatus, OfferStatus.RETIRED.getCode()));
+        List<Long> supplierIds = offers.stream().map(SupplierOfferDO::getSupplierId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (supplierIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<Long, SupplierDO> activeSuppliers = supplierMapper.selectBatchIds(supplierIds).stream()
+                .filter(supplier -> supplier.getStatus() != null
+                        && supplier.getStatus() == SupplierStatus.ACTIVE.getCode())
+                .collect(Collectors.toMap(SupplierDO::getId, supplier -> supplier, (a, b) -> a));
+        Map<Long, List<SupplierSimpleInfo>> result = new HashMap<>();
+        for (SupplierOfferDO offer : offers) {
+            SupplierDO supplier = offer.getSupplierId() == null ? null : activeSuppliers.get(offer.getSupplierId());
+            if (supplier != null) {
+                result.computeIfAbsent(offer.getPlatformSkuId(), ignored -> new ArrayList<>())
+                        .add(new SupplierSimpleInfo(supplier.getSupplierCode(), supplier.getSupplierName()));
+            }
+        }
+        return result;
     }
 
     /**
@@ -431,6 +651,8 @@ public class ProductCatalogQueryService {
             @Schema(description = "SKU管理状态：0草稿，10启用，20停用；字典值以字符串返回", type = "string") Short status,
             @Schema(description = "SPU与SKU均启用时为true") boolean effectiveSellable,
             @Schema(description = "当前最低有效供货价，单位CNY分；没有有效供给时为空，0是有效价格") Long supplyPrice,
+            @Schema(description = "正常状态供应商列表；关联该SKU的未退役Offer，无符合条件的供应商时为空数组",
+                    accessMode = Schema.AccessMode.READ_ONLY) List<SupplierSimpleInfo> suppliers,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
@@ -617,8 +839,8 @@ public class ProductCatalogQueryService {
                         w.or().in(PlatformSpuDO::getId, keywordMatchedSpuIds);
                     }
                 })
-                .orderByDesc(PlatformSpuDO::getUpdatedAt)
-                .orderByDesc(PlatformSpuDO::getId);
+                .orderByAsc(PlatformSpuDO::getSpuCode)
+                .orderByAsc(PlatformSpuDO::getId);
 
         PageParam param = new PageParam();
         param.setPageNo(query.pageNo() == null ? 1 : query.pageNo());
@@ -648,34 +870,12 @@ public class ProductCatalogQueryService {
 
         List<PlatformSkuDO> skus = skuMapper.selectList(managementSkuFilter(query, fulfillmentType)
                 .in(PlatformSkuDO::getSpuId, spuIds)
+                .orderByAsc(PlatformSkuDO::getSkuCode)
                 .orderByAsc(PlatformSkuDO::getId));
         Map<Long, List<PlatformSkuDO>> spuSkuMap = skus.stream().collect(Collectors.groupingBy(PlatformSkuDO::getSpuId));
 
         List<Long> skuIds = skus.stream().map(PlatformSkuDO::getId).filter(Objects::nonNull).toList();
-        Map<Long, List<SupplierOfferDO>> skuOfferMap = Collections.emptyMap();
-        Map<Long, SupplierDO> supplierMap = Collections.emptyMap();
-        if (!skuIds.isEmpty()) {
-            List<SupplierOfferDO> offers = offerMapper.selectList(new LambdaQueryWrapper<SupplierOfferDO>()
-                    .in(SupplierOfferDO::getPlatformSkuId, skuIds)
-                    .ne(SupplierOfferDO::getStatus, (short) 90));
-            List<Long> supplierIds = offers.stream().map(SupplierOfferDO::getSupplierId).filter(Objects::nonNull).distinct().toList();
-            if (!supplierIds.isEmpty()) {
-                supplierMap = supplierMapper.selectBatchIds(supplierIds).stream()
-                        .filter(supplier -> supplier.getStatus() != null
-                                && supplier.getStatus() == SupplierStatus.ACTIVE.getCode())
-                        .collect(Collectors.toMap(SupplierDO::getId, s -> s, (a, b) -> a));
-            }
-
-            Map<Long, SupplierDO> activeSupplierMap = supplierMap;
-            List<SupplierOfferDO> activeSupplierOffers = offers.stream()
-                    .filter(offer -> offer.getSupplierId() != null
-                            && activeSupplierMap.containsKey(offer.getSupplierId()))
-                    .toList();
-            skuOfferMap = activeSupplierOffers.stream()
-                    .collect(Collectors.groupingBy(SupplierOfferDO::getPlatformSkuId));
-
-
-        }
+        Map<Long, List<SupplierSimpleInfo>> suppliersBySku = suppliersBySkuIds(skuIds);
 
         // 5. 组装结果
         Map<Long, Long> minimumPrices = eligibilityService.resolveMinimumSupplyPrices(skuIds, now);
@@ -698,16 +898,8 @@ public class ProductCatalogQueryService {
                 if (keyword != null && !spuKeywordHit && !keywordMatch.skuIds().contains(sku.getId())) {
                     continue;
                 }
-                List<SupplierOfferDO> skuOffers = skuOfferMap.getOrDefault(sku.getId(), List.of());
                 Long minSupplyPrice = minimumPrices.get(sku.getId());
-                List<SupplierSimpleInfo> suppliers = new ArrayList<>();
-                for (SupplierOfferDO offer : skuOffers) {
-                    SupplierDO s = offer.getSupplierId() == null ? null : supplierMap.get(offer.getSupplierId());
-                    if (s != null) {
-                        suppliers.add(new SupplierSimpleInfo(s.getSupplierCode(), s.getSupplierName()));
-                    }
-
-                }
+                List<SupplierSimpleInfo> suppliers = suppliersBySku.getOrDefault(sku.getId(), List.of());
 
                 Long supplyPriceExclusive = null;
                 Long taxAmount = null;

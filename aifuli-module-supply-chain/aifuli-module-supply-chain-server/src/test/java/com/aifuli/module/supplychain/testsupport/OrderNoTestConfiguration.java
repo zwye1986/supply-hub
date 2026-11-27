@@ -22,10 +22,11 @@ public class OrderNoTestConfiguration {
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
 
     public static PreparedOrderNumbers numbers() {
-        int first = SEQUENCE.addAndGet(2) - 1;
+        int first = SEQUENCE.addAndGet(3) - 2;
         return new PreparedOrderNumbers(
                 String.format(java.util.Locale.ROOT, "2026101312000000%08d", first),
-                String.format(java.util.Locale.ROOT, "2026101312000000%08d", first + 1));
+                String.format(java.util.Locale.ROOT, "2026101312000000%08d", first + 1),
+                String.format(java.util.Locale.ROOT, "BO_2026101312000000%08d", first + 2));
     }
 
     @Bean

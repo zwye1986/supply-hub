@@ -26,12 +26,13 @@
 
 管理端网关原 `/admin-api/supply-chain/**` 路由及登录安全链不变，新增资源：
 
+- `POST /supply-chain/orders/entry/projects/order-numbers`：无正文，沿用订单录入权限，返回 `CommonResult<String>` 的 `PO_` +24位数字。仅预分配身份，不建单、不冻结资金；未使用号码不回收。详见 `2026-11-13-order-number-prefix-design.md#3-管理端独立预分配-po`。
 - `GET /supply-chain/orders/entry/projects?projectName=&pageNo=1&pageSize=20`：按名称搜索 ACTIVE 项目分页。返回既有项目分页字段供名称、分销商与结算方展示，不返回凭证。前端有分页控件，不截断候选为第一页。
 - `GET /supply-chain/orders/entry/projects/{projectCode}/products?pageNo=1&pageSize=20`：检查当前项目及标准商品能力，返回该项目未移除商品的既有分页；追加 SKU 的 `targetSchemaCode`、`targetSchemaVersion` 展示字段。候选出现不代表当前可售；最终订单仍执行现有准入。
 - `POST /supply-chain/orders/entry/projects/{projectCode}`：原始 JSON 正文使用既有 `parseCreateV2` 严格闭包解析，拒绝 query string、未知字段、重复键、尾随 JSON、类型转换及数量非1。支持 `buyerOrderNo`、`platformSkuCode`、`quantity`、`target`、可选 `previousReceiptVersion`；不接收买方身份、价格、供应商或凭证。
 
 ```json
-{"buyerOrderNo":"ADMIN_20261014_001","platformSkuCode":"SKU_CARD","quantity":1,"target":{"deliveryMode":"BUYER_ASSET_QUERY"}}
+{"buyerOrderNo":"PO_202611131018396100000003","platformSkuCode":"SKU_CARD","quantity":1,"target":{"deliveryMode":"BUYER_ASSET_QUERY"}}
 ```
 
 响应为原 `CommonResult<ProjectStandardOrderCreateRespDTO>`，包含回执状态、版本、拒绝原因、订单号和幂等回放标记。请求异常沿现有全局安全异常处理，不重复打印堆栈。
@@ -42,7 +43,7 @@
 
 平台订单筛选区增加受权限控制的“录入订单”，打开现有 Element Plus 风格弹窗。项目按名称搜索并翻页；显示归属分销商、结算方；商品限当前项目并支持分页选择，名称与 SKU 码并列展示。
 
-项目订单号打开弹窗时使用浏览器 UUID 生成 `ADMIN_` 前缀值，可修改、可重新生成；提交或网络失败后不自动换号，不因刷新产生第二单。切换项目清空商品、账号及回执；候选异步返回以当前项目/请求序号裁决，旧响应不能覆盖新项目。
+项目订单号打开弹窗时通过后端专用接口生成 `PO_` +24位数字，可修改、可重新生成；不再由浏览器生成 ADMIN UUID。接口、取号中禁用及迟到响应保护见 `2026-11-13-order-number-prefix-design.md#3-管理端独立预分配-po`。提交或网络失败后不自动换号，不因刷新产生第二单。切换项目清空商品、账号及回执；候选异步返回以当前项目/请求序号裁决，旧响应不能覆盖新项目。历史 ADMIN 编号继续查询与回放。
 
 数量只读1。VOUCHER_DELIVERY_TARGET 自动发送 BUYER_ASSET_QUERY，无账号输入；DIRECT_RECHARGE_TARGET 与 ACCOUNT_BOUND_BENEFIT_TARGET 展示 MOBILE/EXTERNAL_ACCOUNT 类型和账号输入。Schema 版本仅支持1。提交前明确确认“真实资金预留与供应商履约”，取消不发请求；提交期间禁止重复点击或关闭。
 

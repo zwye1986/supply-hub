@@ -73,9 +73,13 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_std_routing_rule", "sc_std_routing_rule_scope", "sc_std_routing_candidate",
                         "sc_supplier_sku_daily_quota", "sc_recharge_frequency_queue",
                         "sc_recharge_frequency_entry", "sc_recharge_frequency_action_audit",
-                        "sc_order_no_sequence", "sc_order_no_segment", "sc_fulfillment_case_action")
+                        "sc_order_no_sequence", "sc_order_no_segment", "sc_fulfillment_case_action",
+                        "sc_movie_pricing_template", "sc_movie_pricing_template_version",
+                        "sc_movie_pricing_expression_rule", "sc_movie_project_pricing",
+                        "sc_movie_project_pricing_version")
                 .doesNotContain("sc_inventory_asset", "sc_supply_reservation",
-                        "sc_standard_product_routing_rule", "sc_standard_product_routing_candidate");
+                        "sc_standard_product_routing_rule", "sc_standard_product_routing_candidate",
+                        "sc_movie_pricing_rule");
         assertThat(firstStartup.columnNames())
                 .contains("sc_sensitive_access_audit.project_id",
                         "sc_sensitive_access_audit.order_no",
@@ -125,6 +129,10 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supplier_routing_policy.stability_weight",
                         "sc_supplier_routing_policy.price_weight",
                         "sc_supplier_routing_policy.timeliness_weight",
+                        "sc_supplier_routing_policy_version.stability_weight",
+                        "sc_supplier_routing_policy_version.price_weight",
+                        "sc_supplier_routing_policy_version.timeliness_weight",
+                        "sc_std_routing_rule.product_mode",
                         "sc_supply_chain_order.project_code_snapshot",
                         "sc_supply_chain_order.project_name_snapshot",
                         "sc_std_routing_rule.rule_code",
@@ -182,7 +190,14 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_fulfillment_operation.side_effect_free",
                         "sc_fulfillment_case_action.request_fingerprint",
                         "sc_buyer_project.settlement_buyer_id",
-                        "sc_fulfillment_request.settlement_buyer_id")
+                        "sc_fulfillment_request.settlement_buyer_id",
+                        "sc_fulfillment_case_action.target_b_order_id",
+                        "sc_fulfillment_case_action.target_operation_no",
+                        "sc_fulfillment_case_action.target_routing_round_id",
+                        "sc_fulfillment_case_action.resolution_source",
+                        "sc_fulfillment_case_action.resolution_snapshot_schema_version",
+                        "sc_fulfillment_case_action.resolution_snapshot_json",
+                        "sc_fulfillment_case_action.completed_at")
                 .doesNotContain("sc_standard_pricing_quote.buyer_user_id",
                         "sc_fulfillment_acceptance_receipt.buyer_user_id",
                         "sc_fulfillment_asset.buyer_user_id");
@@ -193,12 +208,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 065/066/067分别新增号段、异常命令证据、独立结算方；不把文件末号当作变更集总数。
-        // 基线核对见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#104-t00基线收口修订2026-10-16。
-        // 合并dev与当前分支全部独立ID，再追加072注释对齐；累计77个。
-        // 设计：docs/superpowers/specs/2026-10-18-single-step-merchant-quota-design.md#5-数据结构与归属。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(77L);
-        assertThat(firstStartup.tableNames()).contains("sc_supplier_merchant_quota", "sc_supplier_merchant_call_lease", "sc_single_step_capacity_wait", "sc_supplier_merchant_quota_audit");
+        // 按完整 ID 统计 dev 迁移及四项额度分支迁移。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(82L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -223,7 +234,14 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supply_chain_order.uk_sc_order_project_key",
                         "sc_supply_chain_order.uk_sc_order_legacy_key",
                         "sc_supplier_merchant_quota.uk_sc_merchant_quota_identity",
-                        "sc_supplier_merchant_call_lease.uk_sc_merchant_call_operation");
+                        "sc_supplier_merchant_call_lease.uk_sc_merchant_call_operation",
+                        "sc_movie_pricing_template.uk_sc_movie_pricing_template_code",
+                        "sc_movie_pricing_template.uk_sc_movie_pricing_template_scope",
+                        "sc_movie_pricing_template_version.uk_sc_movie_pricing_version_no",
+                        "sc_movie_pricing_expression_rule.uk_sc_movie_expr_rule_code",
+                        "sc_movie_pricing_expression_rule.uk_sc_movie_expr_rule_priority",
+                        "sc_movie_project_pricing.uk_sc_movie_project_pricing_listing",
+                        "sc_movie_project_pricing_version.uk_sc_movie_project_pricing_version_no");
         assertThat(firstStartup.indexes())
                 .contains("sc_buyer.idx_sc_buyer_parent_created",
                         "sc_product_category.idx_sc_category_product_type",
@@ -233,7 +251,8 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_recharge_frequency_entry.idx_sc_recharge_frequency_entry_head",
                         "sc_recharge_frequency_entry.idx_sc_recharge_frequency_entry_owner_time",
                         "sc_recharge_frequency_entry.idx_sc_recharge_frequency_entry_time",
-                        "sc_recharge_frequency_action_audit.idx_sc_recharge_frequency_action_queue_time");
+                        "sc_recharge_frequency_action_audit.idx_sc_recharge_frequency_action_queue_time",
+                        "sc_movie_project_pricing.idx_sc_movie_project_pricing_project_sku");
         assertThat(firstStartup.collations()).containsOnly("utf8mb4_0900_ai_ci");
         assertThat(firstStartup.importedKeys()).isEmpty();
         assertThat(firstStartup.duplicateChangeSets()).isEmpty();
@@ -282,15 +301,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(134L);
-                // dev建议价状态3列与当前额度9列合并，共323个DATETIME(3)。
+                        """)).isEqualTo(145L);
+                // 包括 dev 的票务、人工处置和商户额度的 9 个时间列。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(323L);
+                        """)).isEqualTo(357L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

@@ -255,10 +255,7 @@ class BuyerSelectionCatalogAdminIntegrationTest {
     }
 
     private void buildFixture() {
-        for (String table : List.of("sc_std_routing_rule_scope", "sc_std_routing_candidate", "sc_std_routing_rule",
-                "sc_supplier_routing_policy_version", "sc_supplier_routing_policy")) {
-            jdbc.update("DELETE FROM " + table);
-        }
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.resetPresetTimeline(jdbc);
         LocalDateTime now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
         String suffix = Long.toString(++sequence);
         buyerCode = context.getBean(BuyerCommandService.class).createBuyer(
@@ -304,13 +301,13 @@ class BuyerSelectionCatalogAdminIntegrationTest {
         BuyerProjectDO projectB = project("PB" + suffix);
         projectListingCodes = List.of(projectListing(projectA, now), projectListing(projectB, now));
         publishRules(List.of(new RoutingPolicyPublicationService.RuleDraft("RA" + suffix, "RA" + suffix,
-                "FIXED", supplier.getSupplierCode(), "ALL", List.of(), "SPECIFIED",
+                "FIXED", supplier.getSupplierCode(), "SPECIFIED", List.of(buyerCode), "SPECIFIED",
                 List.of(projectA.getProjectCode()), "SPECIFIED", List.of("EQUITY_PRODUCT"),
-                "ALL", List.of(), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of()),
+                "SPECIFIED", List.of(), "SPECIFIED", List.of(skuCode), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of()),
                 new RoutingPolicyPublicationService.RuleDraft("RB" + suffix, "RB" + suffix,
-                        "FIXED", supplier.getSupplierCode(), "ALL", List.of(), "SPECIFIED",
+                        "FIXED", supplier.getSupplierCode(), "SPECIFIED", List.of(buyerCode), "SPECIFIED",
                         List.of(projectB.getProjectCode()), "SPECIFIED", List.of("EQUITY_PRODUCT"),
-                        "ALL", List.of(), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of())));
+                        "SPECIFIED", List.of(), "SPECIFIED", List.of(skuCode), null, "STABLE", "PRICE", "COMPOSITE", 10, (short) 10, false, List.of())));
     }
 
     private BuyerProjectDO project(String code) {
@@ -391,15 +388,14 @@ class BuyerSelectionCatalogAdminIntegrationTest {
 
     private void publishRules(List<RoutingPolicyPublicationService.RuleDraft> rules) {
         RoutingPolicyPublicationService publicationService = context.getBean(RoutingPolicyPublicationService.class);
-        var draft = publicationService.createDraft(new RoutingPolicyPublicationService.CreateDraftCommand(
-                "ADMIN" + sequence, "编排策略", "V1", LocalDateTime.now().minusMinutes(1), null, rules, 1L, 40, 30, 30));
-        publicationService.publish(new RoutingPolicyPublicationService.PublishCommand(draft.policyVersionId(), 0L,
-                "编排夹具", 1L, "fixture", null, null));
+        com.aifuli.module.supplychain.testsupport.RoutingPolicyPresetFixture.publishSuccessor(
+                jdbc, publicationService, rules, jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
     }
 
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             AesGcmEnvelopeCrypto.class, ProductCatalogCommandService.class, ProductCenterTestConfiguration.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.SettlementPriceResolver.class,
             com.aifuli.module.supplychain.tradecore.account.application.BuyerAccountOpeningService.class,
             com.aifuli.module.supplychain.tradecore.ledger.application.AccountLedgerWriter.class,

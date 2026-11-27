@@ -22,7 +22,7 @@ import java.util.Map;
  * @param currency 供应商结算币种，一期固定CNY；旧路径为空
  * @param resolvedCredentialMaterial 新协议按声明键接管的受保护材料，关闭Ticket时擦除；旧路径为空
  */
-@Builder
+@Builder(toBuilder = true)
 @JsonSerialize(using = FulfillmentInternalOnlySerializer.class)
 public record OperationTicket(
         String operationNo,
@@ -57,7 +57,9 @@ public record OperationTicket(
         long executionGeneration,
         Long settlementUnitPriceMinorUnits,
         String currency,
-        ResolvedCredentialMaterial resolvedCredentialMaterial
+        ResolvedCredentialMaterial resolvedCredentialMaterial,
+        CardshopCredentialMaterial cardshopCredentialMaterial,
+        Long expectedSupplierSettlementAmount
 ) implements AutoCloseable {
     /** 旧30字段构造兼容入口；新协议材料与供价不从旧字段猜测。 */
     public OperationTicket(String operationNo, String bOrderNo, String billno, String externalOrderNo,
@@ -72,7 +74,7 @@ public record OperationTicket(
                 operationKind, adapterStepCode, sequenceNo, idempotencyKey, externalSkuCode, quantity, rechargeAccount,
                 targetSchemaCode, callbackUrl, baseUrl, merchantAccount, secretKey, timeoutSeconds, traceId,
                 checkpointPayload, extraParameters, credentialMaterial, connectTimeoutMs, readTimeoutMs,
-                credentialSetId, frozenCredentialItems, executionGeneration, null, null, null);
+                credentialSetId, frozenCredentialItems, executionGeneration, null, null, null, null, null);
     }
 
     /** 旧24字段构造兼容入口；毫秒值缺省由秒值补齐，不推断集材料。 */
@@ -162,6 +164,17 @@ public record OperationTicket(
             }
         }
         @Override public String toString() { return "CredentialMaterial[redacted]"; }
+    }
+
+    /** 卡管普通机构材料，不复用华昇私钥槽；设计见卡管聚合供应商接入详细设计§6.1。 */
+    @JsonSerialize(using = FulfillmentInternalOnlySerializer.class)
+    public record CardshopCredentialMaterial(String appSecret, String aesKey) {
+        public CardshopCredentialMaterial {
+            if (appSecret == null || appSecret.isBlank() || aesKey == null || !aesKey.matches("[\\x00-\\x7f]{16}")) {
+                throw new IllegalArgumentException("卡管机构材料不完整或AES格式错误");
+            }
+        }
+        @Override public String toString() { return "CardshopCredentialMaterial[redacted]"; }
     }
 
     @Override

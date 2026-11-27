@@ -114,6 +114,89 @@ class SupplierOfferLifecycleIntegrationTest {
     }
     SupplierOfferDO offer() { return offers.selectByNo(offerNo); }
     Long cost() { return eligibility.resolveMinimumSupplyPrices(List.of(1L),context.getBean(SupplyChainDatabaseClock.class).now()).get(1L); }
+
+    /**
+     * 真实 Offer 查询必须先按 SPU/SKU 编码全局排序再分页；创建时间、SKU 主键与编码顺序刻意交错。
+     * 保持按 Offer 计数、原供货范围筛选及历史悬空关联，不因排序改变可见性。
+     * 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#55-合作商品。
+     */
+    @Test void offerPageSortsSpuAndSkuCodesBeforeOfferPagination() {
+        var spus = context.getBean(PlatformSpuMapper.class);
+        var skus = context.getBean(PlatformSkuMapper.class);
+        var firstSpu = spus.selectById(1L);
+        firstSpu.setSpuCode("SPU_SORT_010");
+        spus.updateById(firstSpu);
+        firstSpu.setId(2L);
+        firstSpu.setSpuCode("SPU_SORT_020");
+        firstSpu.setProductType("MOVIE");
+        spus.insert(firstSpu);
+        var sku = skus.selectById(1L);
+        sku.setSkuCode("Z_SORT_002");
+        skus.updateById(sku);
+        sku.setId(2L);
+        sku.setSpuId(2L);
+        sku.setSkuCode("A_SORT_001");
+        skus.insert(sku);
+        sku.setId(3L);
+        sku.setSpuId(1L);
+        sku.setSkuCode("Z_SORT_001");
+        sku.setStatus(CatalogEntityStatus.ARCHIVED.getCode());
+        skus.insert(sku);
+        var firstOffer = offer();
+        firstOffer.setCreatedAt(now.minusDays(2));
+        offers.updateById(firstOffer);
+        for (int id : List.of(2, 3)) {
+            offers.insert(SupplierOfferDO.builder().id((long) id).offerNo("OFR_SORT_" + id)
+                    .offerCode("SORT_" + id).supplierId(1L).platformSkuId((long) id)
+                    .priceMode("FIXED").draftUnitPrice(9000L).commercialRevision(1L)
+                    .status(OfferStatus.PUBLISHED.getCode()).version(0L)
+                    .createdAt(id == 2 ? now : now.minusDays(1)).updatedAt(now).build());
+        }
+        var all = cooperative.page("SUP_1", null, null, null, 1, -1);
+        assertThat(all.getTotal()).isEqualTo(3);
+        assertThat(all.getList()).extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                .containsExactly("Z_SORT_001", "Z_SORT_002", "A_SORT_001");
+        for (int pageNo = 1; pageNo <= 3; pageNo++) {
+            var page = cooperative.page("SUP_1", null, null, null, pageNo, 1);
+            assertThat(page.getTotal()).isEqualTo(3);
+            assertThat(page.getList()).extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                    .containsExactly(List.of("Z_SORT_001", "Z_SORT_002", "A_SORT_001").get(pageNo - 1));
+        }
+        var split = cooperative.page("SUP_1", null, null, null, 2, 1);
+        assertThat(split.getList().getFirst().platformSpuCode()).isEqualTo("SPU_SORT_010");
+        var beyond = cooperative.page("SUP_1", null, null, null, 4, 1);
+        assertThat(beyond.getTotal()).isEqualTo(3);
+        assertThat(beyond.getList()).isEmpty();
+        var filtered = cooperative.page("SUP_1", "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", 1, 1);
+        assertThat(filtered.getTotal()).isEqualTo(2);
+        assertThat(filtered.getList()).extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                .containsExactly("Z_SORT_001");
+        assertThat(cooperative.page("SUP_1", null, "EQUITY_PRODUCT", null, 1, -1).getList())
+                .extracting(SupplierCooperativeProductService.OfferListItem::platformSkuCode)
+                .containsExactly("Z_SORT_001", "Z_SORT_002");
+        assertThat(cooperative.page("SUP_1", null, "NO_SUCH_TYPE", null, 1, 20).getTotal()).isZero();
+        jdbc.update("UPDATE sc_supplier_offer SET created_at='2099-01-01',updated_at='2099-01-01' WHERE id=2");
+        // 退役记录与其它供应商记录不得计入当前列表；缺失主数据则保留并按 NULL/主键兜底。
+        for (int id : List.of(4, 5, 6, 7)) {
+            offers.insert(SupplierOfferDO.builder().id((long) id).offerNo("OFR_SORT_" + id)
+                    .offerCode("SORT_" + id).supplierId(id == 7 ? 2L : 1L).platformSkuId(900L + id)
+                    .status(id == 6 ? OfferStatus.RETIRED.getCode() : OfferStatus.SUSPENDED.getCode())
+                    .version(0L).createdAt(now.plusDays(id)).updatedAt(now).build());
+        }
+        sku.setId(4L);
+        sku.setSpuId(999L);
+        sku.setSkuCode("MISSING_PARENT");
+        skus.insert(sku);
+        offers.insert(SupplierOfferDO.builder().id(8L).offerNo("OFR_SORT_8").offerCode("SORT_8")
+                .supplierId(1L).platformSkuId(4L).status(OfferStatus.SUSPENDED.getCode())
+                .version(0L).createdAt(now).updatedAt(now).build());
+        var withMissing = cooperative.page("SUP_1", null, null, null, 1, -1);
+        assertThat(withMissing.getTotal()).isEqualTo(6);
+        assertThat(withMissing.getList()).extracting(SupplierCooperativeProductService.OfferListItem::offerNo)
+                .containsExactly("OFR_SORT_4", "OFR_SORT_5", "OFR_SORT_8", "OFR_SORT_3", offerNo, "OFR_SORT_2");
+        assertThat(cooperative.page("SUP_1", null, null, null, 1, 2).getTotal()).isEqualTo(6);
+    }
+
     /** 真实发布后显式消费已提交的任务；技术缺口用例保留任务，恢复后再消费。 */
     void connector(int versionNo) { connector(versionNo, true); }
     void connector(int versionNo, boolean capabilityEnabled) {
@@ -347,6 +430,59 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(offer().getCurrentVersionId()).isNull();
         assertThat(cost()).isEqualTo(9500L);
         assertShelf(CatalogEntityStatus.ACTIVE, null, null);
+
+        var deadTasks = jdbc.queryForList("SELECT * FROM sc_timer_task ORDER BY id");
+        var attempts = jdbc.queryForList("SELECT * FROM sc_timer_execution ORDER BY id");
+        long unavailableVersion = offer().getVersion();
+        assertThatThrownBy(() -> publication.rematerialize(offerNo, unavailableVersion, 77L,
+                "依赖未修复时不能恢复", "recovery-test")).isInstanceOf(IllegalStateException.class);
+        assertThat(offer().getCurrentVersionId()).isNull();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type=?",
+                Long.class, "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED")).isZero();
+        // 恢复真实技术依赖后仍不重置历史任务；正常HTTP命令只准备执行快照，绝不创建订单。
+        connector(1, false);
+        jdbc.update("UPDATE sc_supplier_connector_capability SET enabled=1 WHERE connector_version_id=1");
+        SupplierOfferDO before = offer();
+        var controller = new com.aifuli.module.supplychain.interfaceapi.admin.SupplierConfigurationAdminController(
+                null, null, null, null, null, publication);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(controller).build();
+        var user = new com.aifuli.framework.security.core.LoginUser();
+        user.setId(77L); user.setUserType(2);
+        com.aifuli.framework.security.core.util.SecurityFrameworkUtils.setLoginUser(user,
+                new org.springframework.mock.web.MockHttpServletRequest());
+        try {
+            String response = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                            "/supply-chain/supplier-config/offers/rematerialize")
+                    .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                    .content(new ObjectMapper().writeValueAsString(Map.of("offerNo", offerNo,
+                            "expectedOfferVersion", before.getVersion(), "reason", "白名单修复后恢复"))))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(new ObjectMapper().readTree(response).path("code").asInt()).isZero();
+            var after = offer();
+            assertThat(after.getCurrentVersionId()).isNotNull();
+            assertThat(after.getCommercialRevision()).isEqualTo(before.getCommercialRevision());
+            assertThat(after.getDraftUnitPrice()).isEqualTo(before.getDraftUnitPrice());
+            assertThat(after.getStatus()).isEqualTo(before.getStatus());
+            assertThat(jdbc.queryForList("SELECT * FROM sc_timer_execution ORDER BY id")).isEqualTo(attempts);
+            assertThat(jdbc.queryForList("SELECT * FROM sc_timer_task ORDER BY id").subList(0, deadTasks.size()))
+                    .isEqualTo(deadTasks);
+            String audit = jdbc.queryForObject("SELECT payload_json FROM sc_outbox_event WHERE event_type=?",
+                    String.class, "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED");
+            assertThat(new ObjectMapper().readTree(audit).path("operatorId").asLong()).isEqualTo(77L);
+            assertThat(new ObjectMapper().readTree(audit).path("reason").asText()).isEqualTo("白名单修复后恢复");
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_b_order", Long.class)).isZero();
+            assertThat(eligibility.resolveEligibleCandidates(1L, context.getBean(SupplyChainDatabaseClock.class).now()))
+                    .hasSize(1);
+            var versions = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id");
+            assertThatThrownBy(() -> publication.rematerialize(offerNo, before.getVersion(), 77L,
+                    "迟到命令不得覆盖", "recovery-test")).isInstanceOf(IllegalStateException.class);
+            assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version ORDER BY id")).isEqualTo(versions);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_outbox_event WHERE event_type=?",
+                    Long.class, "SUPPLIER_OFFER_MATERIALIZATION_RECOVERED")).isEqualTo(1L);
+        } finally {
+            org.springframework.security.core.context.SecurityContextHolder.clearContext();
+        }
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -641,7 +777,48 @@ class SupplierOfferLifecycleIntegrationTest {
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", offer().getId())).isEqualTo(frozen);
     }
 
-    @Test void scopeSaveRollsBackConfigurationOffersAndPricingWhenSynchronousRecalculationFails() {
+    /** 删除配置后重加不能恢复旧关系，重新选品产生新身份，历史履约版本仍可追溯。 */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void deletingScopeRetiresOffersAndReaddingDoesNotRestoreThem(boolean published) {
+        if (published) connector(1);
+        else jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE offer_no=?", OfferStatus.SUSPENDED.getCode(), offerNo);
+        var original = offer();
+        var frozen = jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", original.getId());
+        var scopes = context.getBean(SupplierSupplyScopeService.class);
+
+        scopes.replaceAll("SUP_1", List.of(), 7L);
+
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+        assertThat(offer().getUpdatedBy()).isEqualTo(7L);
+        assertThat(offer().getSupplyScopeId()).isEqualTo(original.getSupplyScopeId());
+        assertThat(offer().getCurrentVersionId()).isEqualTo(original.getCurrentVersionId());
+        assertThat(offer().getDraftUnitPrice()).isEqualTo(9500L);
+        assertThat(scopes.list("SUP_1")).isEmpty();
+        assertThat(cooperative.page("SUP_1", null, null, null, 1, 20).getTotal()).isZero();
+        assertThat(cost()).isNull();
+        assertThat(jdbc.queryForObject("SELECT v.supply_price_cents FROM sc_platform_sku_pricing p JOIN sc_platform_sku_pricing_version v ON p.current_version_id=v.id WHERE p.platform_sku_id=1", Long.class)).isNull();
+
+        scopes.replaceAll("SUP_1", List.of(new SupplierSupplyScopeService.ScopeLine(
+                "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", List.of("API_DIRECT"), 100L, 1L)), 7L);
+        assertThat(scopes.list("SUP_1").getFirst().getId()).isNotEqualTo(original.getSupplyScopeId());
+        assertThat(cooperative.page("SUP_1", null, null, null, 1, 20).getTotal()).isZero();
+        assertThat(cooperative.page("SUP_1", null, "EQUITY_PRODUCT", null, 1, -1).getList()).isEmpty();
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+        assertThat(cost()).isNull();
+        assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer_version WHERE offer_id=?", original.getId())).isEqualTo(frozen);
+
+        String replacement = cooperative.createPublished("SUP_1", List.of(line(9600L)), 7L).getFirst();
+        assertThat(replacement).isNotEqualTo(offerNo);
+        assertThat(offers.selectByNo(replacement).getId()).isNotEqualTo(original.getId());
+        assertThat(cooperative.page("SUP_1", null, "EQUITY_PRODUCT", null, 1, 20).getList())
+                .extracting(SupplierCooperativeProductService.OfferListItem::offerNo).containsExactly(replacement);
+        assertThat(offer().getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {true, false})
+    void scopeSaveRollsBackConfigurationOffersAndPricingWhenSynchronousRecalculationFails(boolean delete) {
         connector(1);
         var before = jdbc.queryForList("SELECT * FROM sc_supplier_offer");
         var scopeBefore = jdbc.queryForList("SELECT * FROM sc_supplier_supply_scope");
@@ -649,7 +826,10 @@ class SupplierOfferLifecycleIntegrationTest {
         Long versionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_platform_sku_pricing_version", Long.class);
         failScopePricing = true;
         try {
-            assertThatThrownBy(this::editScopeType).isInstanceOf(IllegalStateException.class).hasMessageContaining("fixture pricing failure");
+            assertThatThrownBy(() -> {
+                if (delete) context.getBean(SupplierSupplyScopeService.class).replaceAll("SUP_1", List.of(), 1L);
+                else editScopeType();
+            }).isInstanceOf(IllegalStateException.class).hasMessageContaining("fixture pricing failure");
         } finally { failScopePricing = false; }
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_offer")).isEqualTo(before);
         assertThat(jdbc.queryForList("SELECT * FROM sc_supplier_supply_scope")).isEqualTo(scopeBefore);

@@ -622,26 +622,22 @@ class ProjectStandardAcceptanceIntegrationTest {
 
         PlatformSkuDO sku = context.getBean(PlatformSkuMapper.class).selectByCode(PLATFORM_SKU_CODE);
         createQnmOffer(context, sku, now, supplierPrice);
-        // 044 预置引导策略占用同类型唯一 active 位；受理链路种子发布自有 CARD_PRIMARY 策略，先停用预置。
-        RoutingPolicyPresetFixture.deactivatePresetPolicy(new JdbcTemplate(
-                context.getBean("supplyChainDataSource", DataSource.class)));
+        var routingJdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
+        RoutingPolicyPresetFixture.includeInProjectCatalog(routingJdbc,
+                List.of(PROJECT_A, PROJECT_B), List.of(PLATFORM_SKU_CODE));
         RoutingPolicyPublicationService routing = context.getBean(RoutingPolicyPublicationService.class);
-        // PRD 分销商+商品类型层级：两个项目共用 FIXED 主供应商 QINAMENG。
-        RoutingPolicyPublicationService.DraftResult draft = routing.createDraft(
-                new RoutingPolicyPublicationService.CreateDraftCommand(
-                        "CARD_PRIMARY", "卡券与直充主路由", "标准受理项目键路由",
-                        now.minusHours(1), now.plusDays(1), List.of(
+        // 固定供应商遵守四维全指定契约，两个项目仍共用 QINAMENG。
+        RoutingPolicyPresetFixture.publishSuccessor(routingJdbc, routing, List.of(
                         new RoutingPolicyPublicationService.RuleDraft(
                                 "WS_TELCO", "吾盛话费路由", "FIXED", "QINAMENG",
                                 "SPECIFIED", List.of(BUYER_CODE),
-                                "ALL", List.of(),
+                                "SPECIFIED", List.of(PROJECT_A, PROJECT_B),
                                 "SPECIFIED", List.of("EQUITY_PRODUCT"),
-                                "ALL", List.of(),
+                                "SPECIFIED", List.of(),
+                                "SPECIFIED", List.of(PLATFORM_SKU_CODE),
                                 null, "STABLE", "PRICE", "COMPOSITE",
-                                10, (short) 10, false, List.of())), 1L, 40, 30, 30));
-        routing.publish(new RoutingPolicyPublicationService.PublishCommand(
-                draft.policyVersionId(), 0L, "标准受理项目键主路由", 1L,
-                "trace-routing", null, null));
+                                10, (short) 10, false, List.of())),
+                routingJdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
         return buyerId;
     }
 
@@ -831,6 +827,7 @@ class ProjectStandardAcceptanceIntegrationTest {
             OutboxEventRepository.class, BuyerCommandService.class, BuyerResolver.class,
             BuyerProjectAccessResolver.class,
             ProductCatalogCommandService.class, ProductCenterTestConfiguration.class, BuyerListingPublicationService.class,
+            com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.class,
             BuyerAccountOpeningService.class, FundReservationService.class, AccountLedgerWriter.class,
             RoutingPolicyPublicationService.class, SupplierRoutingApplicationService.class,
             com.aifuli.module.supplychain.tradecore.catalog.application.CurrentSupplyEligibilityReader.class,

@@ -78,6 +78,7 @@ public class ConnectorValidationService {
         JsonNode config = parse(version.getAdapterConfigJson());
         schemaValidator.validate(metadata.connectorSchemaResource(), config);
         metadata.validateConnectorConfig(version.getAdapterConfigSchemaVersion(), config);
+        metadata.validateConnectorIdentity(connector.getConnectorCode(), version.getProtocolVersion(), config);
         endpointPolicy.validate(version.getBaseUrl());
         validateLimits(version);
 
@@ -92,6 +93,7 @@ public class ConnectorValidationService {
                         .anyMatch(chars -> chars == null || chars.length == 0)) {
                     throw new IllegalStateException("Credential material is incomplete");
                 }
+                metadata.validateCredentialMaterial(values);
             } finally {
                 values.values().forEach(chars -> { if (chars != null) java.util.Arrays.fill(chars, '\0'); });
             }
@@ -112,9 +114,7 @@ public class ConnectorValidationService {
         if (!requested.equals(metadata.capabilities())) {
             throw new IllegalArgumentException("Capability declaration must exactly match the validated adapter contract");
         }
-        validateMappings(version.getId());
-        metadata.validateMappings(statusMappingMapper.selectByConnectorVersionId(version.getId()),
-                errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
+        validateMappings(version.getId(), metadata);
 
         LocalDateTime validatedAt = databaseClock.now();
         ConnectorValidationRecordService.RecordValidationCommand recordCommand =
@@ -126,10 +126,14 @@ public class ConnectorValidationService {
         return new ValidationResult(version.getId(), validatedAt, validatedAt.plus(command.validFor()));
     }
 
-    private void validateMappings(Long connectorVersionId) {
+    /**
+     * 交易适配器必须有草稿状态映射，采集配置的空映射由元数据显式声明并再次校验。
+     * 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
+     */
+    private void validateMappings(Long connectorVersionId, AdapterMetadata metadata) {
         List<StatusMappingDefinitionDO> statusMappings =
                 statusMappingMapper.selectByConnectorVersionId(connectorVersionId);
-        if (statusMappings.isEmpty() || statusMappings.stream().anyMatch(mapping -> mapping.getStatus() != 0
+        if ((metadata.requiresOrderMappings() && statusMappings.isEmpty()) || statusMappings.stream().anyMatch(mapping -> mapping.getStatus() != 0
                 || !ALLOWED_FACTS.contains(mapping.getFactType()))) {
             throw new IllegalArgumentException("Connector requires draft mappings with closed standard facts");
         }
@@ -138,6 +142,7 @@ public class ConnectorValidationService {
                 || !ALLOWED_ERROR_ACTIONS.contains(mapping.getActionType()))) {
             throw new IllegalArgumentException("Supplier error mapping contains an unsupported action");
         }
+        metadata.validateMappings(statusMappings, errors);
     }
 
     private static void validateLimits(SupplierConnectorVersionDO version) {

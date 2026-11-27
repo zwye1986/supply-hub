@@ -26,18 +26,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class DevMergeMigrationIntegrationTest {
     private static final String MASTER = "db/changelog/db.changelog-master.yaml";
     private static final String ALIGNMENT = "072-merge-case-action-time-comments-alignment";
-    private static final Set<String> BRANCH_ADDITIONS = Set.of("068-case-action-time-comments",
+    private static final Set<String> BRANCH_ADDITIONS = Set.of(ALIGNMENT, "068-case-action-time-comments",
             "069-single-step-merchant-quota", "070-merchant-quota-audit");
-    private static final Set<String> DEV_ADDITIONS = Set.of("068-sku-suggested-price-state",
-            "069-invoice-phone-optional", "070-sku-shelf-commercial-offer", "071-huasheng-case-retake");
+    private static final Set<String> DEV_ADDITIONS = Set.of("072-project-movie-capability", "073-movie-pricing-template",
+            "072-routing-sku-version-weights", "074-yangshipin-scenic-ticket", "074-manual-failure-and-refulfillment");
 
     @ParameterizedTest @ValueSource(booleans = {false, true})
     void upgradesEitherPublishedHistoryWithoutChangingChecksumsOrCommandTimes(boolean fromDev) throws Exception {
         try (var mysql = new MySQLContainer<>("mysql:8.4").withDatabaseName("merge_upgrade")) {
             mysql.start();
-            migrate(mysql, fromDev ? BRANCH_ADDITIONS : DEV_ADDITIONS, true);
+            migrate(mysql, fromDev ? BRANCH_ADDITIONS : DEV_ADDITIONS);
             var jdbc = new JdbcTemplate(new DriverManagerDataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword()));
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(fromDev ? 73L : 72L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(fromDev ? 78L : 77L);
             Map<String, String> oldChecksums = checksums(jdbc);
             LocalDateTime originalTime = LocalDateTime.of(2026, 10, 20, 12, 34, 56, 123_000_000);
             jdbc.update("""
@@ -47,12 +47,12 @@ class DevMergeMigrationIntegrationTest {
                     VALUES ('merge-old-action','merge-case',1,1,'merge-op','VERIFY_ORIGIN',UNHEX(REPEAT('00',32)),1,0,1,
                         'UNKNOWN',?,?,?)
                     """, originalTime, originalTime, originalTime);
-            migrate(mysql, Set.of(), false);
+            migrate(mysql, Set.of());
             assertThat(jdbc.queryForObject("""
                     SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
                       AND TABLE_NAME='sc_fulfillment_case_action' AND COLUMN_NAME='fresh_until'
                     """, String.class)).isEqualTo("核实结果可用于失败确认或原单取卡的截止时间，Asia/Shanghai");
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(77L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(82L);
             assertThat(checksums(jdbc)).containsAllEntriesOf(oldChecksums);
             assertThat(jdbc.queryForObject("SELECT fresh_until FROM sc_fulfillment_case_action WHERE action_no='merge-old-action'", LocalDateTime.class))
                     .isEqualTo(originalTime);
@@ -60,18 +60,17 @@ class DevMergeMigrationIntegrationTest {
                     .isEqualTo(originalTime);
             assertThat(jdbc.queryForObject("SELECT take_started_flag FROM sc_fulfillment_case_action WHERE action_no='merge-old-action'", Integer.class)).isNull();
             var after = checksums(jdbc);
-            migrate(mysql, Set.of(), false);
+            migrate(mysql, Set.of());
             assertThat(checksums(jdbc)).isEqualTo(after);
         }
     }
 
     /** 只在一次性库过滤合并清单构建各分支真实旧基线，保留每个原始changeSet路径/ID/SQL。 */
-    private static void migrate(MySQLContainer<?> mysql, Set<String> excluded, boolean oldBaseline) throws Exception {
+    private static void migrate(MySQLContainer<?> mysql, Set<String> excluded) throws Exception {
         try (var connection = DriverManager.getConnection(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
              var resources = new ClassLoaderResourceAccessor();
              var migration = new Liquibase(MASTER, resources, new JdbcConnection(connection))) {
-            migration.getDatabaseChangeLog().getChangeSets().removeIf(change -> excluded.contains(change.getId())
-                    || oldBaseline && ALIGNMENT.equals(change.getId()));
+            migration.getDatabaseChangeLog().getChangeSets().removeIf(change -> excluded.contains(change.getId()));
             migration.update(new Contexts(), new LabelExpression());
         }
     }

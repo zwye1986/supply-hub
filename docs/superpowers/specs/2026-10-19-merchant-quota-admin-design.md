@@ -49,4 +49,4 @@ HTTP 契约：查询/创建/调整权限隔离（含详情与历史读取拒绝�
 
 ## 合入dev的错误码对齐（2026-10-31）
 
-保留dev已使用的183～186商品/分类错误码，未部署额度切片的NOT_FOUND、VERSION_CONFLICT、PARAMETER_INVALID分别使用1050001187、1050001188、1050001189，消息和重试指令不变。详见`2026-10-31-dev-merge-compatibility-design.md`§5；前端无旧数字专用分支，不通过重复编号或别名覆盖dev合同。
+保留dev已使用的183～186商品/分类错误码，未部署额度切片的NOT_FOUND、VERSION_CONFLICT、PARAMETER_INVALID分别使用1050001203、1050001204、1050001205，消息和重试指令不变。详见`2026-10-31-dev-merge-compatibility-design.md`§5；前端无旧数字专用分支，不通过重复编号或别名覆盖dev合同。

@@ -184,6 +184,7 @@ class SupplyChainAdminPermissionContractTest {
         assertMethodPermissions(OrderEntryAdminController.class, Map.of(
                 "projects", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION,
                 "products", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION,
+                "generateOrderNo", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION,
                 "create", SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION));
         assertThat(SupplyChainAdminPermissions.ORDER_CREATE_EXPRESSION)
                 .contains("supply-chain:admin", "supply-chain:order:create")
@@ -209,6 +210,8 @@ class SupplyChainAdminPermissionContractTest {
     void routingRuleMethodsUseTheirDeclaredActions() {
         assertMethodPermissions(RoutingRuleAdminController.class, Map.of(
                 "page", ROUTING_RULE_QUERY_EXPRESSION,
+                "productOptions", ROUTING_RULE_QUERY_EXPRESSION,
+                "products", ROUTING_RULE_QUERY_EXPRESSION,
                 "get", ROUTING_RULE_QUERY_EXPRESSION,
                 "create", ROUTING_RULE_CREATE_EXPRESSION,
                 "update", ROUTING_RULE_UPDATE_EXPRESSION,

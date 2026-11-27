@@ -6,6 +6,8 @@ import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengExecutionPermit;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengFlowTrigger;
 import com.aifuli.module.supplychain.border.fulfillment.application.huashengflow.HuashengStableFailureReason;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCaseService;
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.BOrderDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentCaseActionDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentExceptionCaseDO;
@@ -101,6 +103,7 @@ public class FulfillmentCaseAdminService {
     private final PersistentTimer timer;
     private final SupplyChainDatabaseClock databaseClock;
     private final ObjectMapper objectMapper;
+    private final com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentAssetMapper assetMapper;
 
     public FulfillmentCaseAdminService(
             FulfillmentExceptionCaseMapper exceptionCaseMapper,
@@ -117,7 +120,9 @@ public class FulfillmentCaseAdminService {
             SupplyChainDatabaseClock databaseClock,
             ObjectMapper objectMapper,
             com.aifuli.module.supplychain.border.fulfillment.dal.mysql.RechargeFrequencyExecutionMapper executionMapper,
-            com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort envelopeCrypto) {
+            com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort envelopeCrypto,
+            com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentAssetMapper assetMapper) {
+        this.assetMapper = Objects.requireNonNull(assetMapper);
         this.executionMapper = Objects.requireNonNull(executionMapper);
         this.envelopeCrypto = Objects.requireNonNull(envelopeCrypto);
         this.exceptionCaseMapper = Objects.requireNonNull(exceptionCaseMapper);
@@ -137,6 +142,11 @@ public class FulfillmentCaseAdminService {
 
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<FulfillmentCaseRetakeExecutionService> retakeService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<CardshopCaseService> cardshopCases;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.beans.factory.ObjectProvider<FulfillmentRefulfillmentLifecycle> refulfillmentLifecycle;
 
     // ==================== 查询（只读，不外呼） ====================
 
@@ -153,7 +163,13 @@ public class FulfillmentCaseAdminService {
                                  String orderNo, Short orderStatus, String businessStage,
                                  FundDispositionSummary fundDisposition,
                                  String latestActionNo, String latestActionStatus, String latestVerifyConclusion,
-                                 boolean canVerify, boolean canConfirmFailure) {
+                                 boolean canVerify, boolean canConfirmFailure,
+                                 boolean canManualFail, boolean canRefulfillSameSupplier, boolean canRefulfillReroute,
+                                 String manualFailUnavailableReason, String refulfillSameSupplierUnavailableReason,
+                                 String refulfillRerouteUnavailableReason,
+                                 Long sourceSupplierId, Long sourceOfferId, Long sourceOfferVersionId,
+                                 Long sourceConnectorVersionId, Long quantity, Long buyerSettlementAmount,
+                                 @com.fasterxml.jackson.annotation.JsonUnwrapped CardshopCaseService.SupplierStatus cardshop) {
     }
 
     public CaseDetailView getCaseDetail(String caseNo) {
@@ -172,12 +188,14 @@ public class FulfillmentCaseAdminService {
         boolean canConfirmFailure = activeCase && latestAction != null
                 && SUCCEEDED.equals(latestAction.getExecutionStatus())
                 && isConfirmableConclusion(latestAction.getVerifyConclusion())
+                && isVerifiableCase(ctx.caseDo(), ctx.bOrder(), ctx.order(), ctx.request())
                 && isManualCase(ctx.caseDo(), ctx.bOrder())
                 && latestAction.getFreshUntil() != null && databaseClock.now().isBefore(latestAction.getFreshUntil())
                 && Objects.equals(latestAction.getActualGeneration(), ctx.latestOperation().getExecutionGeneration())
                 && Objects.equals(latestAction.getActualCaseVersion(), ctx.caseDo().getVersion())
                 && snapshot != null && snapshot.committedAmount() == 0 && snapshot.remainingAmount() > 0
                 && hasSafeEvidence(ctx, latestAction);
+        String offlineReason = offlineUnavailableReason(ctx, snapshot);
         return new CaseDetailView(
                 ctx.caseDo().getCaseNo(), ctx.caseDo().getReasonCode(), ctx.caseDo().getStatus(),
                 ctx.caseDo().getVersion(), ctx.latestOperation().getExecutionGeneration(),
@@ -190,7 +208,30 @@ public class FulfillmentCaseAdminService {
                 latestAction != null ? latestAction.getActionNo() : null,
                 latestAction != null ? latestAction.getExecutionStatus() : null,
                 latestAction != null ? latestAction.getVerifyConclusion() : null,
-                canVerify, canConfirmFailure);
+                canVerify, !isCardshop(ctx) && canConfirmFailure, offlineReason == null, offlineReason == null, offlineReason == null,
+                offlineReason, offlineReason, offlineReason,
+                ctx.bOrder().getSupplierId(), ctx.bOrder().getOfferId(), ctx.bOrder().getOfferVersionId(),
+                ctx.bOrder().getConnectorVersionId(), ctx.bOrder().getRequestedQuantity(), ctx.order().getBuyerSettlementAmount(),
+                isCardshop(ctx) ? cardshopCases.getObject().status(ctx.latestOperation(), ctx.bOrder(), canVerify) : null);
+    }
+
+    /** 仅给出本地操作资格，不预测当前路由或把历史供应商成功当作线下结论的否决证据。人工重履约设计§3.1、§8。 */
+    private String offlineUnavailableReason(CaseContext ctx, FundReservationService.ReservationSnapshot snapshot) {
+        if (!Boolean.TRUE.equals(ctx.bOrder().getActiveFlag()) || !Objects.equals(ctx.request().getActiveBOrderId(), ctx.bOrder().getId())
+                || !Objects.equals(ctx.caseDo().getActiveCaseFlag(), 1)) return HISTORICAL_ATTEMPT_READ_ONLY;
+        if (!Objects.equals(ctx.order().getOrderStatus(), com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus.MANUAL.getCode())
+                || !Objects.equals(ctx.request().getStatus(), com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus.MANUAL.getCode())) return CURRENT_ORDER_NOT_MANUAL;
+        if (!com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderType.CARD.name().equals(ctx.order().getOrderType())
+                || !Objects.equals(ctx.order().getQuantity(), 1L)
+                || !HuashengOrderV1Metadata.TYPE.equals(connectorResolver.resolve(ctx.bOrder().getConnectorVersionId()).adapterType())) return UNSUPPORTED_MANUAL_RESOLUTION;
+        if (assetMapper.selectCount(new LambdaQueryWrapper<com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentAssetDO>()
+                .eq(com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentAssetDO::getFulfillmentRequestId, ctx.request().getId())
+                .in(com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentAssetDO::getLifecycleStatus,
+                        com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentAssetStatus.AVAILABLE.getCode(),
+                        com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentAssetStatus.DELIVERED.getCode())) > 0) return LOCAL_DELIVERY_CONFLICT;
+        if (snapshot == null || snapshot.status() != FundReservationService.RESERVED || snapshot.committedAmount() != 0
+                || snapshot.releasedAmount() != 0 || snapshot.remainingAmount() != ctx.order().getBuyerSettlementAmount()) return RESERVATION_CONFLICT;
+        return null;
     }
 
     private static String fundStatusName(short status) {
@@ -207,7 +248,12 @@ public class FulfillmentCaseAdminService {
                                  String verifyConclusion, String externalSupplierStatus,
                                  Integer validNotCreatedCount, LocalDateTime freshUntil,
                                  Long actualCaseVersion, Long actualGeneration,
-                                 String completionSummary, LocalDateTime createdAt, LocalDateTime updatedAt) {
+                                 String completionSummary, LocalDateTime createdAt, LocalDateTime updatedAt,
+                                 Long bOrderId, String operationNo, Long targetBOrderId, String targetBOrderNo,
+                                 String targetBillno, String targetOperationNo, Long targetRoutingRoundId,
+                                 String resolutionSource, String resolutionSnapshotJson, LocalDateTime completedAt,
+                                 String requestReason, Long actorId, Long targetSupplierId,
+                                 @com.fasterxml.jackson.annotation.JsonUnwrapped CardshopCaseService.SupplierStatus cardshop) {
     }
 
     public CaseActionView getAction(String caseNo, String actionNo) {
@@ -216,14 +262,49 @@ public class FulfillmentCaseAdminService {
         if (action == null || !Objects.equals(action.getCaseId(), ctx.caseDo().getId())) {
             throw new IllegalArgumentException("Case action does not exist: " + actionNo);
         }
-        return toActionView(action);
+        var target = action.getTargetBOrderId() == null ? null : bOrderMapper.selectById(action.getTargetBOrderId());
+        return toActionView(action, target, isCardshop(ctx) ? cardshopCases.getObject().actionStatus(action) : null);
     }
 
     static CaseActionView toActionView(FulfillmentCaseActionDO action) {
+        return toActionView(action, null, null);
+    }
+
+    /** 完整视图：人工处置关联目标尝试，卡管核实带供应商状态，二者由调用方按 Case 类型分别提供。 */
+    static CaseActionView toActionView(FulfillmentCaseActionDO action, BOrderDO target, CardshopCaseService.SupplierStatus cardshop) {
         return new CaseActionView(action.getActionNo(), action.getCommandType(), action.getExecutionStatus(),
                 action.getVerifyConclusion(), action.getExternalSupplierStatus(), action.getValidNotCreatedCount(),
                 action.getFreshUntil(), action.getActualCaseVersion(), action.getActualGeneration(),
-                action.getCompletionSummary(), action.getCreatedAt(), action.getUpdatedAt());
+                action.getCompletionSummary(), action.getCreatedAt(), action.getUpdatedAt(),
+                action.getBOrderId(), action.getOperationNo(), action.getTargetBOrderId(), target == null ? null : target.getBOrderNo(),
+                target == null ? null : target.getBillno(), action.getTargetOperationNo(), action.getTargetRoutingRoundId(),
+                action.getResolutionSource(), action.getResolutionSnapshotJson(), action.getCompletedAt(), action.getRequestReason(), action.getActorId(),
+                target == null ? null : target.getSupplierId(), cardshop);
+    }
+
+    /** 卡管核实：只带卡管供应商状态，不读取目标尝试。 */
+    public static CaseActionView toActionView(FulfillmentCaseActionDO action, CardshopCaseService.SupplierStatus cardshop) {
+        return toActionView(action, null, cardshop);
+    }
+
+    /** 人工处置的目标尝试关联；无卡管状态。 */
+    static CaseActionView toActionView(FulfillmentCaseActionDO action, BOrderDO target) {
+        return toActionView(action, target, null);
+    }
+
+    /** 完整历史按时间、主键倒序分页；批量关联目标尝试，不读取checkpoint或卡密。人工重履约设计§7。 */
+    public com.aifuli.framework.common.pojo.PageResult<CaseActionView> getActions(String caseNo, com.aifuli.framework.common.pojo.PageParam page) {
+        var ctx = loadCaseContext(caseNo);
+        var cardshop = isCardshop(ctx) ? cardshopCases.getObject() : null;
+        var rows = caseActionMapper.selectPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<FulfillmentCaseActionDO>(page.getPageNo(), page.getPageSize()),
+                new LambdaQueryWrapper<FulfillmentCaseActionDO>().eq(FulfillmentCaseActionDO::getCaseId, ctx.caseDo().getId())
+                        .orderByDesc(FulfillmentCaseActionDO::getCreatedAt).orderByDesc(FulfillmentCaseActionDO::getId));
+        var ids = rows.getRecords().stream().map(FulfillmentCaseActionDO::getTargetBOrderId).filter(Objects::nonNull).distinct().toList();
+        var targets = ids.isEmpty() ? java.util.Map.<Long, BOrderDO>of() : bOrderMapper.selectByIds(ids).stream()
+                .collect(java.util.stream.Collectors.toMap(BOrderDO::getId, java.util.function.Function.identity()));
+        return new com.aifuli.framework.common.pojo.PageResult<>(rows.getRecords().stream()
+                .map(action -> toActionView(action, action.getTargetBOrderId() == null ? null : targets.get(action.getTargetBOrderId()),
+                        cardshop == null ? null : cardshop.actionStatus(action))).toList(), rows.getTotal());
     }
 
     // ==================== 核实受理（HTTP 成功只表示命令已受理） ====================
@@ -236,6 +317,7 @@ public class FulfillmentCaseAdminService {
     public CaseActionView submitVerify(VerifySubmitCommand command) {
         Objects.requireNonNull(command, "command is required");
         var ctx = loadCaseContext(command.caseNo());
+        if (isCardshop(ctx)) return cardshopCases.getObject().submit(command);
         requireHuashengCard(ctx, "verify");
         byte[] fingerprint = fingerprint(command.actorId(), VERIFY_ORIGIN, command.caseNo(),
                 ctx.bOrder().getBOrderNo(), ctx.latestOperation().getOperationNo(),
@@ -523,6 +605,111 @@ public class FulfillmentCaseAdminService {
         return toActionView(action);
     }
 
+    /** 线下结论命令，操作人仅由管理端认证入口提供，不依赖在线verify或恢复次数。 */
+    public record ManualFailureCommand(String caseNo, String actionNo, Long expectedCaseVersion,
+                                       Long expectedGeneration, String reason, Long actorId) { }
+
+    /** 重新采购模式与命令类型一一对应，不能用任一权限代替另一个模式。 */
+    public enum RefulfillMode { SAME_SUPPLIER, REROUTE }
+
+    public record RefulfillCommand(String caseNo, String actionNo, Long expectedCaseVersion,
+                                   Long expectedGeneration, String reason, Long actorId, RefulfillMode mode) { }
+
+    /** 非事务协调入口，取新供应商请求号必须在切换事务之外。见人工重履约设计§5.3。 */
+    public CaseActionView refulfill(RefulfillCommand command) {
+        return refulfillmentLifecycle.getObject().refulfill(command);
+    }
+
+    /**
+     * 同事务完成原尝试终结、原预留释放与人工审计；已结案后同号重放仍返回原结果。
+     * 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#4-人工失败在一个本地事务中完成。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
+    public CaseActionView manualFailure(ManualFailureCommand command) {
+        Objects.requireNonNull(command, "command is required");
+        Objects.requireNonNull(command.actorId(), "管理端操作人必需");
+        if (command.actionNo() == null || command.actionNo().isBlank() || command.actionNo().length() > 32
+                || command.reason() == null || command.reason().isBlank() || command.reason().length() > 512
+                || command.expectedCaseVersion() == null || command.expectedGeneration() == null) {
+            throw new IllegalArgumentException("线下处置编号、原因、版本与代次必需");
+        }
+        var ctx = loadCaseContext(command.caseNo());
+        byte[] fingerprint = fingerprint(command.actorId(), OFFLINE_CONFIRM_FAILURE, command.caseNo(),
+                ctx.bOrder().getBOrderNo(), ctx.latestOperation().getOperationNo(), command.expectedCaseVersion(),
+                command.expectedGeneration(), null, command.reason());
+        var existing = caseActionMapper.selectByActionNoForUpdate(command.actionNo());
+        if (existing != null) {
+            if (!Arrays.equals(existing.getRequestFingerprint(), fingerprint)) throw new IllegalArgumentException("ActionNo replay with different fingerprint");
+            return toActionView(existing);
+        }
+        requireHuashengCard(ctx, OFFLINE_CONFIRM_FAILURE);
+        if (!Objects.equals(ctx.caseDo().getActiveCaseFlag(), 1)
+                || !Boolean.TRUE.equals(ctx.bOrder().getActiveFlag())
+                || !Objects.equals(ctx.request().getActiveBOrderId(), ctx.bOrder().getId())
+                || !Objects.equals(ctx.order().getOrderStatus(), com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus.MANUAL.getCode())
+                || !Objects.equals(ctx.request().getStatus(), com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus.MANUAL.getCode())
+                || !Objects.equals(ctx.caseDo().getVersion(), command.expectedCaseVersion())
+                || !Objects.equals(ctx.latestOperation().getExecutionGeneration(), command.expectedGeneration())) {
+            throw new IllegalStateException("仅当前活动人工Case且版本、代次匹配时可线下处置");
+        }
+        LocalDateTime now = databaseClock.now();
+        String traceId = FulfillmentCaseExecutionTrace.currentId();
+        ObjectNode snapshot = objectMapper.createObjectNode();
+        snapshot.put("sourceBOrderId", ctx.bOrder().getId()); snapshot.put("sourceOperationNo", ctx.latestOperation().getOperationNo());
+        var before = resolutionState(ctx);
+        snapshot.set("before", before);
+        var action = FulfillmentCaseActionDO.builder().actionNo(command.actionNo()).caseNo(command.caseNo())
+                .caseId(ctx.caseDo().getId()).bOrderId(ctx.bOrder().getId()).operationNo(ctx.latestOperation().getOperationNo())
+                .commandType(OFFLINE_CONFIRM_FAILURE).actorId(command.actorId()).requestReason(command.reason())
+                .requestFingerprint(fingerprint).expectedCaseVersion(command.expectedCaseVersion()).expectedGeneration(command.expectedGeneration())
+                .executionStatus(SUCCEEDED).resolutionSource(RESOLUTION_SOURCE_OFFLINE)
+                .resolutionSnapshotSchemaVersion(RESOLUTION_SNAPSHOT_SCHEMA_VERSION).createdAt(now).updatedAt(now).completedAt(now).version(0L).build();
+        var result = supplierOrderLifecycle.closeHuashengManualFailure(ctx.latestOperation().getOperationNo(), command.reason(),
+                traceId, command.actionNo());
+        if (result.failureReasonCode() == null) {
+            var caseDo = ctx.caseDo();
+            caseDo.setStatus(FulfillmentExceptionCaseStatus.RESOLVED.getCode()); caseDo.setResolutionAction(OFFLINE_CONFIRM_FAILURE);
+            caseDo.setOperatorId(command.actorId()); caseDo.setResolutionNote(sanitize(command.reason()));
+            caseDo.setResolvedAt(now); caseDo.setUpdatedAt(now);
+            if (exceptionCaseMapper.update(caseDo, new LambdaUpdateWrapper<FulfillmentExceptionCaseDO>()
+                    .eq(FulfillmentExceptionCaseDO::getId, caseDo.getId()).set(FulfillmentExceptionCaseDO::getActiveCaseFlag, null)) != 1) {
+                throw new IllegalStateException("线下处置Case结案CAS失败");
+            }
+            action.setCompletionSummary("线下确认失败完成，已释放本单剩余冻结；不代表供应商已退款");
+        } else {
+            action.setExecutionStatus(FAILED); action.setCompletionSummary(result.failureReasonCode());
+            snapshot.put("failureReasonCode", result.failureReasonCode());
+        }
+        var afterContext = loadCaseContext(command.caseNo());
+        var after = resolutionState(afterContext);
+        resolutionFunds(before, result.before()); resolutionFunds(after, result.after());
+        if (result.before() != null) snapshot.put("reservationNo", result.before().reservationNo());
+        snapshot.set("after", after);
+        action.setActualCaseVersion(afterContext.caseDo().getVersion()); action.setActualGeneration(afterContext.latestOperation().getExecutionGeneration());
+        try { action.setResolutionSnapshotJson(objectMapper.writeValueAsString(snapshot)); }
+        catch (java.io.IOException failure) { throw new IllegalStateException("线下处置审计编码失败", failure); }
+        caseActionMapper.insert(action);
+        if (SUCCEEDED.equals(action.getExecutionStatus())) {
+            afterCommitLog("[Case线下失败][处置完成] actionNo={}, caseNo={}, orderNo={}, sourceBOrderId={}, actorId={}, traceId={}, releasedCents={}",
+                    action.getActionNo(), action.getCaseNo(), ctx.order().getOrderNo(), ctx.bOrder().getId(), command.actorId(),
+                    traceId, result.after().releasedAmount() - result.before().releasedAmount());
+        }
+        return toActionView(action);
+    }
+
+    ObjectNode resolutionState(CaseContext ctx) {
+        var state = objectMapper.createObjectNode();
+        state.put("orderStatus", ctx.order().getOrderStatus()); state.put("requestStatus", ctx.request().getStatus());
+        state.put("bOrderStatus", ctx.bOrder().getFulfillmentStatus()); state.put("operationStatus", ctx.latestOperation().getStatus());
+        return state;
+    }
+
+    static void resolutionFunds(ObjectNode state, FundReservationService.ReservationSnapshot funds) {
+        if (funds == null) return;
+        state.put("reservedCents", funds.remainingAmount()); state.put("committedCents", funds.committedAmount());
+        state.put("releasedCents", funds.releasedAmount());
+    }
+
     // ==================== 内部工具 ====================
 
     static boolean isManualCase(FulfillmentExceptionCaseDO caseDo, BOrderDO bOrder) {
@@ -535,6 +722,7 @@ public class FulfillmentCaseAdminService {
     /** 核实只读资格独立于失败关单；供应商成功不因此获得失败释放资格。设计同§14.1。 */
     static boolean isVerifiableCase(FulfillmentExceptionCaseDO caseDo, BOrderDO bOrder,
                                     SupplyChainOrderDO order, FulfillmentRequestDO request) {
+        if (!Boolean.TRUE.equals(bOrder.getActiveFlag()) || !Objects.equals(request.getActiveBOrderId(), bOrder.getId())) return false;
         if (isManualCase(caseDo, bOrder)) return true;
         return Objects.equals(caseDo.getActiveCaseFlag(), 1)
                 && (Objects.equals(caseDo.getStatus(), FulfillmentExceptionCaseStatus.OPEN.getCode())
@@ -562,7 +750,10 @@ public class FulfillmentCaseAdminService {
     }
 
     private void requireManualCase(CaseContext ctx) {
-        if (!isManualCase(ctx.caseDo(), ctx.bOrder())) throw new IllegalStateException("仅允许活动原人工 Case 两步处置");
+        if (!isManualCase(ctx.caseDo(), ctx.bOrder())
+                || !isVerifiableCase(ctx.caseDo(), ctx.bOrder(), ctx.order(), ctx.request())) {
+            throw new IllegalStateException("仅允许活动原人工 Case 两步处置");
+        }
     }
 
     /** UI 资格只作保守提示；密文无法认证、历史反向事实或待核资产均关闭按钮，命令仍锁内复核。设计 §6.3。 */
@@ -679,7 +870,11 @@ public class FulfillmentCaseAdminService {
         if (!com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderType.CARD.name().equals(ctx.order().getOrderType())) throw new IllegalArgumentException("仅支持 CARD 原单");
     }
 
-    private HuashengCheckpoint decryptCheckpoint(CaseContext ctx) {
+    private static boolean isCardshop(CaseContext ctx) {
+        return Objects.equals(ctx.latestOperation().getCheckpointSchemaVersion(), CardshopCheckpointCodec.STORED_SCHEMA_VERSION);
+    }
+
+    HuashengCheckpoint decryptCheckpoint(CaseContext ctx) {
         var operation = ctx.latestOperation();
         var binding = new HuashengCheckpoint.Binding(ctx.bOrder().getId(), ctx.bOrder().getBOrderNo(),
                 operation.getOperationNo(), operation.getSequenceNo(),
@@ -699,7 +894,7 @@ public class FulfillmentCaseAdminService {
     }
 
     /** 命令指纹：绑定真实 actor、命令类型、Case／原单身份及全部业务参数（设计 §6.3）。 */
-    static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
+    public static byte[] fingerprint(Long actorId, String commandType, String caseNo, String bOrderNo,
                                       String operationNo, Long expectedCaseVersion, Long expectedGeneration,
                                       String verifyActionNo, String reason) {
         String canonical;

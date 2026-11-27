@@ -37,7 +37,8 @@ spring:
     change-log: classpath:db/movie/movie-db.changelog-master.yaml
   data:
     mongodb:
-      uri: ${MOVIE_MONGODB_URI:mongodb://127.0.0.1:27017/aifuli_movie}
+      # 独立电影库默认 supply-movie；配置覆盖规则见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#mongodb-默认库名与配置优先级2026-11-05
+      uri: ${MOVIE_MONGODB_URI:mongodb://127.0.0.1:27017/supply-movie}
       auto-index-creation: false
     redis:
       host: ${MOVIE_REDIS_HOST:127.0.0.1}
@@ -78,3 +79,13 @@ aifuli:
 # 供应商账号由中台数据库经受控RPC提供；Nacos管理enabled-channels及XXL-JOB连接配置。
 # 发布模板：script/deploy/movie/movie-server-{local,test}.yaml
 # 设计：docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#配置归属调整2026-09-28
+movie:
+  browse:
+    # 中台与电影配置相同的独立令牌；禁止复用供应商配置 RPC 令牌。
+    # 设计：docs/superpowers/specs/2026-11-06-movie-toc-query-design.md#5-内部-rpc-与安全
+    rpc-token: ${MOVIE_BROWSE_RPC_TOKEN:}
+    rpc-require-https: true
+  supply:
+    # 每轮冻结影院并发与等待容量；详见同一设计 §7.6，账号间隔仍以中台发布值为准。
+    schedule-concurrency: ${MOVIE_SCHEDULE_CONCURRENCY:8}
+    schedule-queue-capacity: ${MOVIE_SCHEDULE_QUEUE_CAPACITY:16}

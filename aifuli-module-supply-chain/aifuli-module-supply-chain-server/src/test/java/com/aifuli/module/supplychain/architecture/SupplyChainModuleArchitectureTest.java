@@ -24,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 
 import java.util.List;
 
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.methods;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noFields;
@@ -44,6 +45,14 @@ class SupplyChainModuleArchitectureTest {
             .should().dependOnClassesThat()
             .resideInAnyPackage("..dal..", "..tradecore..", "..interfaceapi..")
             .allowEmptyShould(true);
+
+    /** 电影保持独立进程；中台只消费 movie-api，禁止引入电影的数据库或本地服务实现。 */
+    static final ArchRule supply_chain_does_not_depend_on_movie_implementation = noClasses()
+            .that().resideInAPackage("com.aifuli.module.supplychain..")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage("com.aifuli.module.movie.dal..", "com.aifuli.module.movie.service..",
+                    "com.aifuli.module.movie.framework..", "com.aifuli.module.movie.integration..",
+                    "com.aifuli.module.movie.job..");
 
     /**
      * Offer 身份上的人工评分是路由预备输入，引擎不依赖评分服务。
@@ -273,6 +282,28 @@ class SupplyChainModuleArchitectureTest {
             .should().dependOnClassesThat()
             .haveSimpleNameStartingWith("BuyerProductSettlementPrice");
 
+    /**
+     * 动态场景（电影 / 点餐）规则计算内核与动态纯金额计算器统一收口于
+     * {@code tradecore.catalog.pricing.rule}，只依赖基础 JDK 包、QLExpress 与自身，
+     * 禁止反向依赖标准定价 {@code GenericPricingCalculator}、Spring、MyBatis、DAL 或任何 RPC 契约。
+     * 设计见 {@code docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#13-进程边界模块边界与-archunit-约束}。
+     */
+    static final ArchRule pricing_rule_kernel_is_pure = classes()
+            .that().resideInAPackage("..tradecore.catalog.pricing.rule..")
+            .should().onlyDependOnClassesThat().resideInAnyPackage(
+                    "java.lang..", "java.math..", "java.util..",
+                    "com.alibaba.qlexpress4..", "..tradecore.catalog.pricing.rule..");
+
+    /**
+     * 标准定价包（卡券/标品，不含 {@code pricing.rule} 子包）与动态场景规则内核双向隔离，
+     * 禁止标准定价依赖动态规则内核、动态金额计算器或 QLExpress。
+     * 设计见 {@code docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#13-进程边界模块边界与-archunit-约束}。
+     */
+    static final ArchRule standard_pricing_does_not_depend_on_rule_kernel = noClasses()
+            .that().resideInAPackage("..tradecore.catalog.pricing")
+            .should().dependOnClassesThat()
+            .resideInAnyPackage("..tradecore.catalog.pricing.rule..", "com.alibaba.qlexpress4..");
+
     /** 认证包外不得直接引用包级上下文对象，避免业务层绕过限定 scope 的访问器。 */
     static final ArchRule only_auth_package_touches_project_auth_context = noClasses()
             .that().resideOutsideOfPackage("..infrastructure.auth..")
@@ -295,9 +326,27 @@ class SupplyChainModuleArchitectureTest {
         routing_is_pure.check(importedClasses);
     }
 
+    /** 动态场景定价内核只依赖基础数据类型、集合工具、QLExpress 与自身；禁止依赖标准定价、Spring、DAL 及外部 RPC。 */
+    @Test
+    void pricingRuleKernelIsPure() {
+        pricing_rule_kernel_is_pure.check(importedClasses);
+    }
+
+    /** 标准定价（卡券/标品）禁止依赖动态场景规则内核与 QLExpress，确保双向隔离、零侵入。 */
+    @Test
+    void standardPricingDoesNotDependOnRuleKernel() {
+        standard_pricing_does_not_depend_on_rule_kernel.check(importedClasses);
+    }
+
     @Test
     void movieConfigApiIsIndependent() {
         movie_config_api_is_independent.check(importedClasses);
+    }
+
+    /** 电影查询只能通过共享契约跨进程调用，不能直接拼装电影本地 Bean。 */
+    @Test
+    void supplyChainDoesNotDependOnMovieImplementation() {
+        supply_chain_does_not_depend_on_movie_implementation.check(importedClasses);
     }
 
     @Test

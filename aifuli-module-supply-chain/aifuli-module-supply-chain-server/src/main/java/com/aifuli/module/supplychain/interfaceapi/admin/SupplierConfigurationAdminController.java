@@ -14,7 +14,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -254,6 +253,16 @@ public class SupplierConfigurationAdminController {
                 getLoginUserId(), traceId(), null, null)));
     }
 
+    /** 管理恢复只准备当前履约配置，真实操作人和原因随恢复事件原子保存，不重试订单。 */
+    @PostMapping("/offers/rematerialize")
+    @PreAuthorize(ADMIN_EXPRESSION)
+    @Operation(summary = "技术条件修复后恢复报价履约快照")
+    public CommonResult<SupplierOfferPublicationService.MaterializationRecoveryResult> rematerializeOffer(
+            @Valid @RequestBody RematerializeOfferReqVO request) {
+        return success(offerService.rematerialize(request.getOfferNo(), request.getExpectedOfferVersion(),
+                getLoginUserId(), request.getReason(), traceId()));
+    }
+
     private static String traceId() {
         String traceId = TracerUtils.getTraceId();
         return traceId == null || traceId.isBlank() ? "admin-" + UUID.randomUUID() : traceId;
@@ -358,7 +367,8 @@ public class SupplierConfigurationAdminController {
     @Data
     public static class ValidateConnectorReqVO {
         @NotNull private Long connectorVersionId;
-        @NotEmpty private Set<String> capabilities;
+        /** 只读电影采集允许空集合；服务端仍按适配器声明严格校验，禁止遗漏字段。 */
+        @NotNull private Set<String> capabilities;
         @Min(1) private int validMinutes;
         @NotBlank @Size(max = 512) private String reason;
     }
@@ -396,6 +406,13 @@ public class SupplierConfigurationAdminController {
         @NotBlank private String supplierCode;
         @NotBlank private String platformSkuCode;
         @NotBlank @Size(max = 64) private String offerCode;
+    }
+
+    @Data
+    public static class RematerializeOfferReqVO {
+        @NotBlank private String offerNo;
+        @NotNull @Min(0) private Long expectedOfferVersion;
+        @NotBlank @Size(max = 512) private String reason;
     }
 
     @Data

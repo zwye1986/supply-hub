@@ -157,13 +157,15 @@ CAS 重试继续原 SKU、target 和已存在的永久报价；当前价／路�
 - `ProjectAppCredentialService`：能力停用后的摘要查询例外同时精确认可 v1/v2 QUERY，不用字符串前缀放宽其它操作。
 - `ProjectCallContextAccessor` 及两个项目 Facade：分别校验对应 v2 操作，不能将 v2上下文伪装成 v1操作码或借查询身份创建订单。
 - server `application.yaml`：管理登录放行只新增三个精确路径，不开放整个 open-api；HMAC保护不能遗漏。
-- `aifuli-gateway`：新增三个精确 POST 路由，无rewrite，原始请求／响应字节透传；其它方法／兄弟路径不开放。Path 使用展开配置显式 `matchTrailingSlash=false`，覆盖共用的 v1/v2 六条注册路径；不能把默认尾斜杠匹配当成精确匹配。合法 v1 路径保持不变，尾斜杠仍非签名合同路径。
+- `aifuli-gateway`：新增三个精确 POST 路由，无rewrite，原始请求／响应字节透传；其它方法／兄弟路径不开放。Path 使用 `Path=路径1,路径2,…,false` 简写，末项明确指定 `matchTrailingSlash=false`，覆盖共用的 v1/v2 六条注册路径；不能把默认尾斜杠匹配当成精确匹配。合法 v1 路径保持不变，尾斜杠仍非签名合同路径。2026-11-12 修订：Gateway 4.3.3 的 `GATHER_LIST_TAIL_FLAG` 会收集 args 的各个值，而不会再次拆分展开式 `args.patterns` 内的逗号字符串；旧写法将六条路径绑定成一条而全部不匹配。回归必须从实际 YAML 经 Spring Binder、ConfigurationService 和 RouteDefinitionRouteLocator 构建最终路由，验证路径与 Method 的组合，不得在测试中手工拆分字符串或直接赋值 Config 掩盖运行时绑定问题。生产 Nacos 是覆盖层，仓库修复不代表生产已生效，须经单独授权发布并验证六条入口及负例。
 - common `ApiAccessLogPathUtils`：v2根及子路径纳入已有敏感分类，原匹配边界不扩到名称相似的兄弟路径。Gateway／Servlet访问日志、拦截器及安全异常渲染同步受保护；不消费／输出目标和卡密正文、query或签名秘密。
 - `script/deploy` 测试站点 Nginx模板：只增加v2三个精确路径，不开放 `/open-api/**`；原始正文／认证头／trace-id透传，1MiB上限及错误语义保持。实际外层入口在pro197，供应链／Gateway在pro143，不把修改pro143当作公网已通。
 
 遵守 `2026-10-04-logging-standardization-spec.md` 与现有敏感保护，不借新增路径建设新的脱敏策略或全系统日志工程。日志只记录原已许可的定位摘要，业务／系统异常终结责任不重复，trace-id响应单值不变。
 
 共同匹配工具改动影响其它进程的分类与异常保护，必须执行直接受影响共享框架／Gateway回归；不因此重构八进程配置，不新增Feign扫描或跨模块表访问。
+
+2026-11-12 生产入口修复已获单独授权：20:21:41 pro106 Gateway 动态装载修正后的 Nacos Path 简写，20:40:08 仅更新并重启 Gateway。重启前后内网、公网分别核验六条无签名 POST，均从路由 404 恢复为身份拒绝 `1050001001`；GET、尾斜杠、子路径、v3 及其他 open-api 仍拒绝，管理 API 仍未登录 401。此结果证明精确路由到达鉴权边界，不证明合法签名订单、履约、资产或资金闭环成功，未发送真实签名交易。配置与制品身份、对照及回退材料见 `docs/集成测试.md` 的“2026-11-12 生产 Gateway 路由修正、制品发布与重启验收”。
 
 ## 8. 管理页面、目录查询与接入迁移
 

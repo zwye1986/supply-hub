@@ -4,13 +4,28 @@ import com.aifuli.framework.mybatis.core.mapper.BaseMapperX;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO;
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
 
 import java.util.Collection;
 import java.util.List;
 
 @Mapper
 public interface SupplierOfferMapper extends BaseMapperX<SupplierOfferDO> {
+
+    /**
+     * 合作商品按平台 SPU 编码、SKU 编码、Offer 主键升序后分页，筛选与计数仍以未退役 Offer 为准。
+     * LambdaQueryWrapper 无法表达跨表排序，使用 XML LEFT JOIN 保留缺失平台主数据的历史关联。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#55-合作商品}。
+     */
+    IPage<SupplierOfferDO> selectCatalogPage(IPage<SupplierOfferDO> page,
+            @Param("supplierId") Long supplierId, @Param("retiredStatus") Short retiredStatus,
+            @Param("skuIds") Collection<Long> skuIds);
+
+    /** 与分页共用目录过滤及排序，兼容 pageSize=-1；skuIds 为 null 表示不按供货范围筛选。 */
+    List<SupplierOfferDO> selectCatalogList(@Param("supplierId") Long supplierId,
+            @Param("retiredStatus") Short retiredStatus, @Param("skuIds") Collection<Long> skuIds);
 
     default SupplierOfferDO selectByNo(String offerNo) {
         return selectOne(SupplierOfferDO::getOfferNo, offerNo);

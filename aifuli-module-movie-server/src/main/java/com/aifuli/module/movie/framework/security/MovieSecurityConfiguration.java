@@ -2,32 +2,43 @@ package com.aifuli.module.movie.framework.security;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 
 /**
- * 电影工程骨架的临时访问边界，仅允许读取无详情健康状态。
- *
- * <p>TODO：业务 RPC 开发时补齐系统间鉴权后，再开放明确的接口，不能直接放行 RPC 通配路径。
- * 设计：docs/business/电影子系统与中台履约详细设计.md#51-工程初始化落地约定2026-09-07</p>
+ * 独立电影安全边界：仅开放健康检查与八个受专用令牌保护的查询 RPC。
+ * 设计：docs/superpowers/specs/2026-11-06-movie-toc-query-design.md#5-内部-rpc-与安全
  */
 @Configuration(proxyBeanMethods = false)
 public class MovieSecurityConfiguration {
 
-    /**
-     * 建立独立安全链，未实现的业务接口一律拒绝访问，不创建登录会话。
-     *
-     * @param http 电影进程的 HTTP 安全配置器
-     * @return 仅开放健康检查的过滤器链
-     * @throws Exception 安全链配置失败时保留异常并阻止启动
-     */
+    /** 精确查询路径同用于授权和 CSRF 例外，未知 RPC 与其它 HTTP 方法继续拒绝。 */
+    private static final String[] BROWSE_PATHS = {
+            "/rpc-api/movie/browse/cities/list", "/rpc-api/movie/browse/films/hot",
+            "/rpc-api/movie/browse/films/soon", "/rpc-api/movie/browse/films/detail",
+            "/rpc-api/movie/browse/cinemas/list", "/rpc-api/movie/browse/cinemas/detail",
+            "/rpc-api/movie/browse/cinemas/schedules", "/rpc-api/movie/browse/films/shows"
+    };
+
+    /** 无会话服务认证不依赖浏览器 CSRF；只对明确登记的八条内部路径忽略 CSRF。 */
     @Bean
-    public SecurityFilterChain movieSecurityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain movieSecurityFilterChain(HttpSecurity http, MovieBrowseRpcAccess access) throws Exception {
         return http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .csrf(csrf -> csrf.ignoringRequestMatchers(BROWSE_PATHS))
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint((request, response, failure) -> {
+                            response.setStatus(401);
+                            response.setContentType("application/json;charset=UTF-8");
+                            response.getWriter().write("{\"code\":401,\"msg\":\"电影查询服务认证失败\",\"data\":null}");
+                        }))
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health").permitAll()
+                        .requestMatchers(HttpMethod.POST, BROWSE_PATHS)
+                        .access((authentication, context) -> new AuthorizationDecision(access.allowed(context.getRequest())))
                         .anyRequest().denyAll())
                 .build();
     }

@@ -244,6 +244,9 @@ public class SupplierOrderLifecycle {
                     + ", current=" + operation.getExecutionGeneration());
         }
 
+        // 资金与交付的终结边界再核活动身份，禁止绕过异步编排直接提交旧尝试。
+        if (locked == null || !locked.isActiveAttempt()) throw new IllegalStateException("不是当前活动尝试，禁止交付或扣款");
+
         // Guard 2: 资产载荷与201／202投影严格合法性；不将仅供应商成功视为平台已交付。
         if (outcome.assets() == null || outcome.assets().size() != 1) {
             throw new IllegalStateException("Huasheng commit requires exactly one asset");
@@ -356,20 +359,36 @@ public class SupplierOrderLifecycle {
 
     /**
      * 锁后追加独立的华昇结果事实，不覆盖历史，不依赖普通日志判断四次查单或历史成功。
-     * 调用方必须已通过当前执行围栏；与结果/Timer或人工动作证据同一事务。
+     * 活动与失格结果均可留证，留证不赋予推进共享聚合资格；与结果/Timer或人工动作证据同一事务。
      * 设计：docs/superpowers/specs/2026-10-13-huasheng-error-classification-and-failure-closure-design.md#7-持久化与协议兼容。
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = org.springframework.transaction.annotation.Propagation.MANDATORY, rollbackFor = Exception.class)
     public void recordHuashengResult(String operationNo, HuashengStepFact fact, String traceId, LocalDateTime startedAt) {
+        recordHuashengResult(operationNo, fact, traceId, startedAt, null);
+    }
+
+    /**
+     * 失格出站结果绑定原permit代次；同一代次、端点已留证的结果应用重放不新增一次物理调用。
+     * 不对无permit的回调或人工核实做此去重。
+     * 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#62-旧尝试绝不能更新共享request和原预留。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = org.springframework.transaction.annotation.Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void recordHuashengResult(String operationNo, HuashengStepFact fact, String traceId, LocalDateTime startedAt,
+                                    Long permitGeneration) {
         var locked = frequencyLifecycle.lockForResult(operationNo);
         var op = locked.operation();
         var b = locked.bOrder();
+        if (permitGeneration != null && callLogMapper.selectCount(new LambdaQueryWrapper<FulfillmentCallLogDO>()
+                .eq(FulfillmentCallLogDO::getOperationId, op.getId())
+                .eq(FulfillmentCallLogDO::getExecutionGeneration, permitGeneration)
+                .eq(FulfillmentCallLogDO::getEndpointCode, fact.endpoint().name())
+                .isNotNull(FulfillmentCallLogDO::getEvidenceCiphertext)) > 0) return;
         int resultOrdinal = Math.toIntExact(callLogMapper.selectCount(new LambdaQueryWrapper<FulfillmentCallLogDO>()
                 .eq(FulfillmentCallLogDO::getOperationId, op.getId())
                 .isNotNull(FulfillmentCallLogDO::getEvidenceCiphertext)) + 1);
         // 两分支保持 Integer：无码未知留 NULL，不拆箱或伪造业务成功（设计 §7）。
         var row = FulfillmentCallLogDO.builder().callNo(businessNoGenerator.next(BusinessNoPrefixes.CL))
-                .operationId(op.getId()).bOrderId(b.getId()).executionGeneration(op.getExecutionGeneration())
+                .operationId(op.getId()).bOrderId(b.getId()).executionGeneration(permitGeneration == null ? op.getExecutionGeneration() : permitGeneration)
                 .attemptNo(resultOrdinal)
                 .direction(fact.endpoint() == HuashengStepFact.Endpoint.CALLBACK ? "INBOUND" : "OUTBOUND")
                 .connectorVersionId(b.getConnectorVersionId()).endpointCode(fact.endpoint().name())
@@ -603,6 +622,9 @@ public class SupplierOrderLifecycle {
                     + ", current=" + operation.getExecutionGeneration());
         }
 
+        if (!Objects.equals(request.getActiveBOrderId(), bOrder.getId())) {
+            throw new IllegalStateException("不是当前活动尝试，禁止失败释放");
+        }
         // Guard 2: 不得存在已交付资产（设计 §5.2 第 3 项）
         List<FulfillmentAssetDO> existingAssets = assetMapper.selectList(new LambdaQueryWrapper<FulfillmentAssetDO>()
                 .eq(FulfillmentAssetDO::getBOrderId, bOrder.getId()));
@@ -637,6 +659,7 @@ public class SupplierOrderLifecycle {
             throw new IllegalStateException("Terminal contradiction on trusted failure closure: " + bOrder.getBOrderNo());
         }
 
+        if (!locked.isActiveAttempt()) throw new IllegalStateException("不是当前活动尝试，禁止失败释放");
         LocalDateTime now = databaseClock.now();
         if (!now.isBefore(permit.leaseUntil())) throw new IllegalStateException("可信失败资格已过期");
         var reservation = fundReservationService.lockSnapshotByReference(request.fundsBuyerId(), FundReferenceType.CARD_ORDER.code(), request.getRequestNo());
@@ -734,8 +757,82 @@ public class SupplierOrderLifecycle {
                 operation.getStatus(), bOrder.getFulfillmentStatus(), order.getOrderStatus(), true);
     }
 
+    /**
+     * 线下结论只终结本地履约，不消费在线失败证明、不改写供应商观察、不发出外呼。
+     * 调用者在同一事务先锁Case/action；本入口复用聚合锁并在资金锁下检查交付冲突。
+     * 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#4-人工失败在一个本地事务中完成。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
+    public ManualFailureResult closeHuashengManualFailure(String operationNo, String reason, String traceId, String actionNo) {
+        var locked = frequencyLifecycle.lockForResult(operationNo);
+        if (locked == null || !locked.isActiveAttempt()
+                || locked.request().getStatus() != FulfillmentRequestStatus.MANUAL.getCode()
+                || locked.order().getOrderStatus() != SupplyChainOrderStatus.MANUAL.getCode()) {
+            throw new IllegalStateException("仅当前活动人工尝试可线下终结");
+        }
+        var request = locked.request();
+        var order = locked.order();
+        var before = fundReservationService.lockSnapshotByReference(request.fundsBuyerId(),
+                FundReferenceType.CARD_ORDER.code(), request.getRequestNo());
+        if (assetMapper.selectCount(new LambdaQueryWrapper<FulfillmentAssetDO>()
+                .eq(FulfillmentAssetDO::getFulfillmentRequestId, request.getId())
+                .in(FulfillmentAssetDO::getLifecycleStatus, FulfillmentAssetStatus.AVAILABLE.getCode(),
+                        FulfillmentAssetStatus.DELIVERED.getCode())) > 0) {
+            return new ManualFailureResult(before, before,
+                    com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentCaseActionCodes.LOCAL_DELIVERY_CONFLICT);
+        }
+        if (before == null || before.status() != FundReservationService.RESERVED || before.committedAmount() != 0
+                || before.remainingAmount() <= 0 || before.totalAmount() != order.getBuyerSettlementAmount()) {
+            return new ManualFailureResult(before, before,
+                    com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentCaseActionCodes.RESERVATION_CONFLICT);
+        }
+        String terminalReason = com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentCaseActionCodes.MANUAL_CONFIRMED_FAILURE;
+        LocalDateTime now = databaseClock.now();
+        for (var operation : locked.relatedOperations()) {
+            if (!Objects.equals(operation.getBOrderId(), locked.bOrder().getId())
+                    || operation.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode()
+                    || operation.getStatus() == SupplierOrderOperationStatus.FAILED.getCode()) continue;
+            // 原始结果分类和checkpoint不改，只有未完成操作失效；不伪造供应商REJECTED。
+            operation.setStatus(SupplierOrderOperationStatus.FAILED.getCode());
+            operation.setExecutionGeneration(Math.incrementExact(operation.getExecutionGeneration()));
+            operation.setCompletedAt(now); operation.setUpdatedAt(now);
+            if (operationMapper.update(operation, new LambdaUpdateWrapper<FulfillmentOperationDO>()
+                    .eq(FulfillmentOperationDO::getId, operation.getId())
+                    .set(FulfillmentOperationDO::getExecutionLeaseUntil, null)
+                    .set(FulfillmentOperationDO::getNextRecoverAt, null)) != 1) throw new IllegalStateException("人工终结操作CAS失败");
+        }
+        var b = locked.bOrder();
+        b.setFulfillmentStatus(BOrderFulfillmentStatus.FAILED.getCode());
+        b.setTerminalReasonCode(terminalReason); b.setTerminalReasonNote(sanitizeNote(reason));
+        b.setActiveFlag(null); b.setCompletedAt(now); b.setUpdatedAt(now);
+        if (updateBOrderState(b, true) != 1) throw new IllegalStateException("人工终结尝试CAS失败");
+        request.setStatus(FulfillmentRequestStatus.FAILED.getCode());
+        request.setAggregateVersion(Math.incrementExact(request.getAggregateVersion())); request.setUpdatedAt(now);
+        if (requestMapper.update(request, new LambdaUpdateWrapper<FulfillmentRequestDO>()
+                .eq(FulfillmentRequestDO::getId, request.getId())
+                .eq(FulfillmentRequestDO::getActiveBOrderId, b.getId())
+                .set(FulfillmentRequestDO::getActiveBOrderId, null)) != 1) throw new IllegalStateException("人工终结Request CAS失败");
+        short from = order.getOrderStatus();
+        order.setOrderStatus(SupplyChainOrderStatus.FAILED.getCode());
+        order.setBusinessStage(SupplyChainOrderTypes.STAGE_CARD_FAILED);
+        order.setDetailVersion(Math.incrementExact(order.getDetailVersion())); order.setCompletedAt(now); order.setUpdatedAt(now);
+        if (orderMapper.updateById(order) != 1) throw new IllegalStateException("人工终结平台单CAS失败");
+        statusLogMapper.insert(OrderStatusLogDO.builder().orderId(order.getId()).detailVersion(order.getDetailVersion())
+                .fromOrderStatus(from).toOrderStatus(order.getOrderStatus()).fromAftersaleStatus(order.getAftersaleStatus())
+                .toAftersaleStatus(order.getAftersaleStatus()).businessStage(order.getBusinessStage())
+                .sourceEventType(com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentCaseActionCodes.OFFLINE_CONFIRM_FAILURE)
+                .sourceEventNo(actionNo).reasonCode(terminalReason).traceId(traceId).createdAt(now).build());
+        var after = fundReservationService.releaseByReference(request.fundsBuyerId(), FundReferenceType.CARD_ORDER.code(),
+                request.getRequestNo(), order.getOrderNo(), traceId, actionNo);
+        return new ManualFailureResult(before, after, null);
+    }
+
+    /** 真实预留前后快照；拒绝不改状态，持久故障仍抛异常回滚，不用FAILED掩盖存储错误。 */
+    public record ManualFailureResult(FundReservationService.ReservationSnapshot before,
+                                      FundReservationService.ReservationSnapshot after, String failureReasonCode) { }
+
     /** 终结说明脱敏：截断至 DDL 上限，去除控制字符。 */
-    private static String sanitizeNote(String note) {
+    static String sanitizeNote(String note) {
         if (note == null || note.isBlank()) {
             return null;
         }
@@ -801,6 +898,76 @@ public class SupplierOrderLifecycle {
         });
     }
 
+    /**
+     * 卡管编排内部的状态/资产/资金写入边界，调用者已在相同聚合事务核验租约、版本及订单级到账证据。
+     * 不开放HTTP/RPC调用；必须持有卡管checkpoint和当前代次，MANUAL仍保留活动尝试及预占。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#62-原单查询和崩溃恢复。
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+            rollbackFor = Exception.class)
+    public void applyCardshopOutcome(String operationNo, OperationOutcome outcome, String traceId, long generation) {
+        var locked = frequencyLifecycle.lockForResult(operationNo);
+        if (locked == null || !Objects.equals(locked.operation().getCheckpointSchemaVersion(),
+                com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec.STORED_SCHEMA_VERSION)
+                || !Objects.equals(locked.operation().getExecutionGeneration(), generation)) {
+            throw new IllegalStateException("卡管结果资格失效");
+        }
+        var op = locked.operation(); var bo = locked.bOrder(); var req = locked.request(); var order = locked.order();
+        LocalDateTime now = databaseClock.now();
+        if (op.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode() || op.getStatus() == SupplierOrderOperationStatus.FAILED.getCode()) return;
+        if (outcome.externalOrderNo() != null && outcome.outcomeClass() != OperationOutcomeClass.MANUAL_REQUIRED) {
+            bo.setExternalOrderNo(outcome.externalOrderNo());
+        }
+        switch (outcome.outcomeClass()) {
+            case SUCCEEDED -> handleSucceeded(op, bo, req, order, outcome, traceId, now, true);
+            case REJECTED -> {
+                if (assetMapper.selectCount(new LambdaQueryWrapper<FulfillmentAssetDO>().eq(FulfillmentAssetDO::getBOrderId, bo.getId())) != 0) {
+                    throw new IllegalStateException("卡管已有交付资产不能释放预占");
+                }
+                handleRejected(op, bo, req, order, outcome, traceId, now, true);
+            }
+            case ACCEPTED -> handleAccepted(op, bo, outcome, now);
+            case RESULT_UNKNOWN -> handleResultUnknown(op, bo, outcome, now);
+            default -> {
+                handleManualOrOther(op, bo, req, order, outcome, traceId, now, true);
+                operationMapper.update(null, new LambdaUpdateWrapper<FulfillmentOperationDO>().eq(FulfillmentOperationDO::getId, op.getId())
+                        .set(FulfillmentOperationDO::getCompletedAt, null));
+            }
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                if (outcome.outcomeClass() == OperationOutcomeClass.RESULT_UNKNOWN || outcome.outcomeClass() == OperationOutcomeClass.ACCEPTED) {
+                    log.debug("[cardshopResult][卡管非终态观察提交] operationNo={}, result={}", operationNo, outcome.outcomeClass());
+                } else {
+                    log.info("[cardshopResult][卡管结果事务提交确认] operationNo={}, result={}", operationNo, outcome.outcomeClass());
+                }
+            }
+        });
+    }
+
+    /** 安全观察仅含订单状态、资金状态、版本及摘要；迟到结果也留审计，不序列化内部资产事实。 */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = org.springframework.transaction.annotation.Propagation.MANDATORY,
+            rollbackFor = Exception.class)
+    public void observeCardshopOutcome(String operationNo, OperationOutcome outcome, String traceId, boolean query) {
+        var locked = frequencyLifecycle.lockForResult(operationNo);
+        if (locked == null) return;
+        var now = databaseClock.now();
+        persistCallLog(locked.operation(), locked.bOrder(), outcome.callDigest(), now);
+        if (outcome.protocolFact() instanceof com.aifuli.module.supplychain.border.fulfillment.domain.CardshopOrderFact f) {
+            byte[] bytes;
+            try {
+                bytes = objectMapper.writeValueAsBytes(java.util.Arrays.asList(f.orderSn(), f.outOrderSn(), f.version(), f.state(),
+                        f.deliveryClosed(), f.deliveredQuantity(), f.chargeState(), f.chargedAmountFen(), f.refundedAmountFen(), f.paymentRecordId(), f.refundRecordId()));
+            } catch (java.io.IOException failure) { throw new IllegalStateException("卡管状态观察编码失败"); }
+            byte[] digest;
+            try { digest = hmacFingerprint.fingerprint("CARDSHOP_OBSERVATION", bytes); }
+            finally { Arrays.fill(bytes, (byte) 0); }
+            var safe = OperationOutcome.builder().outcomeClass(outcome.outcomeClass()).rawObservation(
+                    new RawObservationFact(query ? "QUERY_RESPONSE" : "CREATE_RESPONSE", f.orderSn(), f.state(), f.chargeState() + ":v" + f.version(), digest, null, now)).build();
+            persistObservation(locked.operation(), locked.bOrder(), safe, traceId, now);
+        }
+    }
+
     private boolean isHuasheng(FulfillmentOperationDO operation, OperationOutcome outcome) {
         if (operation != null) {
             String step = operation.getAdapterStepCode();
@@ -836,6 +1003,12 @@ public class SupplierOrderLifecycle {
         }
         if (isHuasheng(operation, outcome)) {
             throw new IllegalStateException("华昇操作必须使用专用受控 permit 入口推进: operationNo=" + operationNo);
+        }
+        if (Objects.equals(operation.getCheckpointSchemaVersion(),
+                com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopCheckpointCodec.STORED_SCHEMA_VERSION)
+                || outcome.protocolFact() instanceof com.aifuli.module.supplychain.border.fulfillment.domain.CardshopOrderFact
+                || outcome.assets().stream().anyMatch(a -> a.protectedPayloadType() == OperationAssetFact.ProtectedPayloadType.CARDSHOP)) {
+            throw new IllegalStateException("卡管操作必须使用专用受控入口推进");
         }
         BOrderDO bOrder = locked != null ? locked.bOrder() : bOrderMapper.selectById(operation.getBOrderId());
         if (bOrder == null) {
@@ -1433,7 +1606,10 @@ public class SupplierOrderLifecycle {
         }
         for (OperationAssetFact assetFact : outcome.assets()) {
             if (assetFact.hasProtectedPayload()) {
-                persistHuashengAsset(bOrder, operation, request, assetFact, now);
+                switch (assetFact.protectedPayloadType()) {
+                    case CARDSHOP -> persistCardshopAsset(bOrder, operation, request, assetFact, now);
+                    case HUASHENG -> persistHuashengAsset(bOrder, operation, request, assetFact, now);
+                }
                 continue;
             }
             String assetNo = businessNoGenerator.next(BusinessNoPrefixes.FA);
@@ -1499,6 +1675,68 @@ public class SupplierOrderLifecycle {
             assetMapper.insert(assetDO);
             log.info("[供应商订单][lifecycle] 资产持久化成功 assetNo={}, bOrderNo={}, sequenceNo={}",
                     assetNo, bOrder.getBOrderNo(), assetFact.sequenceNo());
+        }
+    }
+
+    /**
+     * 卡管资产持久基础，不授予资金终结资格；调用者必须持有聚合事务及锁。
+     * 相同顺序号只接受完整事实重放，跨单凭证由既有HMAC唯一键拒绝，不覆盖旧密文。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#8-卡密须完整落库并能从中台标准接口取回。
+     */
+    private void persistCardshopAsset(BOrderDO bOrder, FulfillmentOperationDO operation,
+                                     FulfillmentRequestDO request, OperationAssetFact fact, LocalDateTime now) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("卡管资产持久化必须处于聚合事务内");
+        }
+        var codec = new com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopAssetCodec();
+        byte[] plaintext = codec.validate(fact);
+        byte[] fingerprintInput = null;
+        byte[] previousPlaintext = null;
+        byte[] previousCanonical = null;
+        try {
+            if (fact.validUntil() != null && !fact.validUntil().isAfter(now)) {
+                throw new IllegalArgumentException("卡管资产已过期");
+            }
+            fingerprintInput = codec.fingerprintInput(bOrder.getSupplierId(), fact);
+            byte[] fingerprint = hmacFingerprint.fingerprint("FULFILLMENT_ASSET", fingerprintInput);
+            byte[] aad = (bOrder.getId() + "|" + fact.sequenceNo() + "|" + fact.assetType()).getBytes(StandardCharsets.UTF_8);
+            FulfillmentAssetDO previous = assetMapper.selectOne(new LambdaQueryWrapper<FulfillmentAssetDO>()
+                    .eq(FulfillmentAssetDO::getBOrderId, bOrder.getId())
+                    .eq(FulfillmentAssetDO::getSequenceNo, fact.sequenceNo()));
+            if (previous != null) {
+                boolean same = Objects.equals(previous.getOperationId(), operation.getId())
+                        && Objects.equals(previous.getFulfillmentRequestId(), request.getId())
+                        && Objects.equals(previous.getSupplierId(), bOrder.getSupplierId())
+                        && Objects.equals(previous.getBuyerId(), request.getBuyerId())
+                        && Objects.equals(previous.getAssetType(), fact.assetType())
+                        && Objects.equals(previous.getUnitQuantity(), 1L)
+                        && Objects.equals(previous.getExternalAssetId(), fact.externalAssetId())
+                        && previous.getExternalProductId() == null
+                        && Objects.equals(previous.getValidFrom(), fact.validFrom())
+                        && Objects.equals(previous.getValidUntil(), fact.validUntil())
+                        && Arrays.equals(previous.getFingerprint(), fingerprint);
+                if (!same) throw new IllegalStateException("卡管资产事实冲突");
+                previousPlaintext = envelopeCrypto.decrypt(previous.getEncryptedPayload(), previous.getKeyVersion(), aad);
+                try { previousCanonical = codec.validateStoredPayload(fact, previousPlaintext); }
+                catch (IllegalArgumentException invalid) { throw new IllegalStateException("卡管资产事实冲突"); }
+                if (!MessageDigest.isEqual(plaintext, previousCanonical)) throw new IllegalStateException("卡管资产事实冲突");
+                return;
+            }
+            var encrypted = envelopeCrypto.encrypt(plaintext, aad);
+            assetMapper.insert(FulfillmentAssetDO.builder()
+                    .assetNo(businessNoGenerator.next(BusinessNoPrefixes.FA)).fulfillmentRequestId(request.getId())
+                    .bOrderId(bOrder.getId()).operationId(operation.getId()).supplierId(bOrder.getSupplierId())
+                    .buyerId(request.getBuyerId()).sequenceNo(fact.sequenceNo()).unitQuantity(1L).assetType(fact.assetType())
+                    .externalAssetId(fact.externalAssetId()).validFrom(fact.validFrom()).validUntil(fact.validUntil())
+                    .encryptedPayload(encrypted.ciphertext()).maskedValue("****").fingerprint(fingerprint)
+                    .keyVersion(encrypted.keyVersion()).lifecycleStatus(FulfillmentAssetStatus.AVAILABLE.getCode())
+                    .version(0L).createdAt(now).updatedAt(now).build());
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
+            if (fingerprintInput != null) Arrays.fill(fingerprintInput, (byte) 0);
+            if (previousPlaintext != null) Arrays.fill(previousPlaintext, (byte) 0);
+            if (previousCanonical != null) Arrays.fill(previousCanonical, (byte) 0);
         }
     }
 

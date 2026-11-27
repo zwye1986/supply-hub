@@ -137,9 +137,17 @@ spring:
             - id: supply-chain-standard-orders
               uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
               predicates:
+                # 末项 false 禁止尾斜杠；展开式 patterns 的逗号字符串不会被 Gateway 拆成多条路径。
+                # 设计见 docs/superpowers/specs/2026-10-12-platform-sku-order-contract-design.md#7-端到端安全接线。
+                - Path=/open-api/supply-chain/project/v1/orders,/open-api/supply-chain/project/v1/orders/query,/open-api/supply-chain/project/v1/orders/assets/query,/open-api/supply-chain/project/v2/orders,/open-api/supply-chain/project/v2/orders/query,/open-api/supply-chain/project/v2/orders/assets/query,false
+                - Method=POST
+            # 电影八个 POST 原样透传至中台验签，禁止公开内部 RPC 或重写正文（2026-11-06 设计 §5）。
+            - id: supply-chain-movie-browse
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
                 - name: Path
                   args:
-                    patterns: /open-api/supply-chain/project/v1/orders, /open-api/supply-chain/project/v1/orders/query, /open-api/supply-chain/project/v1/orders/assets/query, /open-api/supply-chain/project/v2/orders, /open-api/supply-chain/project/v2/orders/query, /open-api/supply-chain/project/v2/orders/assets/query
+                    patterns: /open-api/movie/v1/cities/list, /open-api/movie/v1/films/hot, /open-api/movie/v1/films/soon, /open-api/movie/v1/films/detail, /open-api/movie/v1/cinemas/list, /open-api/movie/v1/cinemas/detail, /open-api/movie/v1/cinemas/schedules, /open-api/movie/v1/films/shows
                     matchTrailingSlash: false
                 - Method=POST
             # 华昇签名回调保留原始正文、路径和验签头；仅开放单版本 POST。
@@ -155,6 +163,21 @@ spring:
               uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
               predicates:
                 - Path=/callbacks/suppliers/renyue/{connectorVersionId}
+                - Method=POST
+            # 央视频路由与既有路由同属一个数组，不能用导入文件的同名数组覆盖。
+            # 独立开关默认关闭；生产启用前仍须完成Q9确认及服务端Q6认证。
+            # 设计见 docs/superpowers/specs/2026-11-25-yangshipin-scenic-ticket-design.md#6-金额与协议安全。
+            - id: supply-chain-yangshipin-scenic-catalog
+              enabled: ${aifuli.gateway.yangshipin.routes.enabled:false}
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/open-api/yangshipin/v1/project/list,false
+                - Method=GET
+            - id: supply-chain-yangshipin-scenic-commands
+              enabled: ${aifuli.gateway.yangshipin.routes.enabled:false}
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/open-api/yangshipin/v1/ticket/lock,/open-api/yangshipin/v1/ticket/unlock,/open-api/yangshipin/v1/order/complete,/open-api/yangshipin/v1/order/info,false
                 - Method=POST
           x-forwarded:
             prefix-enabled: false # 避免 Swagger 重复带上额外的 /admin-api/system 前缀

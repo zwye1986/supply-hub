@@ -61,7 +61,7 @@ public class SupplierSupplyScopeService {
     private final SupplierCooperativeProductService cooperativeProductService;
 
     /**
-     * 全量保存供应商配置，带id行保留身份。类型或分类改变前，以旧配置确定原合作商品并退役；
+     * 全量保存供应商配置，带id行保留身份。删除或类型、分类改变前，以旧配置确定原合作商品并退役；
      * 不因新配置或其它范围仍能覆盖而转移关系。校验、退役、同步定价与配置替换同一RC事务，失败全回滚。
      * 先锁供应商串行化生命周期写，拒绝非RC外层；无FK，先删除模式再替换范围。
      * 设计见 {@code docs/superpowers/specs/2026-10-20-supply-scope-change-retirement-design.md#4-事务定价与并发}。
@@ -128,6 +128,9 @@ public class SupplierSupplyScopeService {
             // 旧端未传身份且新旧行无法对应：拒绝，而不是静默绕过变更退役。
             throw exception(SUPPLIER_SCOPE_CONFLICT);
         }
+        // 删除与类型/分类编辑共用旧配置归属及退役事务；重新添加相同范围不能恢复旧合作关系。
+        existing.stream().map(SupplierSupplyScopeDO::getId)
+                .filter(id -> !retainedIds.contains(id)).forEach(changedIds::add);
         cooperativeProductService.retireForScopeChanges(supplier, existing, changedIds, operatorId);
         log.info("保存供货配置校验完成 supplierCode={} lineCount={} modeCount={} operatorId={}",
                 supplierCode, normalized.size(), modeCount, operatorId);

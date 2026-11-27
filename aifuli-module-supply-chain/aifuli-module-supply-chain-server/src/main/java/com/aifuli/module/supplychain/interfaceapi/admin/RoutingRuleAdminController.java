@@ -7,6 +7,10 @@ import com.aifuli.module.supplychain.routing.application.RoutingRuleAdminCommand
 import com.aifuli.module.supplychain.routing.application.RoutingRuleAdminQueryService;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleAdminQueryService.RoutingRulePageQuery;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleAdminQueryService.RoutingRuleView;
+import com.aifuli.module.supplychain.routing.application.RoutingRuleAdminQueryService.RoutingRuleProductsView;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.RoutingProductQuery;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogQueryService.RoutingProductView;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleRouteMode;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleSaveSupport;
 import com.aifuli.module.supplychain.routing.application.RoutingRuleSaveSupport.NormalizedRulePatch;
@@ -55,7 +59,7 @@ import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminP
 import static com.aifuli.module.supplychain.interfaceapi.admin.SupplyChainAdminPermissions.ROUTING_RULE_UPDATE_STATUS_EXPRESSION;
 
 /**
- * 管理端路由规则（PRD 四级范围模型）：GET 投影当前生效版本；写入口经补丁发布落库；
+ * 管理端路由规则：列表/详情投影当前生效版本，商品查询另支持显式已发布版本；写入口经补丁发布落库；
  * ENABLED/DISABLED 为规则真实状态；受保护 GLOBAL_DEFAULT 不可删除。
  * <p>设计见 {@code docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#56-rest-契约}。</p>
  */
@@ -69,8 +73,42 @@ public class RoutingRuleAdminController {
 
     private final RoutingRuleAdminCommandService commandService;
     private final RoutingRuleAdminQueryService queryService;
+    private final ProductCatalogQueryService catalogQueryService;
     /** SaveSupport 无 Spring 依赖，控制器内直接实例化。 */
     private final RoutingRuleSaveSupport saveSupport = new RoutingRuleSaveSupport();
+
+    /**
+     * 目录资格与规则执行资格分离。
+     * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#42-get-routing-rulesproduct-options}。
+     */
+    @GetMapping("/product-options")
+    @PreAuthorize(ROUTING_RULE_QUERY_EXPRESSION)
+    @Operation(summary = "分页查询可配置的平台SKU", description = "同维并集、跨维交集；不按实时库存或建议价可用性过滤。")
+    public CommonResult<PageResult<RoutingProductView>> productOptions(
+            @RequestParam(required = false) List<String> distributorCodes,
+            @RequestParam(required = false) List<String> projectCodes,
+            @RequestParam(required = false) List<String> productTypeCodes,
+            @RequestParam(required = false) String keyword,
+            @Min(1) @RequestParam(required = false) Integer pageNo,
+            @Min(1) @Max(100) @RequestParam(required = false) Integer pageSize) {
+        return success(catalogQueryService.routingProductOptions(new RoutingProductQuery(distributorCodes,
+                projectCodes, productTypeCodes, keyword, pageNo, pageSize)));
+    }
+
+    /**
+     * 已发布版本固定关联身份，商品为当前投影。
+     * 设计见 {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#43-get-routing-rulesrulecodeproducts}。
+     */
+    @GetMapping("/{ruleCode}/products")
+    @PreAuthorize(ROUTING_RULE_QUERY_EXPRESSION)
+    @Operation(summary = "分页查询规则已配置商品", description = "省略版本取当前生效版本；显式版本仅限含该规则的STANDARD_PRODUCT已发布版本。")
+    public CommonResult<RoutingRuleProductsView> products(
+            @Size(max = 64) @PathVariable String ruleCode,
+            @RequestParam(required = false) Long policyVersionId,
+            @Min(1) @RequestParam(required = false) Integer pageNo,
+            @Min(1) @Max(100) @RequestParam(required = false) Integer pageSize) {
+        return success(queryService.products(ruleCode, policyVersionId, pageNo, pageSize));
+    }
 
     @GetMapping
     @PreAuthorize(ROUTING_RULE_QUERY_EXPRESSION)
@@ -102,14 +140,17 @@ public class RoutingRuleAdminController {
             @Parameter(description = "页码，从1开始")
             @Min(1) @RequestParam(required = false) Integer pageNo,
             @Parameter(description = "每页条数，最大100")
-            @Min(1) @Max(100) @RequestParam(required = false) Integer pageSize) {
+            @Min(1) @Max(100) @RequestParam(required = false) Integer pageSize,
+            @Parameter(description = "路由模式 AUTO/FIXED；未传不限制")
+            @RequestParam(required = false) String routeMode) {
         log.info("路由规则分页入口 userId={} name={} distributorCodes={} projectCodes={} productTypeCodes={} "
                         + "supplierCodes={} status={} updaters={} updateFrom={} updateTo={} pageNo={} pageSize={}",
                 getLoginUserId(), name, distributorCodes, projectCodes, productTypeCodes, supplierCodes,
                 status, updaters, updateFrom, updateTo, pageNo, pageSize);
         RoutingRulePageQuery query = new RoutingRulePageQuery(name, distributorCodes, projectCodes,
                 productTypeCodes, supplierCodes, ClosedEnums.parse(RoutingRuleStatus.class, status),
-                updaters, updateFrom, updateTo, pageNo, pageSize);
+                updaters, updateFrom, updateTo, pageNo, pageSize,
+                ClosedEnums.parse(RoutingRuleRouteMode.class, routeMode));
         return success(queryService.page(query));
     }
 
@@ -206,7 +247,8 @@ public class RoutingRuleAdminController {
                 request.getPrimarySupplierCode(),
                 toPriorities(request.getPriorities()),
                 toWeights(request.getWeights()),
-                request.getMaxSupplyPriceCents());
+                request.getMaxSupplyPriceCents(),
+                request.getSkuCodes());
     }
 
     private static List<PriorityInput> toPriorities(List<RoutingRuleSaveReqVO.PriorityItemReqVO> items) {

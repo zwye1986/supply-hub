@@ -71,6 +71,9 @@ public final class ApiAccessLogPathUtils {
             "/rpc-api/supply-chain/instore/channel-member/",
             "/rpc-api/supply-chain/instore/buyer-entry/",
             "/rpc-api/supply-chain/buyer/instore/payment/",
+            // 电影沿用项目签名请求保护；正文不进入通用参数日志。见电影ToC设计§5。
+            "/open-api/movie/v1/",
+            "/rpc-api/movie/browse/",
     };
 
     /**

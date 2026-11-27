@@ -116,6 +116,7 @@ public class ProjectAdminController {
                   "priceSource": "L3",
                   "priceSourceName": "福利项目",
                   "projectPriceCovered": true,
+                  "pricingRule": null,
                   "targetSchemaCode": "VOUCHER_DELIVERY_TARGET",
                   "targetSchemaVersion": 1,
                   "projectPricingConfig": {
@@ -154,7 +155,8 @@ public class ProjectAdminController {
                       "taxRateCode": "SIX_PERCENT",
                       "taxRateLabel": "6%"
                     }
-                  }
+                  },
+                  "moviePricing": null
                 }]
               }
             }
@@ -171,7 +173,8 @@ public class ProjectAdminController {
     @PreAuthorize(PROJECT_QUERY_EXPRESSION)
     @Operation(summary = "分页查询项目",
             description = "筛选用 projectName/projectCode/status[]/buyerCode/projectType[]/periodFrom/periodTo。"
-                    + "分页行含只读 skuCount/projectPriceSkuCount；view=simple 返回 {projectCode,projectName}[]。"
+                    + "分页行含只读 skuCount/projectPriceSkuCount；view=simple 返回 {projectCode,projectName}[]，"
+                    + "支持 projectName/projectCode/buyerCode 过滤，忽略其余筛选与分页。"
                     + "不要走 GET /buyers/{code}/projects。")
     public CommonResult<?> page(
             @Parameter(description = "采购项目名称，模糊") @RequestParam(required = false) String projectName,
@@ -185,7 +188,7 @@ public class ProjectAdminController {
             @Parameter(description = "页码，从 1 开始") @RequestParam(required = false) Integer pageNo,
             @Parameter(description = "每页条数") @RequestParam(required = false) Integer pageSize) {
         if (VIEW_SIMPLE.equals(view)) {
-            return success(queryService.listSimple(projectName, projectCode));
+            return success(queryService.listSimple(projectName, projectCode, buyerCode));
         }
         List<BuyerProjectStatus> statuses = status == null ? List.of()
                 : status.stream().map(ProjectAdminController::parseProjectStatus).toList();
@@ -240,7 +243,9 @@ public class ProjectAdminController {
             description = "只返回未移除行。SPU、类型与分类取平台商品主数据，marketPriceCents 取 SKU 市场划线价；"
                     + "projectPricingConfig 为当前项目综合定价版本保存的五组覆盖配置；"
                     + "priceSourceName 在项目专属分销价时为项目名称，否则为项目关联分销商名称；"
-                    + "finalPriceCents 为旧冻结版本单价，distPriceCents 为当前有效 L2。金额单位 CNY 分。",
+                    + "pricingRule 为兼容空字段，项目专属规则读取当前配置中 distributionInherited=false 的 distributionRule；"
+                    + "标准商品 finalPriceCents 有专属价时取项目价，否则取当前上级分销价 distPriceCents；"
+                    + "电影商品不物化静态成交价，读取 moviePricing 的可空专属引用、实际模板和全国规则。金额单位 CNY 分。",
             responses = @ApiResponse(responseCode = "200", description = "项目商品分页响应",
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ProjectProductsPageResponse.class,
@@ -277,7 +282,8 @@ public class ProjectAdminController {
     @PreAuthorize(PROJECT_UPDATE_EXPRESSION)
     @Operation(summary = "从分销商品发布到项目目录",
             description = "SKU 必须已是所属 Buyer 的未移除分销商品。默认 l3AdjustMode=FOLLOW_L2。"
-                    + "行内 pricing 可在同一事务保存项目综合定价；省略则全继承。编号 PLT_。金额单位 CNY 分。")
+                    + "标准商品行内 pricing 同事务保存项目综合定价；省略则全继承。电影商品须先有同 SPU 采购商有效模板，"
+                    + "省略 pricing 或全部继承不创建专属绑定；首次显式覆盖复制采购商完整电影模板后独立生效，不写静态结算版本。编号 PLT_。金额单位 CNY 分。")
     public CommonResult<com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogSaveRespVO> addProducts(@PathVariable String projectCode,
                                                     @Valid @RequestBody AddProjectProductsReqVO request) {
         List<ListingLine> lines = request.getItems().stream()
@@ -456,7 +462,7 @@ public class ProjectAdminController {
         @Schema(description = "CUSTOM时加减的CNY分")
         private Long amountCents;
         @Valid
-        @Schema(description = "可选的项目综合定价覆盖；与新增项目商品在同一事务保存。字段与分销商品行内定价相同")
+        @Schema(description = "与选品同事务的五组配置。电影省略或全继承不创建专属模板；首次显式覆盖复制上级完整电影模板后修改全国规则，保留城市；已有专属省略不隐式解绑")
         private BuyerProductCreatePricingReqVO pricing;
     }
 

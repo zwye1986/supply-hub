@@ -18,6 +18,9 @@ public interface ProjectAppCredentialVersionMapper extends BaseMapperX<ProjectAp
                 .eq(ProjectAppCredentialVersionDO::getKeyVersion, keyVersion));
     }
 
+    /** 无keyVersion协议固定读取CURRENT版本，不能尝试历史或GRACE密钥；应用标识使用参数绑定。 */
+    Integer selectCurrentKeyVersion(@org.apache.ibatis.annotations.Param("appId") String appId);
+
     /** 查询应用所有历史凭证版本；调用方不得回传 secretRef。 */
     default List<ProjectAppCredentialVersionDO> selectByApplicationId(Long applicationId) {
         return selectList(new LambdaQueryWrapper<ProjectAppCredentialVersionDO>()

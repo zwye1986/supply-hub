@@ -21,6 +21,57 @@ import java.util.stream.Stream;
 
 class ProjectStandardAssetPayloadDecoderTest {
     @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"cardshopPayloadVersion\":1,\"cardCode\":\"secret\"}",
+                "{\"cardshopPayloadVersion\":null,\"cardCode\":\"secret\"}",
+                "{\"cardshopAsset\":null,\"cardCode\":\"secret\"}",
+                "{\"cardshopAsset\":{},\"cardCode\":\"secret\"}",
+                "{\"cardshopPayloadVersion\":2,\"cardshopAsset\":{},\"cardCode\":\"secret\"}",
+                "{\"cardshopPayloadVersion\":1,\"supplierPayload\":{},\"cardCode\":\"secret\"}"
+            })
+    void corruptCardshopMarkerCannotFallBackToLegacyDelivery(String raw) {
+        var crypto = mock(EnvelopeCryptoPort.class);
+        byte[] plain = raw.getBytes(StandardCharsets.UTF_8);
+        when(crypto.decrypt(any(), any(), any())).thenReturn(plain);
+        assertThatThrownBy(
+                        () ->
+                                new ProjectStandardAssetPayloadDecoder(
+                                                crypto,
+                                                new ObjectMapper(),
+                                                mock(SupplyChainDatabaseClock.class))
+                                        .decode(huashengAsset()))
+                .isInstanceOf(ProjectStandardAssetQueryFailure.class)
+                .hasMessageNotContaining("secret");
+        assertThat(plain).containsOnly((byte) 0);
+    }
+
+    @Test
+    void cardshopClosedPayloadPreservesCredentialsAndUnknownValidityRule() {
+        var crypto = mock(EnvelopeCryptoPort.class);
+        byte[] plain =
+                ("{\"cardshopPayloadVersion\":1,\"cardshopAsset\":{"
+                     + "\"sequence_no\":1,\"asset_id\":\"ASSET_1\",\"asset_type\":\"CARD_CODE_SECRET\",\"delivery_schema_version\":\"1\",\"card_code\":\""
+                     + "  SYNTHETIC-001 \",\"card_secret\":\" PASS-002 "
+                     + " \",\"voucher_code\":null,\"voucher_url\":null,\"validity_unknown\":true,\"valid_until\":null,\"validity_rule\":\""
+                     + " 原规则未知 \"}}")
+                        .getBytes(StandardCharsets.UTF_8);
+        when(crypto.decrypt(any(), any(), any())).thenReturn(plain);
+        var asset = huashengAsset();
+        asset.setExternalAssetId("ASSET_1");
+        var result =
+                new ProjectStandardAssetPayloadDecoder(
+                                crypto, new ObjectMapper(), mock(SupplyChainDatabaseClock.class))
+                        .decode(asset);
+        assertThat(result.getCardCode()).isEqualTo("  SYNTHETIC-001 ");
+        assertThat(result.getCardSecret()).isEqualTo(" PASS-002  ");
+        assertThat(result.getValidUntil()).isNull();
+        assertThat(result.getValidTimeRaw()).isEqualTo(" 原规则未知 ");
+        assertThat(result.getValidTimeState().name()).isEqualTo("VALUE");
+        assertThat(plain).containsOnly((byte) 0);
+    }
+
+    @ParameterizedTest
     @MethodSource("huashengValidTimes")
     void huashengExpiryIsLossless(String fragment, String state, String raw) {
         var crypto = mock(EnvelopeCryptoPort.class);
@@ -30,7 +81,11 @@ class ProjectStandardAssetPayloadDecoderTest {
                 mock(SupplyChainDatabaseClock.class)).decode(huashengAsset());
         var tree = new ObjectMapper().valueToTree(result);
         assertThat(tree.path("validTimeState").asText()).isEqualTo(state);
-        if (raw == null) assertThat(tree.path("validTimeRaw").isNull() || tree.path("validTimeRaw").isMissingNode()).isTrue();
+        if (raw == null)
+            assertThat(
+                            tree.path("validTimeRaw").isNull()
+                                    || tree.path("validTimeRaw").isMissingNode())
+                    .isTrue();
         else assertThat(tree.path("validTimeRaw").textValue()).isEqualTo(raw);
         assertThat(result.getCardCode()).isEqualTo(" CODE ");
         assertThat(result.getCardSecret()).isEqualTo(" PASS ");
@@ -50,22 +105,24 @@ class ProjectStandardAssetPayloadDecoderTest {
     @Test
     void rejectsInvalidHuashengSchemaAndConflictsWithoutLeakingPayload() {
         String valid = huashengPayload(",\"validTime\":\"长期有效\"");
-        for (String bad : new String[] {
-                valid.replace("\"payloadSchemaVersion\":1", "\"payloadSchemaVersion\":2"),
-                valid.replace("\"payloadSchemaVersion\":1,", ""),
-                valid.replace("\"payloadSchemaVersion\":1", "\"payloadSchemaVersion\":1.0"),
-                valid.replace("\"type\":201", "\"type\":202"),
-                valid.replace("HUA_SHENG_ORDER_V1", "OTHER"),
-                valid.replace("\"pass\":\" PASS \"", "\"pass\":\"different\""),
-                valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":{}"),
-                valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":false"),
-                valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":42"),
-                valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":[],\"unknown\":1"),
-                valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":null,\"validTime\":\"长期有效\""),
-                valid + " {}",
-                "{\"payloadSchemaVersion\":1,\"cardCode\":\" CODE \"}",
-                valid.replace("\"supplierPayload\"", "\"unknownPayload\"")
-        }) {
+        for (String bad :
+                new String[] {
+                    valid.replace("\"payloadSchemaVersion\":1", "\"payloadSchemaVersion\":2"),
+                    valid.replace("\"payloadSchemaVersion\":1,", ""),
+                    valid.replace("\"payloadSchemaVersion\":1", "\"payloadSchemaVersion\":1.0"),
+                    valid.replace("\"type\":201", "\"type\":202"),
+                    valid.replace("HUA_SHENG_ORDER_V1", "OTHER"),
+                    valid.replace("\"pass\":\" PASS \"", "\"pass\":\"different\""),
+                    valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":{}"),
+                    valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":false"),
+                    valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":42"),
+                    valid.replace("\"validTime\":\"长期有效\"", "\"validTime\":[],\"unknown\":1"),
+                    valid.replace(
+                            "\"validTime\":\"长期有效\"", "\"validTime\":null,\"validTime\":\"长期有效\""),
+                    valid + " {}",
+                    "{\"payloadSchemaVersion\":1,\"cardCode\":\" CODE \"}",
+                    valid.replace("\"supplierPayload\"", "\"unknownPayload\"")
+                }) {
             var crypto = mock(EnvelopeCryptoPort.class);
             byte[] plain = bad.getBytes(StandardCharsets.UTF_8);
             when(crypto.decrypt(any(), any(), any())).thenReturn(plain);
@@ -99,22 +156,36 @@ class ProjectStandardAssetPayloadDecoderTest {
     @Test
     void parseFailureCauseDoesNotExposeSupplierDeliveryText() {
         var crypto = mock(EnvelopeCryptoPort.class);
-        byte[] plain = ("{\"cardCode\":\" CODE \",\"delivery-secret\":?}").getBytes(StandardCharsets.UTF_8);
+        byte[] plain =
+                ("{\"cardCode\":\" CODE \",\"delivery-secret\":?}")
+                        .getBytes(StandardCharsets.UTF_8);
         when(crypto.decrypt(any(), any(), any())).thenReturn(plain);
-        assertThatThrownBy(() -> new ProjectStandardAssetPayloadDecoder(crypto, new ObjectMapper(),
-                mock(SupplyChainDatabaseClock.class)).decode(huashengAsset()))
-                .isInstanceOfSatisfying(ProjectStandardAssetQueryFailure.class, failure -> {
-                    assertThat(failure.getCause()).isInstanceOf(com.fasterxml.jackson.core.JsonParseException.class);
-                    assertThat(failure.getCause().getMessage()).doesNotContain("delivery-secret", " CODE ");
-                });
+        assertThatThrownBy(
+                        () ->
+                                new ProjectStandardAssetPayloadDecoder(
+                                                crypto,
+                                                new ObjectMapper(),
+                                                mock(SupplyChainDatabaseClock.class))
+                                        .decode(huashengAsset()))
+                .isInstanceOfSatisfying(
+                        ProjectStandardAssetQueryFailure.class,
+                        failure -> {
+                            assertThat(failure.getCause())
+                                    .isInstanceOf(
+                                            com.fasterxml.jackson.core.JsonParseException.class);
+                            assertThat(failure.getCause().getMessage())
+                                    .doesNotContain("delivery-secret", " CODE ");
+                        });
         assertThat(plain).containsOnly((byte) 0);
     }
 
     static String huashengPayload(String fragment) {
-        return "{\"payloadSchemaVersion\":1,\"assetType\":\"CARD_CODE_SECRET\","
-                + "\"cardCode\":\" CODE \",\"cardSecret\":\" PASS \",\"supplierPayload\":{"
-                + "\"adapterType\":\"HUA_SHENG_ORDER_V1\",\"type\":201,\"code\":\" CODE \",\"pass\":\" PASS \""
-                + fragment + "}}";
+        return "{\"payloadSchemaVersion\":1,\"assetType\":\"CARD_CODE_SECRET\",\"cardCode\":\" CODE"
+                   + " \",\"cardSecret\":\" PASS"
+                   + " \",\"supplierPayload\":{\"adapterType\":\"HUA_SHENG_ORDER_V1\",\"type\":201,\"code\":\""
+                   + " CODE \",\"pass\":\" PASS \""
+                + fragment
+                + "}}";
     }
 
     static FulfillmentAssetDO huashengAsset() {

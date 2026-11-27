@@ -78,6 +78,25 @@ class BuyerAdminQueryServiceTest {
                 productTypeMapper, envelopeCrypto);
     }
 
+    @ParameterizedTest
+    @CsvSource({"2, 1", "3, 2"})
+    @SuppressWarnings("unchecked")
+    void parentOptionsReturnCandidateLevelWithoutChangingSimpleProjection(int forLevel, short parentLevel) {
+        BuyerDO buyer = BuyerDO.builder().id(20L).buyerCode("BYR_PARENT")
+                .buyerName("候选上级").distributionLevel(parentLevel).build();
+        when(buyerMapper.selectList(any(LambdaQueryWrapper.class))).thenReturn(List.of(buyer));
+
+        JsonNode item = new ObjectMapper().valueToTree(service.listParentOptions(null, forLevel)).get(0);
+
+        assertThat(item.path("buyerCode").asText()).isEqualTo("BYR_PARENT");
+        assertThat(item.path("buyerName").asText()).isEqualTo("候选上级");
+        assertThat(item.path("distributionLevel").isIntegralNumber()).isTrue();
+        assertThat(item.path("distributionLevel").asInt()).isEqualTo(parentLevel);
+        JsonNode simple = new ObjectMapper().valueToTree(service.listSimple(null, null)).get(0);
+        assertThat(simple.size()).isEqualTo(2);
+        assertThat(simple.has("distributionLevel")).isFalse();
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void pageReturnsProductTypesCountsAndCooperationTime() {
@@ -158,7 +177,7 @@ class BuyerAdminQueryServiceTest {
 
     @Test
     @SuppressWarnings("unchecked")
-    void pageNestsDescendantsAndRollsUpVisibleSubtree() {
+    void pageCountsOnlyOwnProjectsWhileRollingUpVisibleSkusAndScopes() {
         stubHierarchy();
 
         var result = service.page(pageQuery(null, null, List.of(), List.of(), null, null, 1, 20));
@@ -174,12 +193,14 @@ class BuyerAdminQueryServiceTest {
         assertThat(levelTwo.children()).extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A", "BYR_L3_B");
         assertThat(levelTwo.children().getFirst().children()).isEmpty();
-        assertThat(levelTwo.projectCount()).isEqualTo(5L);
+        assertThat(levelTwo.children()).extracting(BuyerAdminQueryService.BuyerListItem::projectCount)
+                .containsExactly(2L, 3L);
+        assertThat(levelTwo.projectCount()).isZero();
         assertThat(levelTwo.skuCount()).isEqualTo(6L);
         assertThat(levelTwo.cooperationModes()).containsExactly("AGENT", "DIRECT", "CHANNEL");
         assertThat(levelTwo.sellableCategories()).containsExactly("EQUITY", "PHYSICAL", "MOVIE", "CATERING");
         assertThat(levelTwo.productTypes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "FOOD", "DINING");
-        assertThat(root.projectCount()).isEqualTo(6L);
+        assertThat(root.projectCount()).isEqualTo(1L);
         assertThat(root.skuCount()).isEqualTo(10L);
         assertThat(root.cooperationModes()).containsExactly("AGENT", "DIRECT", "CHANNEL");
         assertThat(root.sellableCategories()).containsExactly("EQUITY", "JD", "MOVIE", "PHYSICAL", "CATERING");
@@ -203,7 +224,9 @@ class BuyerAdminQueryServiceTest {
         assertThat(root.children().getFirst().children())
                 .extracting(BuyerAdminQueryService.BuyerListItem::buyerCode)
                 .containsExactly("BYR_L3_A");
-        assertThat(root.projectCount()).isEqualTo(3L);
+        assertThat(root.projectCount()).isEqualTo(1L);
+        assertThat(root.children().getFirst().projectCount()).isZero();
+        assertThat(root.children().getFirst().children().getFirst().projectCount()).isEqualTo(2L);
         assertThat(root.skuCount()).isEqualTo(5L);
         assertThat(root.children().getFirst().productTypes()).containsExactly("EQUITY_PRODUCT", "MOVIE", "FOOD");
         assertThat(root.productTypes()).containsExactly("DINING", "EQUITY_PRODUCT", "MOVIE", "FOOD");

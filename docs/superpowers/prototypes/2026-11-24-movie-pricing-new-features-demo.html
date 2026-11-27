@@ -1,0 +1,1486 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>电影定价新增功能原型</title>
+  <style>
+    :root {
+      --bg: #f4f6fa;
+      --surface: #ffffff;
+      --surface-soft: #f8fafc;
+      --ink: #172033;
+      --muted: #667085;
+      --line: #e5eaf1;
+      --primary: #4356d7;
+      --primary-dark: #3344b6;
+      --primary-soft: #eef1ff;
+      --cyan: #087ea4;
+      --cyan-soft: #eaf8fc;
+      --green: #087a55;
+      --green-soft: #eaf8f1;
+      --orange: #a15c06;
+      --orange-soft: #fff6e7;
+      --red: #bf3445;
+      --red-soft: #fff0f2;
+      --navy: #151d31;
+      --shadow: 0 8px 30px rgba(27, 39, 74, .07);
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font-family: Inter, "PingFang SC", "Microsoft YaHei", Arial, sans-serif; font-size: 14px; }
+    button, input, select, textarea { font: inherit; }
+    button { cursor: pointer; }
+    button:disabled { cursor: not-allowed; opacity: .45; }
+    a { color: inherit; }
+    .app { min-height: 100vh; display: grid; grid-template-columns: 236px minmax(0, 1fr); }
+    .sidebar { position: sticky; top: 0; height: 100vh; padding: 24px 16px; background: var(--navy); color: #dbe2f3; display: flex; flex-direction: column; z-index: 10; }
+    .brand { display: flex; align-items: center; gap: 12px; padding: 0 8px 24px; border-bottom: 1px solid rgba(255,255,255,.09); }
+    .brand-mark { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: linear-gradient(145deg, #6678ee, #3b4dc0); box-shadow: 0 8px 20px rgba(73,92,211,.35); }
+    .brand-mark svg { width: 23px; height: 23px; }
+    .brand strong { display: block; color: #fff; font-size: 15px; letter-spacing: .3px; }
+    .brand small { display: block; margin-top: 4px; color: #8f9bb8; font-size: 11px; }
+    .nav-label { margin: 22px 12px 9px; color: #74819f; font-size: 11px; letter-spacing: 1.2px; }
+    .nav-btn { width: 100%; border: 0; border-radius: 10px; padding: 12px; margin: 3px 0; background: transparent; color: #aeb9d3; display: flex; align-items: center; gap: 11px; text-align: left; transition: .18s ease; }
+    .nav-btn:hover { background: rgba(255,255,255,.06); color: #fff; }
+    .nav-btn.active { background: #354570; color: #fff; box-shadow: inset 3px 0 #8190ff; }
+    .nav-num { width: 23px; height: 23px; border: 1px solid rgba(255,255,255,.18); border-radius: 7px; display: grid; place-items: center; font-size: 11px; }
+    .nav-btn.active .nav-num { background: #6274df; border-color: #6274df; }
+    .sidebar-note { margin-top: auto; padding: 15px; border: 1px solid rgba(255,255,255,.09); border-radius: 12px; background: rgba(255,255,255,.035); color: #9eabc6; font-size: 12px; line-height: 1.7; }
+    .sidebar-note strong { color: #e8edfb; display: block; margin-bottom: 5px; }
+    .main { min-width: 0; }
+    .topbar { height: 72px; padding: 0 30px; background: rgba(255,255,255,.95); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 18px; position: sticky; top: 0; z-index: 8; backdrop-filter: blur(12px); }
+    .breadcrumb { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .page-title-top { font-size: 16px; font-weight: 700; }
+    .top-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
+    .content { max-width: 1540px; margin: 0 auto; padding: 28px 30px 52px; }
+    .page { display: none; }
+    .page.active { display: block; animation: fade .2s ease; }
+    @keyframes fade { from { opacity: .4; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+    .page-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { font-size: 24px; margin-bottom: 8px; letter-spacing: -.4px; }
+    h2 { font-size: 17px; margin-bottom: 0; }
+    h3 { font-size: 14px; }
+    .subtle { color: var(--muted); line-height: 1.7; }
+    .page-head .subtle { max-width: 780px; margin-bottom: 0; }
+    .head-actions { display: flex; gap: 9px; flex-wrap: wrap; justify-content: flex-end; }
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+    .card-head { min-height: 59px; padding: 17px 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .card-body { padding: 20px; }
+    .card-title-wrap { display: flex; align-items: center; gap: 9px; }
+    .grid { display: grid; gap: 18px; }
+    .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .mb-18 { margin-bottom: 18px; }
+    .mt-18 { margin-top: 18px; }
+    .btn { min-height: 36px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: #344054; font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; transition: .15s ease; }
+    .btn:hover { border-color: #b8c2d4; background: #f9fafb; }
+    .btn-primary { color: #fff; border-color: var(--primary); background: var(--primary); }
+    .btn-primary:hover { background: var(--primary-dark); border-color: var(--primary-dark); }
+    .btn-soft { color: var(--primary); border-color: #dce1ff; background: var(--primary-soft); }
+    .btn-danger { color: var(--red); border-color: #f3ccd2; background: #fff; }
+    .btn-ghost { border-color: transparent; background: transparent; color: var(--primary); padding-left: 8px; padding-right: 8px; }
+    .btn-sm { min-height: 30px; padding: 5px 10px; font-size: 12px; }
+    .btn-lg { min-height: 42px; padding: 10px 20px; }
+    .tag { display: inline-flex; align-items: center; gap: 5px; min-height: 23px; padding: 3px 8px; border-radius: 6px; background: #f0f2f5; color: #596579; font-size: 11px; font-weight: 600; white-space: nowrap; }
+    .tag-new { background: var(--primary-soft); color: var(--primary); }
+    .tag-green { background: var(--green-soft); color: var(--green); }
+    .tag-orange { background: var(--orange-soft); color: var(--orange); }
+    .tag-red { background: var(--red-soft); color: var(--red); }
+    .tag-blue { background: var(--cyan-soft); color: var(--cyan); }
+    .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .api { display: inline-flex; align-items: center; padding: 5px 9px; border: 1px solid #dce3ee; border-radius: 6px; background: #f8fafc; color: #526075; font: 11px/1.4 Consolas, Monaco, monospace; white-space: nowrap; }
+    .notice { border-radius: 11px; padding: 13px 15px; display: flex; align-items: flex-start; gap: 10px; line-height: 1.65; font-size: 12px; }
+    .notice-info { color: #31558b; background: #edf5ff; border: 1px solid #d9e9ff; }
+    .notice-warn { color: #89510d; background: var(--orange-soft); border: 1px solid #f5e2b9; }
+    .notice-error { color: #9e2f40; background: var(--red-soft); border: 1px solid #f4d0d6; }
+    .notice-success { color: #126849; background: var(--green-soft); border: 1px solid #ccebdd; }
+    .notice-icon { flex: 0 0 18px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid currentColor; display: grid; place-items: center; font-size: 11px; font-weight: 700; margin-top: 1px; }
+    .stat-card { padding: 18px 20px; }
+    .stat-label { color: var(--muted); font-size: 12px; }
+    .stat-value { font-size: 25px; font-weight: 750; margin: 8px 0 5px; letter-spacing: -.5px; }
+    .stat-foot { font-size: 11px; color: var(--muted); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th { padding: 12px 15px; background: #f8fafc; border-bottom: 1px solid var(--line); color: #68758a; font-size: 11px; text-align: left; font-weight: 650; white-space: nowrap; }
+    td { padding: 15px; border-bottom: 1px solid #edf0f4; vertical-align: middle; line-height: 1.55; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: #fbfcfe; }
+    .cell-title { font-weight: 650; color: #26334a; }
+    .cell-sub { color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .cell-actions { display: flex; gap: 5px; flex-wrap: wrap; }
+    .formula { font: 12px/1.6 Consolas, Monaco, monospace; color: #344054; }
+    code { padding: 2px 5px; border-radius: 4px; background: #f0f2f6; color: #3d4d68; font: 12px Consolas, Monaco, monospace; }
+    pre { margin: 0; padding: 17px; border-radius: 10px; background: #111a2c; color: #dce6f7; font: 12px/1.75 Consolas, Monaco, monospace; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+    .flow-strip { display: flex; align-items: center; padding: 14px 18px; margin-bottom: 20px; overflow-x: auto; }
+    .flow-item { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .flow-item:not(:last-child)::after { content: ""; width: 35px; height: 1px; background: #dbe1eb; margin: 0 13px; }
+    .flow-index { width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: #edf0f5; color: #69768a; font-size: 11px; }
+    .flow-item.done .flow-index { background: var(--green-soft); color: var(--green); }
+    .flow-item.current { color: var(--primary); font-weight: 650; }
+    .flow-item.current .flow-index { background: var(--primary); color: #fff; }
+    .flow-opt { font-size: 10px; line-height: 1.6; padding: 0 6px; border-radius: 999px; background: #edf0f5; color: #69768a; font-weight: 600; letter-spacing: .02em; }
+    .flow-item.current .flow-opt { background: var(--primary-soft); color: var(--primary); }
+    .version-bar { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; padding: 16px 20px; margin-bottom: 18px; }
+    .version-box { display: flex; align-items: center; gap: 12px; }
+    .version-box:last-child { justify-content: flex-end; text-align: right; }
+    .version-number { width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center; background: var(--green-soft); color: var(--green); font-weight: 750; }
+    .version-box.draft .version-number { background: var(--orange-soft); color: var(--orange); }
+    .version-arrow { color: #98a2b3; font-size: 20px; }
+    .rule-condition { max-width: 310px; font: 11px/1.6 Consolas, Monaco, monospace; color: #46566f; word-break: break-all; }
+    .priority { display: inline-grid; place-items: center; min-width: 32px; height: 27px; border-radius: 7px; background: var(--primary-soft); color: var(--primary); font-weight: 700; }
+    .preview-layout { display: grid; grid-template-columns: 375px minmax(0, 1fr); gap: 18px; align-items: start; }
+    .preview-form { position: sticky; top: 92px; }
+    .field { margin-bottom: 15px; }
+    .field label, .field-label { display: block; margin-bottom: 6px; color: #4a586e; font-size: 12px; font-weight: 600; }
+    .field label .required { color: var(--red); margin-right: 3px; }
+    input, select, textarea { width: 100%; border: 1px solid #d8dfe9; border-radius: 8px; background: #fff; color: var(--ink); outline: none; transition: .15s ease; }
+    input, select { height: 37px; padding: 7px 10px; }
+    textarea { min-height: 76px; padding: 10px; resize: vertical; font: 12px/1.6 Consolas, Monaco, monospace; }
+    input:focus, select:focus, textarea:focus { border-color: #8290e6; box-shadow: 0 0 0 3px rgba(67,86,215,.09); }
+    input:disabled, select:disabled, textarea:disabled { background: #f2f4f7; color: #98a2b3; }
+    .field-hint { margin-top: 5px; color: #8994a7; font-size: 11px; line-height: 1.55; }
+    .field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+    .field-row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+    .input-unit { position: relative; }
+    .input-unit input { padding-right: 39px; }
+    .input-unit span { position: absolute; right: 10px; top: 9px; color: #8994a7; font-size: 12px; pointer-events: none; }
+    .segment { display: flex; padding: 3px; border-radius: 9px; background: #eef1f5; }
+    .segment button { flex: 1; min-height: 31px; border: 0; border-radius: 7px; background: transparent; color: #69768a; font-size: 12px; }
+    .segment button.active { background: #fff; color: var(--primary); font-weight: 650; box-shadow: 0 1px 5px rgba(30,40,70,.1); }
+    .zone-table input { min-width: 77px; height: 33px; padding: 5px 7px; }
+    .zone-table td { padding: 9px 7px; }
+    .zone-table th { padding: 9px 7px; }
+    .quantity-bar { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 16px; padding: 10px 12px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); font-size: 12px; }
+    .quantity-bar strong { font-size: 18px; }
+    .result-empty { min-height: 500px; display: grid; place-items: center; text-align: center; color: var(--muted); }
+    .result-empty svg { width: 58px; height: 58px; margin-bottom: 15px; color: #a8b4c9; }
+    .result-hero { padding: 20px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .result-price { font-size: 34px; font-weight: 780; letter-spacing: -1px; margin-top: 7px; }
+    .result-price small { font-size: 14px; color: var(--muted); font-weight: 500; letter-spacing: 0; }
+    .result-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
+    .result-metric { padding: 16px 20px; border-right: 1px solid var(--line); }
+    .result-metric:last-child { border-right: 0; }
+    .result-metric span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 6px; }
+    .result-metric strong { font-size: 16px; }
+    .result-section { padding: 19px 20px; border-bottom: 1px solid var(--line); }
+    .result-section:last-child { border-bottom: 0; }
+    .result-section-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; }
+    .trace-list { display: grid; gap: 9px; }
+    .trace-item { border: 1px solid var(--line); border-radius: 9px; padding: 11px 13px; display: flex; align-items: flex-start; gap: 11px; }
+    .trace-item.hit { border-color: #bfe5d4; background: #f5fcf8; }
+    .trace-status { flex: 0 0 auto; }
+    .trace-reason { color: var(--muted); font-size: 11px; margin-top: 4px; }
+    .explain-formula { padding: 9px 11px; margin-top: 7px; border-radius: 7px; background: #f5f7fb; font: 11px/1.7 Consolas, Monaco, monospace; color: #526075; }
+    .json-tabs { display: flex; gap: 5px; }
+    .scenario-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 18px; }
+    .scenario-btn.active { color: var(--primary); border-color: #b9c2f4; background: var(--primary-soft); }
+    .consumer-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(340px, .8fr); gap: 18px; align-items: start; }
+    .schedule-card { overflow: hidden; }
+    .schedule-top { padding: 21px; background: linear-gradient(135deg, #202e51, #354a7d); color: #fff; }
+    .schedule-movie { display: flex; gap: 15px; align-items: center; }
+    .poster { width: 58px; height: 76px; border-radius: 8px; background: linear-gradient(145deg, #e8b66c, #8f4b39); display: grid; place-items: center; color: rgba(255,255,255,.9); font-size: 11px; text-align: center; box-shadow: 0 6px 18px rgba(0,0,0,.2); }
+    .schedule-top .subtle { color: #bfcce6; }
+    .schedule-price { margin-left: auto; text-align: right; }
+    .schedule-price strong { display: block; font-size: 28px; color: #ffd38a; }
+    .schedule-price span { font-size: 11px; color: #c9d3e8; }
+    .schedule-body { padding: 19px 20px; }
+    .field-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .compare-box { border: 1px solid var(--line); border-radius: 10px; padding: 13px; }
+    .compare-box.new { border-color: #cbd3ff; background: var(--primary-soft); }
+    .compare-box span { display: block; color: var(--muted); font-size: 11px; margin-bottom: 7px; word-break: break-all; }
+    .compare-box strong { font-size: 20px; }
+    .security-list { display: grid; gap: 9px; }
+    .security-item { display: flex; gap: 9px; align-items: flex-start; font-size: 12px; line-height: 1.6; }
+    .security-mark { flex: 0 0 18px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 700; }
+    .security-mark.ok { color: var(--green); background: var(--green-soft); }
+    .security-mark.no { color: var(--red); background: var(--red-soft); }
+    dialog { width: min(760px, calc(100vw - 40px)); max-height: calc(100vh - 50px); padding: 0; border: 0; border-radius: 15px; box-shadow: 0 25px 80px rgba(18,28,50,.25); color: var(--ink); }
+    dialog.drawer { width: min(720px, calc(100vw - 20px)); height: 100vh; max-height: 100vh; margin: 0 0 0 auto; border-radius: 15px 0 0 15px; }
+    dialog::backdrop { background: rgba(19,28,47,.46); backdrop-filter: blur(2px); }
+    .dialog-head { position: sticky; top: 0; z-index: 2; padding: 19px 22px; border-bottom: 1px solid var(--line); background: #fff; display: flex; align-items: center; justify-content: space-between; gap: 15px; }
+    .dialog-body { padding: 22px; overflow-y: auto; }
+    .dialog-foot { position: sticky; bottom: 0; z-index: 2; padding: 14px 22px; border-top: 1px solid var(--line); background: #fff; display: flex; justify-content: flex-end; gap: 9px; }
+    .dialog-close { width: 31px; height: 31px; border: 0; border-radius: 7px; background: #f2f4f7; color: #667085; font-size: 19px; }
+    .form-section { padding-bottom: 20px; margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+    .form-section:last-child { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+    .form-section-title { display: flex; align-items: center; gap: 8px; margin-bottom: 15px; font-weight: 700; }
+    .toast { position: fixed; right: 26px; top: 88px; z-index: 100; max-width: 410px; padding: 13px 17px; border-radius: 10px; background: #18243b; color: #fff; box-shadow: 0 12px 35px rgba(15,25,45,.25); opacity: 0; transform: translateY(-8px); pointer-events: none; transition: .2s ease; font-size: 13px; line-height: 1.6; }
+    .toast.show { opacity: 1; transform: none; }
+    .toast.error { background: #9e3040; }
+    .hidden { display: none !important; }
+    .mono { font-family: Consolas, Monaco, monospace; }
+    .text-green { color: var(--green); }
+    .text-red { color: var(--red); }
+    .text-muted { color: var(--muted); }
+    .text-right { text-align: right; }
+    .w-100 { width: 100%; }
+    .divider { height: 1px; background: var(--line); margin: 18px 0; }
+    .checkline { display: flex; align-items: center; gap: 8px; color: #4b596e; font-size: 12px; }
+    .checkline input { width: 16px; height: 16px; }
+    .mini-step { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 6px; background: var(--primary-soft); color: var(--primary); font-size: 11px; font-weight: 700; }
+    @media (max-width: 1180px) {
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .preview-layout { grid-template-columns: 340px minmax(0, 1fr); }
+      .result-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .result-metric:nth-child(2) { border-right: 0; }
+      .result-metric:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+    }
+    @media (max-width: 920px) {
+      .app { display: block; }
+      .sidebar { position: relative; width: 100%; height: auto; padding: 14px; }
+      .brand { padding-bottom: 13px; }
+      .nav-label, .sidebar-note { display: none; }
+      .sidebar nav { display: flex; overflow-x: auto; margin-top: 12px; gap: 5px; }
+      .nav-btn { min-width: 160px; margin: 0; }
+      .topbar { position: relative; height: auto; min-height: 72px; padding: 15px 20px; align-items: flex-start; }
+      .content { padding: 22px 20px 40px; }
+      .preview-layout, .consumer-grid { grid-template-columns: 1fr; }
+      .preview-form { position: relative; top: 0; }
+      .grid-3 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .topbar, .page-head { flex-direction: column; }
+      .top-actions, .head-actions { justify-content: flex-start; }
+      .grid-2, .grid-4 { grid-template-columns: 1fr; }
+      .field-row-3 { grid-template-columns: 1fr; }
+      .version-bar { grid-template-columns: 1fr; }
+      .version-box:last-child { justify-content: flex-start; text-align: left; }
+      .version-arrow { transform: rotate(90deg); justify-self: center; }
+      .result-metrics { grid-template-columns: 1fr; }
+      .result-metric { border-right: 0; border-bottom: 1px solid var(--line); }
+      .field-compare { grid-template-columns: 1fr; }
+      h1 { font-size: 21px; }
+    }
+
+    /* 可视化编辑器沿用规则抽屉，窄屏条件与价格控件自动换行。 */
+    #visualEditor label, #wideInputs label { display:grid; gap:4px; font-size:13px; }
+    #visualEditor select, #visualEditor input, #wideInputs select, #wideInputs input { width:100%; min-width:0; padding:7px; border:1px solid #cfd8e5; border-radius:6px; background:white; }
+    #visualEditor [hidden], #wideInputs [hidden] { display:none; }
+    .visual-group { min-width:0; margin:12px 0; padding:12px; border:1px solid #cfd9e6; border-radius:8px; }
+    .visual-group legend { padding:0 5px; font-weight:650; }
+    .group-tools,.visual-option { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+    .group-tools { justify-content:space-between; margin:6px 0 10px; }
+    .group-tools label { flex:1; }
+    .visual-row { margin:10px 0; padding:10px; background:#f4f7fb; border-radius:6px; }
+    .visual-head,.price-grid { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr) auto; gap:6px; align-items:end; }
+    .price-grid { grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:8px; }
+    .visual-values { margin:6px 0; }
+    .visual-option { flex-wrap:nowrap; margin:4px 0; }
+    .visual-option .remote-control { flex:1; min-width:0; }
+    .remote-control { display:grid; gap:4px; width:100%; min-width:0; }
+    .lookup-meta { font-size:11px; color:var(--cyan); line-height:1.4; }
+    #treeEditor,#wideInputs { margin-top:10px; }
+    #visualOutput { white-space:pre-wrap; overflow-wrap:anywhere; }
+    #visualOutput.visual-invalid { color:#8f281a; background:#fff0ea; }
+    @media(max-width:640px){.visual-head {grid-template-columns:1fr 1fr}.visual-head select:first-child{grid-column:1/-1}.shortcuts{justify-content:flex-start}}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M5 4h14v4a2 2 0 0 0 0 4v4a2 2 0 0 0 0 4H5v-4a2 2 0 0 0 0-4V8a2 2 0 0 0 0-4V4Z" stroke="white" stroke-width="1.6"/><path d="M9 8h6M9 12h6M9 16h3" stroke="white" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </div>
+        <div><strong>电影定价</strong><small>新增功能 HTML Demo</small></div>
+      </div>
+      <div class="nav-label">新增交互走查</div>
+      <nav>
+        <button class="nav-btn active" data-page="products"><span class="nav-num">01</span><span>项目商品定价状态</span></button>
+        <button class="nav-btn" data-page="templates"><span class="nav-num">02</span><span>规则、草稿与版本</span></button>
+        <button class="nav-btn" data-page="preview"><span class="nav-num">03</span><span>在线试算与解释</span></button>
+        <button class="nav-btn" data-page="consumer"><span class="nav-num">04</span><span>消费端场端起价</span></button>
+      </nav>
+      <div class="sidebar-note"><strong>原型范围</strong>仅补充旧原型缺失的新交互。数据内置样例 A/B，不连接真实后端；选座复算和下单快照属于 H01，不在本 Demo 内。</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div><div class="breadcrumb">供应链中台 / 定价策略 / 电影场景</div><div class="page-title-top" id="topTitle">项目商品定价状态</div></div>
+        <div class="top-actions">
+          <button class="btn btn-sm" data-action="load-a">载入样例 A</button>
+          <button class="btn btn-sm" data-action="load-b">载入样例 B</button>
+          <button class="btn btn-sm btn-soft" data-action="open-apis">接口与原型说明</button>
+        </div>
+      </header>
+
+      <div class="content">
+        <div class="card flow-strip">
+          <div class="flow-item current" data-flow="products"><span class="flow-index">1</span>项目商品与基础公式<span class="flow-opt">可选</span></div>
+          <div class="flow-item" data-flow="templates"><span class="flow-index">2</span>编排差异化规则<span class="flow-opt">可选</span></div>
+          <div class="flow-item" data-flow="templates"><span class="flow-index">3</span>草稿与发布</div>
+          <div class="flow-item" data-flow="preview"><span class="flow-index">4</span>在线试算</div>
+          <div class="flow-item" data-flow="consumer"><span class="flow-index">5</span>场端起价</div>
+        </div>
+
+        <section class="page active" id="page-products">
+          <div class="page-head">
+            <div><h1>项目商品定价状态 <span class="tag tag-new">新增交互</span></h1><p class="subtle">快票、慢票按 listing 各自维护基础公式，它才是本项目的“按项目定价”；电影定价模板只用于覆盖城市、影院、影片、张数等特殊场景，可以不建。只建 listing、什么都不配，也可以先完成选品。</p></div>
+            <div class="head-actions"><span class="api">GET /projects/{projectCode}/spus/{spuId}</span><button class="btn btn-primary" data-action="new-formula">新增基础公式</button></div>
+          </div>
+          <div class="notice notice-info mb-18"><span class="notice-icon">i</span><div><strong>基础公式不是选品前置门槛</strong><br>选品只建 <code>listing</code> 即可，基础公式与模板都可以选品之后再补。一个 listing 能否出价只看这两个来源：① 有生效模板且规则命中 → 用模板；② 无生效模板、或模板里所有规则都没命中 → 用项目基础公式；③ 两者都没有 → 未定价 <code>UNPRICED</code>，不可售，不拿 0 元或默认系数兜底。</div></div>
+          <div class="grid grid-4 mb-18">
+            <div class="card stat-card"><div class="stat-label">项目电影商品</div><div class="stat-value">2</div><div class="stat-foot">快票、慢票各一条 listing</div></div>
+            <div class="card stat-card"><div class="stat-label">已配置基础公式</div><div class="stat-value" id="configuredCount">1</div><div class="stat-foot">不配也能选品；无模板命中时才必需</div></div>
+            <div class="card stat-card"><div class="stat-label">项目专属模板</div><div class="stat-value">1</div><div class="stat-foot">草稿不影响线上生效版本</div></div>
+            <div class="card stat-card"><div class="stat-label">当前快票定价来源</div><div class="stat-value" id="sourceStat" style="font-size:18px">项目模板</div><div class="stat-foot mono" id="sourceStatCode">PROJECT_TEMPLATE</div></div>
+          </div>
+          <div class="notice notice-info mb-18"><span class="notice-icon">i</span><div><strong>选品接口新增可选字段 <code>movieBasePricing</code></strong><br>省略时只创建 listing；传入时与选品同事务保存基础公式。这里展示的是选品后的独立维护入口，旧“行内改价自动发全国模板”不再保留。</div></div>
+          <div class="card">
+            <div class="card-head"><div class="card-title-wrap"><h2>电影商品定价状态</h2><span class="tag">PRJ_001</span></div><button class="btn btn-sm" data-action="show-selection-json">查看选品请求示例</button></div>
+            <div class="table-wrap"><table><thead><tr><th>商品 / Listing</th><th>基础公式</th><th>模板状态</th><th>实际生效来源</th><th>操作</th></tr></thead><tbody id="productRows"></tbody></table></div>
+          </div>
+          <div class="grid grid-2 mt-18">
+            <div class="card"><div class="card-head"><h2>状态不是单一字段</h2></div><div class="card-body subtle">“是否配置基础公式”和“当前实际定价来源”需要分别展示，且两者都是可选项：只建 listing 不配任何定价也能选品，只是该 listing 暂时未定价。项目模板未命中时仍走本项目公式，不能回头使用采购商模板。</div></div>
+            <div class="card"><div class="card-head"><h2>并发与版本</h2></div><div class="card-body subtle">基础公式保存携带 <code>expectedVersion</code>。保存成功生成不可变新版本；版本过期时提示刷新，不覆盖他人修改。</div></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-templates">
+          <div class="page-head">
+            <div><h1>表达式规则、草稿与版本 <span class="tag tag-new">核心新增</span></h1><p class="subtle">以多条优先级规则替代“全国＋指定区域”。支持可视化条件组和手写表达式，每条规则独立携带完整附属配置。</p></div>
+            <div class="head-actions"><button class="btn" data-action="show-versions">版本记录</button><button class="btn" data-action="save-draft">保存草稿</button><button class="btn btn-primary" data-action="publish">发布模板</button></div>
+          </div>
+          <div class="notice notice-error mb-18 hidden" id="conflictBanner"><span class="notice-icon">!</span><div style="flex:1"><strong>发布失败：版本已被其他人更新</strong><br>expectedVersion=2，服务端当前版本=3。请刷新最新版本后再合并修改，页面不会静默覆盖。</div><button class="btn btn-sm" data-action="resolve-conflict">刷新示例</button></div>
+          <div class="card version-bar">
+            <div class="version-box"><div class="version-number" id="publishedVersion">v1</div><div><div class="cell-title">线上生效版本</div><div class="cell-sub" id="publishedSummary">PUBLISHED · 满 2 张规则</div></div></div>
+            <div class="version-arrow">→</div>
+            <div class="version-box draft"><div class="version-number" id="draftVersion">—</div><div><div class="cell-title" id="draftTitle">暂无草稿</div><div class="cell-sub" id="draftSummary">编辑规则后可保存独立草稿</div></div></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><div class="card-title-wrap"><h2>规则编排</h2><span class="tag tag-blue">首条命中即停止</span><span class="tag" id="dirtyTag">与线上版本一致</span></div><div class="head-actions"><button class="btn btn-sm" data-action="simulate-conflict">演示并发冲突</button><button class="btn btn-sm btn-soft" data-action="add-rule">添加规则</button></div></div>
+            <div class="table-wrap"><table><thead><tr><th>优先级</th><th>规则</th><th>条件表达式</th><th>分销 / 销售表达式</th><th>附属配置</th><th>操作</th></tr></thead><tbody id="ruleRows"></tbody></table></div>
+          </div>
+          <div class="grid grid-3 mt-18">
+            <div class="card"><div class="card-body"><div class="form-section-title"><span class="mini-step">1</span>可视化条件组</div><div class="subtle">通过 <code>GET /factors</code> 动态生成表单；城市、影院、影片与电影 SKU 使用 <code>REMOTE_SELECT + lookupType</code>，独立设置分销和销售公式，三条表达式由后端固化。</div></div></div>
+            <div class="card"><div class="card-body"><div class="form-section-title"><span class="mini-step">2</span>手写表达式</div><div class="subtle">条件仅允许场次／订单级变量；禁止价格区间。价格表达式才可使用 marketPrice、supplyPrice。</div></div></div>
+            <div class="card"><div class="card-body"><div class="form-section-title"><span class="mini-step">3</span>空规则与全国兜底</div><div class="subtle">允许发布空规则集。全国 true 规则不是必填；若配置，优先级必须位于最后。</div></div></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-preview">
+          <div class="page-head">
+            <div><h1>在线试算与完整解释 <span class="tag tag-new">新增页面</span></h1><p class="subtle">管理端使用 TRACE 模式，支持单区和跨区模拟。整单张数由各区 seatCount 自动求和，试算不影响线上版本。</p></div><div class="head-actions"><span class="api">POST /supply-chain/movie/pricing/preview</span></div>
+          </div>
+          <div class="scenario-bar"><span class="text-muted">样例 A 阶段：</span><button class="btn btn-sm scenario-btn" data-stage="1">1. 满 2 张已发布</button><button class="btn btn-sm scenario-btn" data-stage="2">2. 满 3 张仅草稿</button><button class="btn btn-sm scenario-btn" data-stage="3">3. 满 3 张已发布</button><button class="btn btn-sm scenario-btn" data-action="load-b">跨区 3 张样例 B</button></div>
+          <div class="preview-layout">
+            <div class="card preview-form">
+              <div class="card-head"><h2>模拟输入</h2><span class="tag">不会写库</span></div>
+              <div class="card-body">
+                <div class="field"><span class="field-label">试算作用域</span><div class="segment" id="scopeSegment"><button class="active" data-scope="PROJECT">项目 PROJECT</button><button data-scope="BUYER">采购商 BUYER</button></div></div>
+                <div id="projectFields">
+                  <div class="field"><label for="previewListing">项目商品</label><select id="previewListing"><option value="FAST">快票 · PLT_MOVIE_FAST_01</option><option value="SLOW">慢票 · PLT_MOVIE_SLOW_01</option></select></div>
+                </div>
+                <div id="buyerFields" class="hidden"><div class="notice notice-warn mb-18"><span class="notice-icon">i</span><div>当前示例采购商没有生效模板，用于演示 code=0 的 UNPRICED 正常结果。</div></div><div class="field"><label>采购商 / SPU</label><input value="1001 · SPU 3001" disabled></div></div>
+                <div class="field"><label for="previewVersion">用于试算的模板版本</label><select id="previewVersion"><option value="PUBLISHED">线上生效版本</option><option value="DRAFT">当前草稿</option></select><div class="field-hint">可显式选择草稿或历史版本；默认试算不代表修改线上价格。</div></div>
+                <div class="field-row"><div class="field"><label for="factCity">城市编码</label><input id="factCity" list="lookup-CITY" value="110100"></div><div class="field"><label for="factCinema">影院编码</label><input id="factCinema" list="lookup-CINEMA" value="11010001"></div></div>
+                <div class="field"><label for="factFilm">影片编码</label><input id="factFilm" list="lookup-FILM" value="001100002026"></div><details><summary>模拟场次宽因子</summary><p class="field-hint">评分为空或 ≤0 时按未知处理，低分优惠只匹配有效正评分。</p><div class="field-row" id="wideInputs"></div></details>
+                <div class="divider"></div>
+                <div class="result-section-head"><h3>价格区模拟</h3><button class="btn btn-sm" data-action="add-zone">添加分区</button></div>
+                <div class="table-wrap"><table class="zone-table"><thead><tr><th>分区</th><th>市场价(元)</th><th>成本(元)</th><th>张数</th><th></th></tr></thead><tbody id="zoneRows"></tbody></table></div>
+                <div class="quantity-bar"><span>整单 quantity（自动求和）</span><strong id="previewQuantity">2</strong></div>
+                <button class="btn btn-primary btn-lg w-100" data-action="run-preview">开始试算</button>
+                <div class="field-hint" style="margin-top:10px">HTML 演示只执行样例规则与受限表达式，真实 QLExpress 校验和计算由后端完成。</div>
+              </div>
+            </div>
+            <div id="previewResult"></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-consumer">
+          <div class="page-head">
+            <div><h1>消费端场次项目起价 <span class="tag tag-new">新增展示字段</span></h1><p class="subtle">两个场次入口新增必填 platformSkuCode。消费端改读 projectSalePriceYuan 与 pricingStatus，原 standardSalePriceYuan 含义不变。</p></div><div class="head-actions"><span class="api">POST /open-api/movie/v1/cinemas/schedules</span></div>
+          </div>
+          <div class="scenario-bar"><span class="text-muted">切换返回场景：</span><button class="btn btn-sm scenario-btn active" data-consumer="normal">正常：59 元起</button><button class="btn btn-sm scenario-btn" data-consumer="margin">0 区隐藏：78 元起</button><button class="btn btn-sm scenario-btn" data-consumer="unavailable">全部不可售</button><button class="btn btn-sm scenario-btn" data-consumer="slow">慢票 SKU</button></div>
+          <div class="consumer-grid">
+            <div>
+              <div class="card schedule-card mb-18">
+                <div class="schedule-top"><div class="schedule-movie"><div class="poster">示例影片<br>POSTER</div><div><h2>北京示例影城</h2><div class="subtle">3 号厅 · 国语 2D · 2026-11-25 19:30</div></div><div class="schedule-price"><strong id="consumerPrice">¥59.00</strong><span id="consumerPriceLabel">项目销售起价 · READY</span></div></div></div>
+                <div class="schedule-body"><div class="field-compare"><div class="compare-box"><span>原字段 standardSalePriceYuan<br>供应商最低原价，含义不变</span><strong>¥60.00</strong></div><div class="compare-box new"><span>新字段 projectSalePriceYuan<br>最低可售项目单票销售价</span><strong id="compareProjectPrice">¥59.00</strong></div></div><div class="notice notice-info mt-18" id="consumerNotice"><span class="notice-icon">i</span><div>LX 快票 0 区 59 元、1 区 78 元均可售，取最低可售项目销售单价 59 元。即使 JC/JY 存在更低价格也不参与本期出价。</div></div></div>
+              </div>
+              <div class="card"><div class="card-head"><h2>请求 / 响应示例</h2><span class="tag tag-green">公开脱敏投影</span></div><div class="card-body grid grid-2"><div><div class="field-label">请求体</div><pre id="consumerRequest"></pre></div><div><div class="field-label">响应中的场次行</div><pre id="consumerResponse"></pre></div></div></div>
+            </div>
+            <div>
+              <div class="card mb-18"><div class="card-head"><h2>前端展示判断</h2></div><div class="card-body security-list"><div class="security-item"><span class="security-mark ok">✓</span><div><code>READY</code>：projectSalePriceYuan 必有值，显示“xx 元起”。</div></div><div class="security-item"><span class="security-mark ok">✓</span><div><code>UNAVAILABLE</code>：项目价为 null，显示不可售，不显示 0 元。</div></div><div class="security-item"><span class="security-mark ok">✓</span><div>慢票保留分页记录，但本期项目价恒为空、状态为 UNAVAILABLE。</div></div><div class="security-item"><span class="security-mark ok">✓</span><div>影院排期和影片场次两个调用方都必须补传 platformSkuCode。</div></div></div></div>
+              <div class="card"><div class="card-head"><h2>公开字段安全检查</h2></div><div class="card-body security-list"><div class="security-item"><span class="security-mark no">×</span><div>不返回 supplyPrice、分销价、利润率、模板版本和命中规则。</div></div><div class="security-item"><span class="security-mark no">×</span><div>不返回 conditionExpression、价格表达式、visualConfig、params 和 explanation。</div></div><div class="security-item"><span class="security-mark no">×</span><div>不返回供应商渠道、账号、配置版本和内部不可售细分原因。</div></div><div class="security-item"><span class="security-mark ok">✓</span><div>外部私自提交价格或成本字段，不影响服务端真实取价。</div></div></div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="formDialog" class="drawer"><div class="dialog-head"><div><h2 id="dialogTitle">编辑</h2><div class="cell-sub" id="dialogSubtitle"></div></div><button class="dialog-close" data-action="close-dialog" aria-label="关闭">×</button></div><div class="dialog-body" id="dialogBody"></div><div class="dialog-foot" id="dialogFoot"></div></dialog>
+  <dialog id="infoDialog"><div class="dialog-head"><div><h2 id="infoTitle">说明</h2><div class="cell-sub" id="infoSubtitle"></div></div><button class="dialog-close" data-action="close-info" aria-label="关闭">×</button></div><div class="dialog-body" id="infoBody"></div></dialog>
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const $ = (selector, root = document) => root.querySelector(selector);
+    const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+    const clone = value => JSON.parse(JSON.stringify(value));
+    const esc = value => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
+    const yuan = value => value == null ? '—' : `¥${Number(value).toFixed(2)}`;
+    const roundMoney = value => Math.round((value + Number.EPSILON) * 100) / 100;
+    const pretty = value => JSON.stringify(value, null, 2);
+
+    // 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md §3.3、§3.4、§7.1。
+    // 本地镜像 GET /factors（10 键完整契约），用同一份目录渲染条件、远程选择语义、模拟事实并约束运算符。
+    const factorCatalog = [
+      {"code":"platformSkuCode","name":"电影服务 SKU 编码","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":false,"unit":"编码","operators":["EQ","NE","IN","NOT_IN"],"control":"REMOTE_SELECT","lookupType":"MOVIE_SKU","enumValues":[]},
+      {"code":"quantity","name":"整单总张数","type":"LONG","scope":"CONDITION_AND_PRICE","nullable":false,"unit":"张","operators":["EQ","NE","IN","NOT_IN","GT","GE","LT","LE"],"control":"NUMBER","lookupType":null,"enumValues":[]},
+      {"code":"marketPrice","name":"市场价","type":"DECIMAL","scope":"PRICE_ONLY","nullable":false,"unit":"元","operators":[],"control":"NUMBER","lookupType":null,"enumValues":[]},
+      {"code":"supplyPrice","name":"含税供应成本","type":"DECIMAL","scope":"PRICE_ONLY","nullable":true,"unit":"元","operators":[],"control":"NUMBER","lookupType":null,"enumValues":[]},
+      {"code":"cityCode","name":"城市编码","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":false,"unit":"编码","operators":["EQ","NE","IN","NOT_IN"],"control":"REMOTE_SELECT","lookupType":"CITY","enumValues":[]},
+      {"code":"cinemaCode","name":"影院编码","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":false,"unit":"编码","operators":["EQ","NE","IN","NOT_IN"],"control":"REMOTE_SELECT","lookupType":"CINEMA","enumValues":[]},
+      {"code":"filmCode","name":"影片编码","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":false,"unit":"编码","operators":["EQ","NE","IN","NOT_IN"],"control":"REMOTE_SELECT","lookupType":"FILM","enumValues":[]},
+      {"code":"cityIsHot","name":"热门城市","type":"BOOLEAN","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE"],"control":"SELECT","lookupType":null,"enumValues":[{"value":true,"label":"是"},{"value":false,"label":"否"}]},
+      {"code":"regionName","name":"影院行政区","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE","IN","NOT_IN"],"control":"TEXT","lookupType":null,"enumValues":[]},
+      {"code":"filmType","name":"影片类型","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE","IN","NOT_IN","CONTAINS","NOT_CONTAINS"],"control":"TEXT","lookupType":null,"enumValues":[]},
+      {"code":"isPresell","name":"影片预售","type":"BOOLEAN","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE"],"control":"SELECT","lookupType":null,"enumValues":[{"value":true,"label":"是"},{"value":false,"label":"否"}]},
+      {"code":"filmScore","name":"影片评分","type":"DECIMAL","scope":"CONDITION_AND_PRICE","nullable":true,"unit":"分值","operators":["EQ","NE","IN","NOT_IN","GT","GE","LT","LE"],"control":"NUMBER","lookupType":null,"enumValues":[]},
+      {"code":"filmDuration","name":"影片时长","type":"LONG","scope":"CONDITION_AND_PRICE","nullable":true,"unit":"分钟","operators":["EQ","NE","IN","NOT_IN","GT","GE","LT","LE"],"control":"NUMBER","lookupType":null,"enumValues":[]},
+      {"code":"versionType","name":"放映制式","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE","IN","NOT_IN","CONTAINS","NOT_CONTAINS"],"control":"TEXT","lookupType":null,"enumValues":[]},
+      {"code":"hallName","name":"影厅名称","type":"STRING","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE","IN","NOT_IN","CONTAINS","NOT_CONTAINS"],"control":"TEXT","lookupType":null,"enumValues":[]},
+      {"code":"dayOfWeek","name":"放映星期","type":"LONG","scope":"CONDITION_AND_PRICE","nullable":true,"unit":"星期","operators":["EQ","NE","IN","NOT_IN","GT","GE","LT","LE"],"control":"SELECT","lookupType":null,"enumValues":[{"value":1,"label":"周一"},{"value":2,"label":"周二"},{"value":3,"label":"周三"},{"value":4,"label":"周四"},{"value":5,"label":"周五"},{"value":6,"label":"周六"},{"value":7,"label":"周日"}]},
+      {"code":"isWeekend","name":"周末场","type":"BOOLEAN","scope":"CONDITION_AND_PRICE","nullable":true,"unit":null,"operators":["EQ","NE"],"control":"SELECT","lookupType":null,"enumValues":[{"value":true,"label":"是"},{"value":false,"label":"否"}]},
+      {"code":"showHour","name":"开场小时","type":"LONG","scope":"CONDITION_AND_PRICE","nullable":true,"unit":"时","operators":["EQ","NE","IN","NOT_IN","GT","GE","LT","LE"],"control":"NUMBER","lookupType":null,"enumValues":[]}
+    ];
+    // 离线模拟管理端远程搜索选单；真实 T10/T12 按 lookupType 调用对应管理端只读接口。
+    const remoteLookupCatalog = {
+      CITY: [
+        {code: '110100', label: '北京市'},
+        {code: '310100', label: '上海市'},
+        {code: '440100', label: '广州市'},
+        {code: '440300', label: '深圳市'},
+        {code: '330100', label: '杭州市'}
+      ],
+      CINEMA: [
+        {code: '11010001', label: '北京示例影城（朝阳区）'},
+        {code: '11010002', label: '北京万达影城CBD店'},
+        {code: '31010001', label: '上海和平影都'}
+      ],
+      FILM: [
+        {code: '001100002026', label: '示例影片'},
+        {code: '001100002027', label: '星际远航（科幻/动作）'},
+        {code: '001100002028', label: '长安旧梦（剧情）'}
+      ],
+      MOVIE_SKU: [
+        {code: 'SKU_MOVIE_FAST_01', label: '电影快票 · 在线选座（实时）'},
+        {code: 'SKU_MOVIE_SLOW_01', label: '电影慢票 · 在线选座（实时）'}
+      ]
+    };
+    function lookupHintText(lookupType, code) {
+      const items = remoteLookupCatalog[lookupType] || [];
+      const matched = items.find(item => item.code === String(code ?? '').trim());
+      return matched ? `远程选择 · ${lookupType} · ${matched.label}（${matched.code}）` : `远程选择 · ${lookupType}（可搜索选择或直接输入标准编码）`;
+    }
+    function mountRemoteLookupLists() {
+      const container = document.createElement('div');
+      container.hidden = true;
+      container.innerHTML = Object.entries(remoteLookupCatalog).map(([type, items]) =>
+        `<datalist id="lookup-${type}">${items.map(item => `<option value="${esc(item.code)}">${esc(item.label)}</option>`).join('')}</datalist>`
+      ).join('');
+      document.body.appendChild(container);
+    }
+    const conditionFactors = factorCatalog.filter(factor => factor.scope === 'CONDITION_AND_PRICE');
+    const opLabels = {EQ:'等于', NE:'不等于', IN:'在列表中', NOT_IN:'不在列表中', CONTAINS:'包含文本', NOT_CONTAINS:'不包含文本', GT:'大于', GE:'大于等于', LT:'小于', LE:'小于等于'};
+    const signs = {EQ:'==', NE:'!=', GT:'>', GE:'>=', LT:'<', LE:'<='};
+    const sampleWideFacts = {"cityIsHot":true,"regionName":"朝阳区","filmType":"剧情","isPresell":false,"filmScore":8.5,"filmDuration":120,"versionType":"国语2D","hallName":"3号厅","dayOfWeek":3,"isWeekend":false,"showHour":19};
+    // 选择器一律转义来自事实或编辑稿的值。
+    function options(entries,current){return entries.map(([value,label])=>`<option value="${esc(value)}" ${String(current)===String(value)?'selected':''}>${esc(label)}</option>`).join('');}
+
+    // 按原始顺序二分组合，避免多选展开形成线性深度。
+    function joined(parts,join){
+  if (!parts.length) throw Error('每个条件组至少需要一个条件');
+  if (parts.length===1) return parts[0];
+  const middle=Math.floor(parts.length/2);
+  return `(${joined(parts.slice(0,middle),join)} ${join==='AND'?'&&':'||'} ${joined(parts.slice(middle),join)})`;
+}
+
+    // 单条可空条件先作非空保护，否定匹配也遵守同一规则。
+    function leafText({field,op,value}){
+  const spec=conditionFactors.find(item=>item.code===field);
+  if (!spec?.operators.includes(op)) throw Error('字段与运算符不匹配');
+  const comparison=(v,sign)=>`${field} ${sign} ${JSON.stringify(v)}`;
+  let checked;
+  if(op==='CONTAINS'||op==='NOT_CONTAINS'){
+    if(typeof value!=='string'||!value.trim())throw Error('包含关键词须为非空白字符串');
+    scalar(spec,value);
+    checked=`${op==='NOT_CONTAINS'?'!':''}containsText(${field}, ${JSON.stringify(value)})`;
+  }else if(op==='IN'||op==='NOT_IN'){
+    if(!Array.isArray(value)||!value.length||value.length>50)throw Error('多选需要 1 至 50 项');
+    if(new Set(value).size!==value.length)throw Error('多选列表不能包含重复项');
+    checked=joined(value.map(v=>comparison(v,op==='IN'?'==':'!=')),op==='IN'?'OR':'AND');
+  }else checked=comparison(value,signs[op]);
+  return spec.nullable?`(${field} != null && ${checked})`:checked;
+}
+
+    // 两个价格公式独立选择基价，数字以小数系数和人民币元输入。
+    function priceText(formula){
+  if(formula.mode==='DIRECT_MARKET_PRICE')return 'marketPrice';
+  const base=formula.base==='MARKET_PRICE'?'marketPrice':'supplyPrice';
+  return `${base} * ${formula.factor} ${formula.operator==='ADD'?'+':'-'} ${formula.operand}`;
+}
+
+    // 模拟后端标准文本，仅作预览；发布系统还要通过 T03 的真实 AST 和执行预算。
+    function visualExpressions(config){
+  let conditionExpression='true';
+  if(config.conditionMode==='CONDITIONS'){
+    if(!config.groups.length||config.groups.length>8)throw Error('条件模式需要 1 至 8 组');
+    conditionExpression=joined(config.groups.map(group=>{
+      if(group.conditions.length>8)throw Error('每组最多 8 个条件');
+      return joined(group.conditions.map(leafText),group.join);
+    }),config.groupJoin);
+  }
+  const expressions={conditionExpression,distributionPriceExpression:priceText(config.distributionFormula),salesPriceExpression:priceText(config.salesFormula)};
+  if(Object.values(expressions).some(value=>value.length>4096))throw Error('单条表达式超过 4096 字符，请减少选项或条件');
+  return expressions;
+}
+
+    // 北京快票样例只通过通用配置创建，版本记录同时保存可编辑原稿和计算文本。
+    function makeRule(minQuantity=2){
+  const visualConfig={conditionMode:'CONDITIONS',groupJoin:'AND',groups:[{join:'AND',conditions:[{field:'cityCode',op:'EQ',value:'110100'},{field:'quantity',op:'GE',value:minQuantity}]}],
+    distributionFormula:{mode:'FORMULA',base:'MARKET_PRICE',factor:0.85,operator:'ADD',operand:2},salesFormula:{mode:'FORMULA',base:'MARKET_PRICE',factor:0.9,operator:'ADD',operand:3}};
+  return {ruleCode:'BJ_MULTI_TICKET',ruleName:`北京满${minQuantity}张优惠`,priority:10,ruleMode:'VISUAL',visualSchemaVersion:1,visualConfig,...visualExpressions(visualConfig),
+    serviceFeeRule:{percentage:1,operator:'ADD',operand:0,hideCopy:true,copy:null},hideRule:{distributionThresholdPercent:0,salesThresholdPercent:null},taxMetadata:{taxIncluded:false,taxRateCode:'NON_TAXABLE',taxRateLabel:'不征税'}};
+}
+
+    function defaultFormula() {
+      return {
+        distributionRule: {mode: 'CUSTOM', base: 'MARKET_PRICE', percentage: 92, operator: 'ADD', operand: 1},
+        salesRule: {mode: 'CUSTOM', base: 'MARKET_PRICE', percentage: 95, operator: 'ADD', operand: 2},
+        serviceFeeRule: {percentage: 1, operator: 'ADD', operand: 0, hideCopy: true, copy: ''},
+        hideRule: {distributionThresholdPercent: 0, salesThresholdPercent: null},
+        taxMetadata: {taxIncluded: false, taxRateCode: 'NON_TAXABLE', taxRateLabel: '不征税'}
+      };
+    }
+
+    const state = {
+      page: 'products', currentVersion: 1, publishedRules: [makeRule(2)], workingRules: [makeRule(2)],
+      draftRules: null, draftVersionId: null, dirty: false,
+      versions: [{version: 1, status: 'PUBLISHED', publishedAt: '2026-11-24 10:30', publishedBy: '运营管理员', rules: [makeRule(2)]}],
+      listings: {
+        FAST: {listingCode: 'PLT_MOVIE_FAST_01', sku: 'SKU_MOVIE_FAST_01', spu: 3001, name: '电影快票', configured: true, version: 1, config: defaultFormula()},
+        SLOW: {listingCode: 'PLT_MOVIE_SLOW_01', sku: 'SKU_MOVIE_SLOW_01', spu: 3002, name: '电影慢票', configured: false, version: 0, config: null}
+      },
+      previewScope: 'PROJECT', previewZones: [{area: '0', market: 80, supply: 60, seats: 2}],
+      lastResult: null, consumerScenario: 'normal'
+    };
+
+
+
+    const pageTitles = {products: '项目商品定价状态', templates: '规则、草稿与版本', preview: '在线试算与解释', consumer: '消费端场端起价'};
+    let toastTimer;
+    let editingRuleIndex = null;
+    let ruleEditorMode = 'VISUAL';
+
+    function toast(message, error = false) {
+      const el = $('#toast');
+      el.textContent = message;
+      el.classList.toggle('error', error);
+      el.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), 3200);
+    }
+
+    function goPage(page) {
+      state.page = page;
+      $$('.page').forEach(el => el.classList.toggle('active', el.id === `page-${page}`));
+      $$('.nav-btn').forEach(el => el.classList.toggle('active', el.dataset.page === page));
+      $$('.flow-item').forEach(el => {
+        el.classList.toggle('current', el.dataset.flow === page);
+        el.classList.remove('done');
+      });
+      $('#topTitle').textContent = pageTitles[page];
+      window.scrollTo({top: 0, behavior: 'smooth'});
+      if (page === 'preview') runPreview();
+    }
+
+    function formulaText(rule) {
+      if (!rule || rule.mode === 'DIRECT_MARKET_PRICE') return '直接按市场价';
+      return `市场价 × ${rule.percentage}% ${rule.operator === 'ADD' ? '+' : '−'} ${Number(rule.operand).toFixed(2)} 元`;
+    }
+
+    function sourceForListing(key) {
+      if (key === 'FAST') {
+        const configured = state.listings.FAST.configured;
+        if (state.publishedRules.length) return {label: '项目专属模板', code: 'PROJECT_TEMPLATE', cls: 'tag-green', note: configured ? '规则未命中时回落项目基础公式（NO_RULE_MATCH）' : '未配基础公式，规则未命中即不可售'};
+        if (configured) return {label: '项目基础公式', code: 'PROJECT_FORMULA', cls: 'tag-blue', note: '无生效模板（NO_EFFECTIVE_TEMPLATE），全程按项目定价'};
+        return {label: '未定价', code: 'NONE', cls: 'tag-red', note: '既无生效模板也无基础公式，不做兜底'};
+      }
+      if (state.listings.SLOW.configured) return {label: '项目基础公式（仅配置/试算）', code: 'PROJECT_FORMULA', cls: 'tag-blue', note: '慢票本期真实项目价恒为空，仅配置与模拟试算'};
+      return {label: '未配置', code: 'NONE', cls: 'tag-red', note: '不影响选品；本期慢票不出真实项目价'};
+    }
+
+    function renderProducts() {
+      $('#configuredCount').textContent = Object.values(state.listings).filter(item => item.configured).length;
+      const fastSource = sourceForListing('FAST');
+      $('#sourceStat').textContent = fastSource.label;
+      $('#sourceStatCode').textContent = fastSource.code;
+      $('#productRows').innerHTML = Object.entries(state.listings).map(([key, item]) => {
+        const source = sourceForListing(key);
+        const hasTemplate = key === 'FAST' && state.fastTemplateExists;
+        return `<tr>
+          <td><div class="cell-title">${item.name} <span class="tag ${key === 'FAST' ? 'tag-blue' : ''}">${key === 'FAST' ? '快票' : '慢票'}</span></div><div class="cell-sub mono">${item.listingCode}<br>${item.sku}</div></td>
+          <td>${item.configured ? `<span class="tag tag-green"><span class="dot"></span>已配置 · v${item.version}</span><div class="formula" style="margin-top:7px">分销：${esc(formulaText(item.config.distributionRule))}<br>销售：${esc(formulaText(item.config.salesRule))}</div>` : `<span class="tag tag-red">未配置</span><div class="cell-sub">不使用 0 元或默认折扣兜底</div>`}</td>
+          <td>${hasTemplate ? `<span class="tag tag-green">已发布 · v${state.currentVersion}</span><div class="cell-sub">${state.draftRules ? '另有未发布草稿' : '项目专属模板'}</div>` : `<span class="tag tag-orange">无生效模板</span><div class="cell-sub">允许直接选品</div>`}</td>
+          <td><span class="tag ${source.cls}">${source.label}</span><div class="cell-sub mono">${source.code}</div><div class="cell-sub">${esc(source.note)}</div></td>
+          <td><div class="cell-actions"><button class="btn btn-sm btn-soft" data-edit-formula="${key}">${item.configured ? '编辑基础公式' : '配置基础公式'}</button>${key === 'FAST' ? '<button class="btn btn-sm" data-action="go-template">查看可选模板</button>' : ''}</div></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function openFormulaEditor(key) {
+      const item = state.listings[key];
+      const config = item.config || defaultFormula();
+      const inputRule = (type, label, rule) => `<div class="form-section"><div class="form-section-title">${label}</div>
+        <div class="field"><label for="${type}Mode">计价方式</label><select id="${type}Mode" data-formula-mode="${type}"><option value="CUSTOM" ${rule.mode === 'CUSTOM' ? 'selected' : ''}>市场价 × 百分比 ± 固定金额</option><option value="DIRECT_MARKET_PRICE" ${rule.mode === 'DIRECT_MARKET_PRICE' ? 'selected' : ''}>直接按市场价</option></select></div>
+        <div class="field-row-3" id="${type}CustomFields"><div class="field"><label for="${type}Percentage">百分比</label><div class="input-unit"><input id="${type}Percentage" type="number" min="0.01" step="0.01" value="${rule.percentage ?? 100}"><span>%</span></div></div><div class="field"><label for="${type}Operator">加减方向</label><select id="${type}Operator"><option value="ADD" ${rule.operator === 'ADD' ? 'selected' : ''}>加价 +</option><option value="SUBTRACT" ${rule.operator === 'SUBTRACT' ? 'selected' : ''}>减价 −</option></select></div><div class="field"><label for="${type}Operand">固定金额</label><div class="input-unit"><input id="${type}Operand" type="number" min="0" step="0.01" value="${rule.operand ?? 0}"><span>元</span></div></div></div>
+        <div class="notice notice-info"><span class="notice-icon">i</span><div>基础公式接口的 percentage 使用百分数：92 表示 92%，不要转换为 0.92。</div></div></div>`;
+      $('#dialogTitle').textContent = `${item.configured ? '编辑' : '配置'}${item.name}基础公式`;
+      $('#dialogSubtitle').textContent = `${item.listingCode} · expectedVersion=${item.configured ? item.version : 'null'}`;
+      $('#dialogBody').innerHTML = `
+        <div class="notice notice-info mb-18"><span class="notice-icon">i</span><div>只保存当前 listing 的项目基础公式，不修改模板版本，也不写标品价格字段。</div></div>
+        ${inputRule('distribution', '分销价公式', config.distributionRule)}
+        ${inputRule('sales', '销售价公式', config.salesRule)}
+        <div class="form-section"><div class="form-section-title">服务费</div><div class="field-row-3"><div class="field"><label for="baseFeePercentage">订单金额比例</label><div class="input-unit"><input id="baseFeePercentage" type="number" min="0" step="0.01" value="${config.serviceFeeRule.percentage}"><span>%</span></div></div><div class="field"><label for="baseFeeOperator">加减方向</label><select id="baseFeeOperator"><option value="ADD">加收 +</option><option value="SUBTRACT">减收 −</option></select></div><div class="field"><label for="baseFeeOperand">固定金额</label><div class="input-unit"><input id="baseFeeOperand" type="number" min="0" step="0.01" value="${config.serviceFeeRule.operand}"><span>元</span></div></div></div><label class="checkline"><input id="baseFeeHideCopy" type="checkbox" ${config.serviceFeeRule.hideCopy ? 'checked' : ''}>隐藏服务费文案（仍按规则收取服务费）</label></div>
+        <div class="form-section"><div class="form-section-title">利润隐藏阈值</div><div class="field-row"><div class="field"><label for="baseDistThreshold">分销侧阈值</label><div class="input-unit"><input id="baseDistThreshold" type="number" step="0.01" value="${config.hideRule.distributionThresholdPercent ?? ''}"><span>%</span></div></div><div class="field"><label for="baseSalesThreshold">销售侧阈值</label><div class="input-unit"><input id="baseSalesThreshold" type="number" step="0.01" value="${config.hideRule.salesThresholdPercent ?? ''}"><span>%</span></div></div></div><div class="field-hint">两者都可为空；后端取非空阈值中的较大值进行精确比较。</div></div>
+        <div class="form-section"><div class="form-section-title">税务信息</div><div class="field-row"><div class="field"><label for="baseTaxIncluded">是否含税</label><select id="baseTaxIncluded"><option value="false" ${!config.taxMetadata.taxIncluded ? 'selected' : ''}>不含税</option><option value="true" ${config.taxMetadata.taxIncluded ? 'selected' : ''}>含税</option></select></div><div class="field"><label for="baseTaxRate">税率字典</label><select id="baseTaxRate"><option value="NON_TAXABLE">不征税（NON_TAXABLE）</option><option value="VAT_6">增值税 6%</option></select></div></div><div class="field-hint">taxRateLabel 由服务端按启用字典固化，前端无需提交。</div></div>`;
+      $('#dialogFoot').innerHTML = `<button class="btn" data-action="close-dialog">取消</button><button class="btn btn-primary" data-action="save-formula" data-listing="${key}">保存并生成新版本</button>`;
+      ['distribution', 'sales'].forEach(type => toggleFormulaMode(type));
+      $('#formDialog').showModal();
+    }
+
+    function toggleFormulaMode(type) {
+      const mode = $(`#${type}Mode`)?.value;
+      const container = $(`#${type}CustomFields`);
+      if (container) container.classList.toggle('hidden', mode === 'DIRECT_MARKET_PRICE');
+    }
+
+    function saveFormula(key) {
+      const item = state.listings[key];
+      const readRule = type => {
+        const mode = $(`#${type}Mode`).value;
+        const percentage = Number($(`#${type}Percentage`).value);
+        const operand = Number($(`#${type}Operand`).value);
+        if (mode === 'CUSTOM' && (!(percentage > 0) || operand < 0 || !Number.isFinite(operand))) throw new Error('请检查公式百分比和固定金额');
+        return {mode, base: 'MARKET_PRICE', percentage, operator: $(`#${type}Operator`).value, operand};
+      };
+      try {
+        const old = item.config || defaultFormula();
+        const config = {
+          distributionRule: readRule('distribution'), salesRule: readRule('sales'),
+          serviceFeeRule: {percentage: Number($('#baseFeePercentage').value), operator: $('#baseFeeOperator').value, operand: Number($('#baseFeeOperand').value), hideCopy: $('#baseFeeHideCopy').checked, copy: ''},
+          hideRule: {distributionThresholdPercent: $('#baseDistThreshold').value === '' ? null : Number($('#baseDistThreshold').value), salesThresholdPercent: $('#baseSalesThreshold').value === '' ? null : Number($('#baseSalesThreshold').value)},
+          taxMetadata: {taxIncluded: $('#baseTaxIncluded').value === 'true', taxRateCode: $('#baseTaxRate').value, taxRateLabel: $('#baseTaxRate').value === 'NON_TAXABLE' ? '不征税' : '增值税 6%'}
+        };
+        if (config.serviceFeeRule.percentage < 0 || config.serviceFeeRule.operand < 0) throw new Error('服务费不能为负数');
+        item.config = config;
+        item.configured = true;
+        item.version += 1;
+        $('#formDialog').close();
+        renderProducts();
+        toast(`${item.name}基础公式已保存，当前版本 v${item.version}；模板版本未变化`);
+      } catch (error) { toast(error.message, true); }
+    }
+
+    function renderTemplates() {
+      $('#publishedVersion').textContent = `v${state.currentVersion}`;
+      $('#publishedSummary').textContent = `PUBLISHED · ${state.publishedRules.length ? `${state.publishedRules.length} 条规则` : '空规则集，走项目公式'}`;
+      $('#draftVersion').textContent = state.draftVersionId || '—';
+      $('#draftTitle').textContent = state.draftRules ? '已保存草稿，未发布' : state.dirty ? '有未保存修改' : '暂无草稿';
+      $('#draftSummary').textContent = state.draftRules ? `DRAFT · ${state.draftRules.length} 条规则，不影响线上` : state.dirty ? '先保存草稿，再执行发布' : '编辑规则后可保存独立草稿';
+      $('#dirtyTag').className = `tag ${state.dirty ? 'tag-orange' : 'tag-green'}`;
+      $('#dirtyTag').textContent = state.dirty ? '有未保存修改' : state.draftRules ? '草稿已保存' : '与线上版本一致';
+      const rules = [...state.workingRules].sort((a, b) => a.priority - b.priority);
+      $('#ruleRows').innerHTML = rules.length ? rules.map(rule => {
+        const actualIndex = state.workingRules.indexOf(rule);
+        return `<tr><td><span class="priority">${rule.priority}</span></td>
+          <td><div class="cell-title">${esc(rule.ruleName)}</div><div class="cell-sub mono">${esc(rule.ruleCode)}</div><span class="tag tag-blue">${rule.ruleMode === "VISUAL" ? "可视化条件组" : "手写表达式"}</span></td>
+          <td><div class="rule-condition">${esc(rule.conditionExpression)}</div></td>
+          <td><div class="rule-condition">分销：${esc(rule.distributionPriceExpression)}<br>销售：${esc(rule.salesPriceExpression)}</div></td>
+          <td><div class="cell-sub">服务费 ${rule.serviceFeeRule.percentage}%<br>隐藏阈值 ${rule.hideRule.distributionThresholdPercent ?? '—'}% / ${rule.hideRule.salesThresholdPercent ?? '—'}%<br>${esc(rule.taxMetadata.taxRateLabel)}</div></td>
+          <td><div class="cell-actions"><button class="btn btn-sm" data-edit-rule="${actualIndex}">编辑</button><button class="btn btn-sm btn-danger" data-delete-rule="${actualIndex}">删除</button></div></td></tr>`;
+      }).join('') : '<tr><td colspan="6" style="text-align:center;padding:42px"><div class="cell-title">当前为空规则集</div><div class="cell-sub">允许保存和发布；项目正式取价时直接走项目基础公式。</div><button class="btn btn-sm btn-soft mt-18" data-action="add-rule">添加第一条规则</button></td></tr>';
+      renderPreviewVersionOptions();
+      renderProducts();
+    }
+
+    function markRulesDirty() {
+      state.dirty = true;
+      renderTemplates();
+    }
+
+    function snapshotRules(rules){
+  // 对应详细设计 §3.4。草稿和发布各从原稿生成本次快照，两者均不改写旧版本。
+  const snapshot=clone(rules);
+  for(const rule of snapshot){
+    if(rule.ruleMode==='VISUAL')Object.assign(rule,visualExpressions(rule.visualConfig));
+  }
+  const orderError=validateNationalLast(snapshot);
+  if(orderError)throw Error(orderError);
+  return snapshot;
+}
+
+    function saveDraft() {
+      try { state.draftRules = snapshotRules(state.workingRules); }
+      catch (error) { return toast(error.message, true); }
+      state.draftVersionId = 7000 + state.currentVersion + 1;
+      state.dirty = false;
+      renderTemplates();
+      toast(`草稿 ${state.draftVersionId} 已保存；线上仍使用 v${state.currentVersion}`);
+    }
+
+    function publishTemplate() {
+      if (state.dirty) return toast('存在未保存修改，请先保存草稿再发布', true);
+      if (!state.draftRules) return toast('暂无可发布草稿，请先编辑规则并保存草稿', true);
+      // 先完成本次编译再推进发布指针，失败时原版本继续生效。
+      let published;
+      try { published = snapshotRules(state.draftRules); }
+      catch (error) { return toast(error.message, true); }
+      state.currentVersion += 1;
+      state.publishedRules = published;
+      state.versions.push({version: state.currentVersion, status: 'PUBLISHED', publishedAt: '2026-11-24 14:00', publishedBy: '当前运营', rules: clone(published)});
+      state.draftRules = null;
+      state.draftVersionId = null;
+      state.workingRules = clone(state.publishedRules);
+      state.dirty = false;
+      renderTemplates();
+      toast(`模板 v${state.currentVersion} 已发布；后续正式取价使用新版本`);
+    }
+
+    // 将编辑输入转换为目录声明的标量，空值仅由模拟事实入口处理。
+    function scalar(spec,raw,factInput=false){
+  if(raw==null||!String(raw).trim())throw Error(`请填写${spec.name}`);
+  const value=String(raw);
+  if(spec.type==='STRING'){
+    if(/[\x00-\x1f\x7f-\x9f]/u.test(value)||!value.isWellFormed())throw Error(`${spec.name}包含不可用字符`);
+    return value;
+  }
+  if(spec.type==='BOOLEAN'){
+    if(value!=='true'&&value!=='false')throw Error(`${spec.name}请选择是或否`);
+    return value==='true';
+  }
+  if(!/^-?\d+(?:\.\d+)?$/.test(value))throw Error(`${spec.name}请输入十进制数`);
+  const num=Number(value);
+  if(!Number.isFinite(num)||(spec.type==='LONG'&&(!/^-?\d+$/.test(value)||!Number.isSafeInteger(num))))throw Error(`${spec.name}超出演示支持的整数范围`);
+  if(spec.code==='quantity'&&num<1||spec.code==='dayOfWeek'&&(num<1||num>7)||spec.code==='showHour'&&(num<0||num>23))throw Error(`${spec.name}超出范围`);
+  // 评分事实中的非正数代表未开分；条件阈值仍保留原来的数值。
+  // 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#movie-pricing-score-facts。
+  if(factInput && spec.code==='filmScore' && num<=0)return null;
+  if(spec.code==='filmScore'&&(Math.abs(num)>99.9||!/^(-?\d+)(\.\d0*)?$/.test(value)))throw Error('评分须能精确表示为 DECIMAL(3,1)');
+  return num;
+}
+
+    // 按字段类型与控件语义绘制单值控件；REMOTE_SELECT 挂载离线搜索候选并保持标准编码提交。
+    function valueControl(spec,value,nullable=false){
+  const label=`aria-label="${esc(spec.name)}取值" data-scalar`;
+  if(spec.control==='SELECT' && spec.enumValues.length)return `<select ${label}>${nullable||value==null?`<option value="" ${value==null?'selected':''}>${nullable?'未知':'请选择'}</option>`:''}${options(spec.enumValues.map(x=>[x.value,x.label]),value)}</select>`;
+  if(spec.control==='REMOTE_SELECT' && spec.lookupType)return `<div class="remote-control"><input ${label} data-lookup="${esc(spec.lookupType)}" list="lookup-${esc(spec.lookupType)}" type="text" value="${esc(value)}" placeholder="搜索或选择${esc(spec.name)}"><div class="lookup-meta" data-lookup-hint>${esc(lookupHintText(spec.lookupType,value))}</div></div>`;
+  return `<input ${label} ${spec.type==='STRING'?'type="text"':'type="number" step="any"'} value="${esc(value)}" placeholder="${nullable?'未知':esc(spec.name)}">`;
+}
+
+    // 每个多选值占一行，保存时保留输入顺序。
+    function optionRow(spec,value){return `<div class="visual-option">${valueControl(spec,value)}<button class="btn btn-sm" data-ve="drop-option" aria-label="移除选项">移除</button></div>`;}
+
+    // 根据选中字段显示合法运算符，选项上限为 50。
+    function conditionRow(c){
+  const spec=conditionFactors.find(x=>x.code===c.field), multi=['IN','NOT_IN'].includes(c.op);
+  const values=multi?(Array.isArray(c.value)?c.value:[c.value]):[Array.isArray(c.value)?c.value[0]:c.value];
+  return `<div class="visual-row"><div class="visual-head"><select aria-label="条件因子" data-field>${options(conditionFactors.map(x=>[x.code,x.name+' · '+x.code]),spec.code)}</select><select aria-label="运算符" data-op>${options(spec.operators.map(x=>[x,opLabels[x]]),c.op)}</select><button class="btn btn-sm btn-danger" data-ve="drop-condition">删条件</button></div><div class="visual-values">${multi?values.map(x=>optionRow(spec,x)).join(''):valueControl(spec,values[0])}</div>${multi?'<button class="btn btn-sm" data-ve="add-option">＋ 选项</button>':''}</div>`;
+}
+
+    // 组内和组间各有独立的 AND/OR 开关。
+    function joinOptions(current){return options([['AND','全部满足（AND）'],['OR','任一满足（OR）']],current);}
+
+    // 组容器只接受条件叶子。
+    function groupBlock(group){
+  return `<fieldset class="visual-group"><legend>条件组 <span data-group-number></span></legend><div class="group-tools"><label>组内关系 <select data-join>${joinOptions(group.join)}</select></label><button class="btn btn-sm" data-ve="drop-group">删除组</button></div><div data-conditions>${group.conditions.map(conditionRow).join('')}</div><button class="btn btn-sm btn-soft" data-ve="add-condition">＋ 条件</button></fieldset>`;
+}
+
+    // 独立渲染分销、销售公式，直接市场价模式只保留 mode。
+    function formulaBox(key,label,f){
+  return `<fieldset class="visual-group" data-price="${key}"><legend>${label}单票公式</legend><label>公式模式<select data-pmode>${options([['FORMULA','基价 × 系数 ± 固定金额'],['DIRECT_MARKET_PRICE','直接按市场价']],f.mode)}</select></label><div class="price-grid"><label>基价<select data-base>${options([['MARKET_PRICE','市场价'],['SUPPLY_PRICE','含税供应成本']],f.base)}</select></label><label>系数<input data-factor type="number" step="0.0001" value="${esc(f.factor??1)}"></label><label>加减<select data-sign>${options([['ADD','加'],['SUBTRACT','减']],f.operator)}</select></label><label>金额（元）<input data-amount type="number" step="0.01" value="${esc(f.operand??0)}"></label></div></fieldset>`;
+}
+
+    // 按版本配置还原编辑器；快捷场景仅填入普通条件组。
+    function visualForm(config){
+  return `<div class="group-tools shortcuts"><span>快捷填充</span><button class="btn btn-sm" data-ve="city">城市折扣</button><button class="btn btn-sm" data-ve="cinema">指定影院</button><button class="btn btn-sm" data-ve="national">全国兜底</button></div><label>条件模式<select id="conditionMode">${options([['CONDITIONS','按条件匹配'],['ALWAYS_TRUE','总是命中（末位兜底）']],config.conditionMode)}</select></label><div id="treeEditor"><label>组间关系<select id="groupJoin">${joinOptions(config.groupJoin)}</select></label><div id="visualGroups">${config.groups.map(groupBlock).join('')}</div><button class="btn btn-sm btn-soft" data-ve="add-group">＋ 条件组</button></div>${formulaBox('distributionFormula','分销',config.distributionFormula)}${formulaBox('salesFormula','销售',config.salesFormula)}<div class="field-hint">影片类型、制式、影厅支持包含文本。匹配区分大小写，未知值在包含与不包含条件中均不命中。</div><div class="field-label">表达式实时预览</div><pre id="visualOutput" aria-live="polite"></pre>`;
+}
+
+    // 读取当前表单，区分零、空值及多选数组；两项公式使用相同的精度校验。
+    function readVisual(){
+  const conditionMode=$('#conditionMode').value;
+  const groups=conditionMode==='ALWAYS_TRUE'?[]:$$('#visualGroups > fieldset').map((group,index)=>({
+    join:$('[data-join]',group).value,conditions:$$('.visual-row',group).map((row,j)=>{
+      const field=$('[data-field]',row).value, op=$('[data-op]',row).value;
+      const spec=conditionFactors.find(x=>x.code===field);
+      try{const values=$$('[data-scalar]',row).map(el=>scalar(spec,el.value));return {field,op,value:['IN','NOT_IN'].includes(op)?values:values[0]};}
+      catch(error){throw Error(`第 ${index+1} 组第 ${j+1} 条：${error.message}`);}
+    })
+  }));
+  const config={conditionMode,groupJoin:conditionMode==='ALWAYS_TRUE'?'AND':$('#groupJoin').value,groups};
+  for(const box of $$('[data-price]')){
+    const mode=$('[data-pmode]',box).value;
+    let formula={mode};
+    if(mode==='FORMULA'){
+      const factor=$('[data-factor]',box).value,amount=$('[data-amount]',box).value;
+      if(!/^\d+(?:\.\d{1,4})?$/.test(factor)||Number(factor)<=0||!Number.isSafeInteger(Math.round(Number(factor)*10000)))throw Error('请输入正系数，最多四位小数');
+      if(!/^\d+(?:\.\d{1,2})?$/.test(amount)||!Number.isSafeInteger(Math.round(Number(amount)*100)))throw Error('固定金额须非负，最多两位小数');
+      formula={mode,base:$('[data-base]',box).value,factor:Number(factor),operator:$('[data-sign]',box).value,operand:Number(amount)};
+    }
+    config[box.dataset.price]=formula;
+  }
+  return config;
+}
+
+    // 同步表单状态与三条只读表达式；无效输入就地提示。
+    function refreshVisual(){
+  $('#treeEditor').hidden=$('#conditionMode').value==='ALWAYS_TRUE';
+  $$('#visualGroups [data-group-number]').forEach((el,i)=>el.textContent=i+1);
+  for(const box of $$('[data-price]'))$('.price-grid',box).hidden=$('[data-pmode]',box).value==='DIRECT_MARKET_PRICE';
+  for(const input of $$('#visualEditor [data-lookup]')){
+    const hint=input.parentElement?.querySelector('[data-lookup-hint]');
+    if(hint)hint.textContent=lookupHintText(input.dataset.lookup,input.value);
+  }
+  const output=$('#visualOutput');
+  try{
+    const e=visualExpressions(readVisual());
+    output.textContent=`条件  ${e.conditionExpression}\n分销  ${e.distributionPriceExpression}\n销售  ${e.salesPriceExpression}`;
+    output.classList.remove('visual-invalid');
+  }catch(error){output.textContent=error.message;output.classList.add('visual-invalid');}
+}
+
+    // 增删操作只变动对应的 DOM 节点，避免重绘覆盖其他条件或尚未填完的值。
+    function editTree(button){
+  const action=button.dataset.ve,group=button.closest('#visualGroups fieldset'),row=button.closest('.visual-row');
+  const initial={field:'cityCode',op:'EQ',value:''};
+  if(action==='add-group'){
+    if($$('#visualGroups > fieldset').length>=8)return toast('最多 8 个条件组',true);
+    $('#visualGroups').insertAdjacentHTML('beforeend',groupBlock({join:'AND',conditions:[initial]}));
+  }else if(action==='drop-group')group.remove();
+  else if(action==='add-condition'){
+    if($$('.visual-row',group).length>=8)return toast('每组最多 8 个条件',true);
+    $('[data-conditions]',group).insertAdjacentHTML('beforeend',conditionRow(initial));
+  }else if(action==='drop-condition')row.remove();
+  else if(action==='add-option'){
+    if($$('[data-scalar]',row).length>=50)return toast('单条件最多 50 项',true);
+    $('.visual-values',row).insertAdjacentHTML('beforeend',optionRow(conditionFactors.find(x=>x.code===$('[data-field]',row).value),null));
+  }else if(action==='drop-option')button.closest('.visual-option').remove();
+  else{
+    const national=action==='national';
+    $('#conditionMode').value=national?'ALWAYS_TRUE':'CONDITIONS';
+    $('#groupJoin').value='AND';
+    $('#visualGroups').innerHTML=national?'':groupBlock({join:'AND',conditions:[action==='cinema'?{field:'cinemaCode',op:'EQ',value:'11010001'}:{field:'cityCode',op:'EQ',value:'110100'}]});
+  }
+  refreshVisual();
+}
+
+    // 字段变更后重建本行的合法控件；切换运算符时保留已有值。
+    function visualChange(target){
+  const row=target.closest('.visual-row');
+  if(target.matches('[data-field], [data-op]')){
+    const spec=conditionFactors.find(x=>x.code===$('[data-field]',row).value);
+    const changedField=target.matches('[data-field]');
+    const op=changedField?spec.operators[0]:target.value;
+    const values=changedField?[null]:$$('[data-scalar]',row).map(el=>el.value);
+    row.outerHTML=conditionRow({field:spec.code,op,value:values.length?values:[null]});
+  }
+  refreshVisual();
+}
+
+    function openRuleEditor(index = null) {
+      editingRuleIndex = index;
+      const existing = index == null ? {...makeRule(2), ruleCode: 'NEW_RULE', ruleName: '新定价规则', priority: Math.max(0, ...state.workingRules.map(rule => rule.priority)) + 10} : state.workingRules[index];
+      ruleEditorMode = existing.ruleMode;
+      $('#dialogTitle').textContent = index == null ? '添加差异化规则' : '编辑差异化规则';
+      $('#dialogSubtitle').textContent = '条件组与手写规则共用服务费、利润隐藏和税务配置';
+      $('#dialogBody').innerHTML = `
+        <div class="form-section"><div class="form-section-title">规则身份</div><div class="field-row"><div class="field"><label for="ruleName">规则名称</label><input id="ruleName" value="${esc(existing.ruleName)}"></div><div class="field"><label for="ruleCode">规则编码</label><input id="ruleCode" class="mono" value="${esc(existing.ruleCode)}" ${index == null ? '' : 'disabled'}><div class="field-hint">大写字母、数字、下划线或中划线，版本内唯一。</div></div></div><div class="field"><label for="rulePriority">优先级（数值越小越先执行）</label><input id="rulePriority" type="number" min="1" step="1" value="${existing.priority}"></div></div>
+        <div class="form-section"><div class="form-section-title">录入模式</div><div class="segment mb-18" id="ruleModeSegment"><button data-rule-mode="VISUAL" class="${ruleEditorMode === 'VISUAL' ? 'active' : ''}">可视化条件组</button><button data-rule-mode="EXPRESSION" class="${ruleEditorMode === 'EXPRESSION' ? 'active' : ''}">手写表达式</button></div>
+          <div id="visualEditor" class="${ruleEditorMode === 'VISUAL' ? '' : 'hidden'}">${visualForm(existing.visualConfig ?? makeRule().visualConfig)}</div>
+
+          <div id="expressionEditor" class="${ruleEditorMode === 'EXPRESSION' ? '' : 'hidden'}"><div class="notice notice-warn mb-18"><span class="notice-icon">!</span><div>条件因子：${conditionFactors.map(f => f.code).join("、")}。禁止在条件中使用 marketPrice 或 supplyPrice。</div></div><div class="field"><label for="conditionExpression">条件表达式</label><textarea id="conditionExpression">${esc(existing.conditionExpression)}</textarea></div><div class="field"><label for="distributionExpression">分销价表达式</label><textarea id="distributionExpression">${esc(existing.distributionPriceExpression)}</textarea></div><div class="field"><label for="salesExpression">销售价表达式</label><textarea id="salesExpression">${esc(existing.salesPriceExpression)}</textarea><div class="field-hint">价格表达式可以使用 场次因子、marketPrice、supplyPrice；普通除法禁用，需使用 divideMoney。</div></div></div>
+        </div>
+        <div class="form-section"><div class="form-section-title">每条规则独立的服务费</div><div class="field-row-3"><div class="field"><label for="ruleFeePercentage">订单金额比例</label><div class="input-unit"><input id="ruleFeePercentage" type="number" min="0" step="0.01" value="${existing.serviceFeeRule.percentage}"><span>%</span></div></div><div class="field"><label for="ruleFeeOperator">加减方向</label><select id="ruleFeeOperator"><option value="ADD">加收 +</option><option value="SUBTRACT">减收 −</option></select></div><div class="field"><label for="ruleFeeOperand">固定金额</label><div class="input-unit"><input id="ruleFeeOperand" type="number" min="0" step="0.01" value="${existing.serviceFeeRule.operand}"><span>元</span></div></div></div><label class="checkline"><input id="ruleFeeHideCopy" type="checkbox" ${existing.serviceFeeRule.hideCopy ? 'checked' : ''}>隐藏服务费文案（不等于免收）</label><label class="field">服务费文案<input id="ruleFeeCopy" value="${esc(existing.serviceFeeRule.copy ?? '')}"></label></div>
+        <div class="form-section"><div class="form-section-title">每条规则独立的利润隐藏</div><div class="field-row"><div class="field"><label for="ruleDistThreshold">分销侧阈值</label><div class="input-unit"><input id="ruleDistThreshold" type="number" step="0.01" value="${existing.hideRule.distributionThresholdPercent ?? ''}"><span>%</span></div></div><div class="field"><label for="ruleSalesThreshold">销售侧阈值</label><div class="input-unit"><input id="ruleSalesThreshold" type="number" step="0.01" value="${existing.hideRule.salesThresholdPercent ?? ''}"><span>%</span></div></div></div></div>
+        <div class="form-section"><div class="form-section-title">税务快照</div><div class="field-row"><div class="field"><label for="ruleTaxIncluded">是否含税</label><select id="ruleTaxIncluded"><option value="false" ${!existing.taxMetadata.taxIncluded ? 'selected' : ''}>不含税</option><option value="true" ${existing.taxMetadata.taxIncluded ? 'selected' : ''}>含税</option></select></div><div class="field"><label for="ruleTaxRate">税率字典</label><select id="ruleTaxRate"><option value="NON_TAXABLE" ${existing.taxMetadata.taxRateCode === 'NON_TAXABLE' ? 'selected' : ''}>不征税</option><option value="VAT_6" ${existing.taxMetadata.taxRateCode === 'VAT_6' ? 'selected' : ''}>增值税 6%</option></select></div></div></div>`;
+      $('#dialogFoot').innerHTML = '<button class="btn" data-action="close-dialog">取消</button><button class="btn btn-primary" data-action="save-rule">保存到当前编辑稿</button>';
+      $('#formDialog').showModal();
+      $('#ruleFeeOperator').value = existing.serviceFeeRule.operator;
+      if(existing.ruleMode==='EXPRESSION')$('#expressionEditor').dataset.edited='1';
+      refreshVisual();
+    }
+
+
+
+    function validateNationalLast(rules) {
+      const national = rules.filter(rule => rule.conditionExpression.trim() === 'true');
+      if (national.length > 1) return '全国 true 兜底规则至多允许 1 条';
+      if (national.length && rules.some(rule => rule !== national[0] && rule.priority >= national[0].priority)) return '全国 true 兜底规则的优先级必须严格大于其他规则';
+      return null;
+    }
+
+    function saveRule() {
+      try {
+        const code = $('#ruleCode').value.trim();
+        const name = $('#ruleName').value.trim();
+        const priority = Number($('#rulePriority').value);
+        if (!/^[A-Z0-9][A-Z0-9_-]{0,63}$/.test(code)) throw new Error('规则编码格式不正确');
+        if (!name) throw new Error('请填写规则名称');
+        if (!Number.isInteger(priority) || priority < 1) throw new Error('优先级必须为正整数');
+        if (state.workingRules.some((rule, index) => rule.ruleCode === code && index !== editingRuleIndex)) throw new Error('同一版本内规则编码不能重复');
+        if (state.workingRules.some((rule, index) => rule.priority === priority && index !== editingRuleIndex)) throw new Error('同一版本内优先级不能重复');
+        let rule;
+        if (ruleEditorMode === 'VISUAL') {
+          // 可视化原稿随同演示用三式保存；真实写请求只提交原稿，服务端重新编译。
+          const visualConfig = readVisual();
+          rule = {ruleCode:code, ruleName:name, priority, ruleMode:'VISUAL', visualSchemaVersion:1, visualConfig, ...visualExpressions(visualConfig)};
+
+        } else {
+          const condition = $('#conditionExpression').value.trim();
+          const dist = $('#distributionExpression').value.trim();
+          const sales = $('#salesExpression').value.trim();
+          if (!condition || !dist || !sales) throw new Error('手写模式需要填写三条表达式');
+          if (/\b(marketPrice|supplyPrice)\b/.test(condition)) throw new Error('条件表达式禁止使用 marketPrice 或 supplyPrice');
+          rule = {ruleCode: code, ruleName: name, priority, ruleMode: 'EXPRESSION', visualSchemaVersion: null, visualConfig: null, conditionExpression: condition, distributionPriceExpression: dist, salesPriceExpression: sales};
+        }
+        rule.serviceFeeRule = {percentage: Number($('#ruleFeePercentage').value), operator: $('#ruleFeeOperator').value, operand: Number($('#ruleFeeOperand').value), hideCopy: $('#ruleFeeHideCopy').checked, copy: $('#ruleFeeCopy').value || null};
+        rule.hideRule = {distributionThresholdPercent: $('#ruleDistThreshold').value === '' ? null : Number($('#ruleDistThreshold').value), salesThresholdPercent: $('#ruleSalesThreshold').value === '' ? null : Number($('#ruleSalesThreshold').value)};
+        rule.taxMetadata = {taxIncluded: $('#ruleTaxIncluded').value === 'true', taxRateCode: $('#ruleTaxRate').value, taxRateLabel: $('#ruleTaxRate').value === 'NON_TAXABLE' ? '不征税' : '增值税 6%'};
+        const next = clone(state.workingRules);
+        if (editingRuleIndex == null) next.push(rule); else next[editingRuleIndex] = rule;
+        const nationalError = validateNationalLast(next);
+        if (nationalError) throw new Error(nationalError);
+        state.workingRules = next;
+        $('#formDialog').close();
+        markRulesDirty();
+        toast('规则已更新到当前编辑稿，尚未保存草稿或发布');
+      } catch (error) { toast(error.message, true); }
+    }
+
+    function openInfo(title, html, subtitle = '') {
+      $('#infoTitle').textContent = title;
+      $('#infoSubtitle').textContent = subtitle;
+      $('#infoBody').innerHTML = html;
+      if (!$('#infoDialog').open) $('#infoDialog').showModal();
+    }
+
+    function showVersions() {
+      const draftRow = state.draftRules ? `<tr><td>${state.draftVersionId}</td><td><span class="tag tag-orange">DRAFT</span></td><td>当前草稿</td><td>${state.draftRules.length} 条规则</td><td><button class="btn btn-sm" data-view-version="draft">查看</button></td></tr>` : '';
+      openInfo('模板版本记录', `<div class="notice notice-info mb-18"><span class="notice-icon">i</span><div>已发布版本不可变，可完整还原表达式、条件组、价格公式和附属配置。查看历史版本不会切换线上指针。</div></div><div class="table-wrap"><table><thead><tr><th>版本</th><th>状态</th><th>发布时间</th><th>规则</th><th>操作</th></tr></thead><tbody>${draftRow}${[...state.versions].reverse().map(item => `<tr><td>v${item.version}</td><td><span class="tag tag-green">PUBLISHED</span></td><td>${item.publishedAt}<br>${item.publishedBy}</td><td>${item.rules.length} 条规则</td><td><button class="btn btn-sm" data-view-version="${item.version}">查看</button></td></tr>`).join('')}</tbody></table></div>`, '草稿与历史版本均为只读快照');
+    }
+
+    function showVersionDetail(id) {
+      const isDraft = id === 'draft';
+      const version = isDraft ? {version: state.draftVersionId, rules: state.draftRules, status: 'DRAFT'} : state.versions.find(item => item.version === Number(id));
+      if (!version) return;
+      openInfo(`${isDraft ? '草稿' : '历史版本'} ${version.version}`, `<div class="notice notice-warn mb-18"><span class="notice-icon">i</span><div>只读查看，不会覆盖当前编辑稿，也不会改变线上版本。</div></div><pre>${esc(pretty({status: version.status, rules: version.rules}))}</pre><button class="btn mt-18" data-action="show-versions">返回版本列表</button>`);
+    }
+
+    function showSelectionJson() {
+      const item = state.listings.FAST;
+      const request = {items: [{platformSkuCode: item.sku, movieBasePricing: {distributionRule: item.config.distributionRule, salesRule: item.config.salesRule, serviceFeeRule: item.config.serviceFeeRule, hideRule: item.config.hideRule, taxMetadata: {...item.config.taxMetadata, taxRateLabel: null}}}]};
+      openInfo('项目选品：可选同时提交基础公式', `<div class="notice notice-info mb-18"><span class="notice-icon">i</span><div>movieBasePricing 整体可省略。省略时只建 listing；提交后任一校验失败，整批选品回滚。电影行不再提交旧标品 pricing。</div></div><pre>${esc(pretty(request))}</pre>`, '电影专属可选字段 movieBasePricing');
+    }
+
+    function openApiCatalog() {
+      openInfo('接口与原型说明', `
+        <div class="notice notice-warn mb-18"><span class="notice-icon">!</span><div><strong>Demo 边界</strong><br>本页面用于补充原型和前后端联调走查，不实现真实 QLExpress、持久化或权限。选座复算、下单验价与成交快照属于 H01。</div></div>
+        <div class="table-wrap mb-18"><table><thead><tr><th>新增能力</th><th>接口</th><th>Demo 页面</th></tr></thead><tbody>
+          <tr><td>项目公式读写</td><td class="mono">GET/PUT /projects/{projectCode}/products/{listingCode}/pricing</td><td>项目商品定价状态</td></tr>
+          <tr><td>因子目录</td><td class="mono">GET /factors</td><td>规则编辑器（含 REMOTE_SELECT + lookupType）</td></tr>
+          <tr><td>草稿保存</td><td class="mono">POST /templates/drafts</td><td>规则与版本</td></tr>
+          <tr><td>正式发布</td><td class="mono">POST /templates/{templateCode}/publish</td><td>规则与版本</td></tr>
+          <tr><td>历史版本还原</td><td class="mono">GET /templates/{templateCode}/versions/{versionId}</td><td>版本记录</td></tr>
+          <tr><td>完整试算</td><td class="mono">POST /preview</td><td>在线试算</td></tr>
+          <tr><td>消费端起价</td><td class="mono">POST /open-api/movie/v1/cinemas/schedules<br>POST /open-api/movie/v1/films/shows</td><td>场端起价</td></tr>
+        </tbody></table></div>
+        <div class="notice notice-info mb-18"><span class="notice-icon">i</span><div><strong>定价来源只有三种，模板不是必选项</strong><br>① 生效模板且规则命中 → 用模板（仅用于城市、影院、影片、张数等特殊场景）；② 无生效模板或规则全未命中 → 用该 listing 的项目基础公式（常规“按项目定价”）；③ 两者都没有 → 未定价 <code>UNPRICED</code>。基础公式与模板都不是选品的前置条件，只建 listing 也能选品。</div></div>
+        <div class="grid grid-2"><div class="notice notice-info"><span class="notice-icon">1</span><div><strong>单票系数</strong><br>85% 对应系数 0.85。</div></div><div class="notice notice-info"><span class="notice-icon">2</span><div><strong>基础公式百分比</strong><br>percentage=92 表示 92%。</div></div><div class="notice notice-info"><span class="notice-icon">3</span><div><strong>管理端金额</strong><br>试算事实与结果 *Cents 使用分；公式加减金额使用元。</div></div><div class="notice notice-info"><span class="notice-icon">4</span><div><strong>公开金额</strong><br>projectSalePriceYuan 使用元。</div></div></div>
+        <div class="divider"></div><div class="subtle">设计依据：docs/superpowers/plans/2026-11-23-movie-pricing-template-refactor.md（T12）及 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md（§3.4、§7、§8）。旧原型已有的列表框架可复用，本 Demo 专注缺失交互。</div>`, '电影定价模板与实时公式 · 新增功能');
+    }
+
+    function renderPreviewVersionOptions() {
+      const select = $('#previewVersion');
+      if (!select) return;
+      const current = select.value;
+      select.innerHTML = `<option value="PUBLISHED">线上生效版本 · v${state.currentVersion}</option><option value="DRAFT" ${state.draftRules ? '' : 'disabled'}>${state.draftRules ? `当前草稿 · ${state.draftVersionId}` : '当前无草稿'}</option>`;
+      select.value = current === 'DRAFT' && state.draftRules ? 'DRAFT' : 'PUBLISHED';
+    }
+
+    function renderZones() {
+      $('#zoneRows').innerHTML = state.previewZones.map((zone, index) => `<tr>
+        <td><input aria-label="分区 ${index + 1}" data-zone="${index}" data-key="area" value="${esc(zone.area)}" ${state.previewZones.length === 1 ? 'placeholder="DEFAULT"' : ''}></td>
+        <td><input aria-label="分区 ${index + 1} 市场价" data-zone="${index}" data-key="market" type="number" min="0" step="0.01" value="${zone.market}"></td>
+        <td><input aria-label="分区 ${index + 1} 成本" data-zone="${index}" data-key="supply" type="number" min="0" step="0.01" value="${zone.supply ?? ''}"></td>
+        <td><input aria-label="分区 ${index + 1} 张数" data-zone="${index}" data-key="seats" type="number" min="1" step="1" value="${zone.seats}"></td>
+        <td><button class="btn btn-sm btn-ghost" data-remove-zone="${index}" ${state.previewZones.length === 1 ? 'disabled' : ''} aria-label="删除分区">×</button></td>
+      </tr>`).join('');
+      updateQuantity();
+    }
+
+    function updateQuantity() {
+      $('#previewQuantity').textContent = state.previewZones.reduce((sum, zone) => sum + (Number(zone.seats) || 0), 0);
+    }
+
+    function matchExpression(condition,facts){
+  // 仅解析演示支持的布尔、比较与分组；无法模拟的手写表达式显式终止试算。
+  const lexer=/\s+|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|-?\d+(?:\.\d+)?|[A-Za-z_]\w*|&&|\|\||!=|==|>=|<=|[!()><,]/gy;
+  const tokens=[];
+  if(condition.length>4096)throw Error('条件表达式超过演示长度上限');
+  for(let index=0;index<condition.length;){
+    lexer.lastIndex=index;
+    const token=lexer.exec(condition);
+    if(!token)throw Error('此手写条件需要服务端 QLExpress 试算');
+    if(token[0].trim())tokens.push(token[0]);
+    index=lexer.lastIndex;
+  }
+  let pos=0;
+  // 按字面量或已知条件因子读取，价格因子不能从事实中进入条件。
+  function atom(active){
+    const t=tokens[pos++];
+    if(t==='('){const value=or(active);if(tokens[pos++]!==')')throw Error('条件括号不匹配');return value;}
+    if(t==='!'){const value=atom(active);return active?!boolean(value):false;}
+    if(t==='containsText'){
+      // 与服务端 AST 的字段/静态关键词约束一致，未知原串安全返回 false。
+      if(tokens[pos++]!=='(')throw Error('containsText 需要两个实参');
+      const field=tokens[pos++];
+      const spec=conditionFactors.find(item=>item.code===field);
+      if(!spec?.operators.includes('CONTAINS')||tokens[pos++]!==',')throw Error('此字段未开放文本包含');
+      const literal=tokens[pos++];
+      if(!literal?.startsWith('"')&&!literal?.startsWith("'"))throw Error('关键词须为字符串字面量');
+      const keyword=literal.startsWith('"')?JSON.parse(literal):literal.slice(1,-1).replace(/\\(['\\])/g,'$1');
+      scalar(spec,keyword);
+      if(tokens[pos++]!==')')throw Error('containsText 需要两个原子实参');
+      if(!active)return false;
+      const source=facts[field];
+      if(source!=null&&typeof source!=='string')throw Error('文本事实类型错误');
+      return source!=null&&source.includes(keyword);
+    }
+    if(t==='true'||t==='false')return t==='true';
+    if(t==='null')return null;
+    if(t?.startsWith('"'))return JSON.parse(t);
+    if(t?.startsWith("'"))return t.slice(1,-1).replace(/\\(['\\])/g,'$1');
+    if(t&&/^-?\d/.test(t))return Number(t);
+    if(!conditionFactors.some(s=>s.code===t)||!Object.hasOwn(facts,t))throw Error('此条件因子或语法不在离线演示范围');
+    return facts[t];
+  }
+  // 逻辑运算只接受布尔值；关系比较中的空值在生成的条件中由保护项屏蔽。
+  function boolean(value){if(typeof value!=='boolean')throw Error('条件必须返回布尔值');return value;}
+  function compare(active){
+    const left=atom(active), op=tokens[pos];
+    if(!['==','!=','>','<','>=','<='].includes(op))return left;
+    pos++;const right=atom(active);
+    if(!active)return false;
+    if(op==='==')return left===right;
+    if(op==='!=')return left!==right;
+    if(left==null||right==null)throw Error('可空值须先判空，或使用服务端手写试算');
+    if(typeof left!==typeof right)throw Error('比较值类型不同');
+    return op==='>'?left>right:op==='<'?left<right:op==='>='?left>=right:left<=right;
+  }
+  // 显式消费两个分支的语法，按 && 高于 || 的优先级组合。
+  function and(active){
+    let value=compare(active);
+    while(tokens[pos]==='&&'){
+      pos++;
+      const useRight=active && boolean(value);
+      const right=compare(useRight);
+      value=useRight && boolean(right);
+    }
+    return value;
+  }
+  function or(active){
+    let value=and(active);
+    while(tokens[pos]==='||'){
+      pos++;
+      const useRight=active && !boolean(value);
+      const right=and(useRight);
+      value=active && (!useRight || boolean(right));
+    }
+    return value;
+  }
+  const matched=boolean(or(true));
+  if(pos!==tokens.length)throw Error('此手写条件需要服务端 QLExpress 试算');
+  return {matched,reason:matched?'场次与整单事实满足条件':'场次与整单事实未满足条件'};
+}
+
+    function evaluatePrice(expression, market, supply) {
+      const compact = expression.replace(/\s+/g, '');
+      const match = compact.match(/^(marketPrice|supplyPrice)(?:\*(\d+(?:\.\d+)?))?(?:([+-])(\d+(?:\.\d+)?))?$/);
+      if (!match) throw new Error(`Demo 暂不支持价格表达式：${expression}`);
+      const base = match[1] === 'marketPrice' ? market : supply;
+      if (base == null || (match[1] === 'supplyPrice' && base === 0)) return null;
+      let result = base * (match[2] ? Number(match[2]) : 1);
+      if (match[3]) result += (match[3] === '+' ? 1 : -1) * Number(match[4]);
+      return result;
+    }
+
+    function applyBaseRule(rule, market) {
+      if (rule.mode === 'DIRECT_MARKET_PRICE') return market;
+      return market * rule.percentage / 100 + (rule.operator === 'ADD' ? 1 : -1) * rule.operand;
+    }
+
+    function effectiveThreshold(hideRule) {
+      const values = [hideRule.distributionThresholdPercent, hideRule.salesThresholdPercent].filter(value => value != null);
+      return values.length ? Math.max(...values) : null;
+    }
+
+    function buildUnpriced(scope, reason, unavailableReason, selectedTemplate = null) {
+      return {
+        artifact: {pricingStatus: 'UNPRICED', pricingSource: 'NONE', fallbackReason: reason, unavailableReason, selectedTemplateCode: selectedTemplate?.code || null, selectedTemplateVersionId: selectedTemplate?.version || null, matchedRuleCode: null, projectBasePricingVersionId: null, salesPayableCents: null},
+        explanation: {explainMode: 'TRACE', ruleTraces: []}, unpriced: true
+      };
+    }
+
+    // 宽事实默认使用样例 B 的上海场次。星期决定“周末场”，其余可选字段可清空。
+    function renderWideInputs(){
+  $('#wideInputs').innerHTML=Object.entries(sampleWideFacts).map(([code,value])=>{
+    const spec=conditionFactors.find(f=>f.code===code);
+    return `<label data-wide="${code}">${esc(spec.name)}${valueControl(spec,value,true)}</label>`;
+  }).join('');
+  $('[data-wide=isWeekend] select').disabled=true;
+}
+
+    // 只传经过目录校验的可选标量，未知为 null。
+    function readWideFacts(){
+  const result={};
+  for(const field of $$('#wideInputs [data-wide]')){
+    const key=field.dataset.wide,value=$('[data-scalar]',field).value;
+    result[key]=value===''?null:scalar(conditionFactors.find(f=>f.code===key),value,true);
+  }
+  result.isWeekend=result.dayOfWeek==null?null:result.dayOfWeek>=6;
+  return result;
+}
+
+    // 选择示例时复原所有条件事实，避免上一次手动试算改动样例结果。
+    function restoreFacts(){
+  $('#factCity').value='110100';$('#factCinema').value='11010001';$('#factFilm').value='001100002026';renderWideInputs();
+}
+
+    function calculatePreview() {
+      const scope = state.previewScope;
+      const quantity = state.previewZones.reduce((sum, zone) => sum + Number(zone.seats || 0), 0);
+      const facts = {cityCode: $('#factCity').value.trim(), cinemaCode: $('#factCinema').value.trim(), filmCode: $('#factFilm').value.trim(), platformSkuCode: scope === 'PROJECT' ? state.listings[$('#previewListing').value].sku : 'SKU_MOVIE_FAST_01', quantity};
+      Object.assign(facts,readWideFacts());
+      if (!facts.cityCode || !facts.cinemaCode || !facts.filmCode) throw new Error('城市、影院和影片编码均为必填');
+      if (!quantity || state.previewZones.some(zone => !(Number(zone.seats) >= 1))) throw new Error('每个分区的购票张数必须不小于 1');
+      if (state.previewZones.some(zone => Number(zone.market) < 0 || Number(zone.supply) < 0)) throw new Error('市场价和供应成本不能为负数');
+      if (scope === 'BUYER') return {result: buildUnpriced('BUYER', 'NO_EFFECTIVE_TEMPLATE', 'BUYER_NO_EFFECTIVE_TEMPLATE'), facts};
+
+      const listingKey = $('#previewListing').value;
+      const listing = state.listings[listingKey];
+      const versionMode = $('#previewVersion').value;
+      let selectedRules = [];
+      let selectedTemplate = null;
+      if (listingKey === 'FAST') {
+        selectedRules = versionMode === 'DRAFT' && state.draftRules ? state.draftRules : state.publishedRules;
+        selectedTemplate = {code: 'MPT_01JMOVIEFAST001', version: versionMode === 'DRAFT' && state.draftRules ? state.draftVersionId : 7000 + state.currentVersion};
+      }
+      const sorted = [...selectedRules].sort((a, b) => a.priority - b.priority);
+      let matchedRule = null;
+      const ruleTraces = [];
+      for (const rule of sorted) {
+        // 已命中即停止，轨迹只保留真正检查过的条件。
+        if (matchedRule) break;
+        const match = matchExpression(rule.conditionExpression, facts);
+        ruleTraces.push({ruleCode: rule.ruleCode, ruleMode:rule.ruleMode, visualSchemaVersion:rule.visualSchemaVersion, conditionExpression:rule.conditionExpression, outcome: match.matched ? 'MATCHED' : 'SKIPPED', reason: match.reason});
+        if (match.matched) matchedRule = rule;
+      }
+
+      let config;
+      let source;
+      let fallbackReason = null;
+      let matchedCode = null;
+      if (matchedRule) {
+        config = matchedRule;
+        source = 'PROJECT_TEMPLATE';
+        matchedCode = matchedRule.ruleCode;
+      } else {
+        if (!listing.configured) return {result: {...buildUnpriced('PROJECT', selectedTemplate ? 'NO_RULE_MATCH' : 'NO_EFFECTIVE_TEMPLATE', 'PROJECT_BASE_FORMULA_MISSING', selectedTemplate), explanation: {explainMode: 'TRACE', ruleTraces}}, facts};
+        config = {
+          distributionPriceExpression: null, salesPriceExpression: null,
+          serviceFeeRule: listing.config.serviceFeeRule, hideRule: listing.config.hideRule, taxMetadata: listing.config.taxMetadata,
+          distributionRule: listing.config.distributionRule, salesRule: listing.config.salesRule
+        };
+        source = 'PROJECT_FORMULA';
+        fallbackReason = selectedTemplate ? 'NO_RULE_MATCH' : 'NO_EFFECTIVE_TEMPLATE';
+      }
+
+      const threshold = effectiveThreshold(config.hideRule);
+      const zones = state.previewZones.map(zone => {
+        const market = Number(zone.market);
+        const supply = zone.supply == null ? null : Number(zone.supply);
+        const seats = Number(zone.seats);
+        const distRaw = matchedRule ? evaluatePrice(matchedRule.distributionPriceExpression, market, supply) : applyBaseRule(config.distributionRule, market);
+        const salesRaw = matchedRule ? evaluatePrice(matchedRule.salesPriceExpression, market, supply) : applyBaseRule(config.salesRule, market);
+        if (distRaw < 0 || salesRaw < 0) throw new Error('原始单价小于 0，舍入前已拒绝');
+        const distributionUnit = distRaw == null ? null : roundMoney(distRaw);
+        const salesUnit = salesRaw == null ? null : roundMoney(salesRaw);
+        let zoneStatus = 'READY';
+        let margin = null;
+        let statusReason = '供应成本有效，利润率满足阈值';
+        if (!(supply > 0)) {
+          zoneStatus = 'DEPENDENCY_MISSING';
+          statusReason = '供应成本为空或为 0，无法校验利润，整单不可售';
+        } else {
+          margin = (distributionUnit - supply) / supply * 100;
+          if (threshold != null && margin < threshold) {
+            zoneStatus = 'MARGIN_HIDDEN';
+            statusReason = `未舍入利润率低于有效阈值 ${threshold}%`;
+          }
+        }
+        return {area: zone.area || 'DEFAULT', market, supply, seats, distRaw, salesRaw, distributionUnit, salesUnit, distributionSubtotal: distributionUnit == null ? null : roundMoney(distributionUnit * seats), salesSubtotal: salesUnit == null ? null : roundMoney(salesUnit * seats), margin, threshold, zoneStatus, statusReason};
+      });
+      // 缺少有效成本时保留各区已知单价，整单汇总及费用为空。
+      const missing = zones.find(zone => zone.zoneStatus === 'DEPENDENCY_MISSING');
+      const distributionSubtotal = missing ? null : roundMoney(zones.reduce((sum, zone) => sum + zone.distributionSubtotal, 0));
+      const salesSubtotal = missing ? null : roundMoney(zones.reduce((sum, zone) => sum + zone.salesSubtotal, 0));
+      const fee = config.serviceFeeRule;
+      const serviceFee = missing ? null : roundMoney(salesSubtotal * fee.percentage / 100 + (fee.operator === 'ADD' ? 1 : -1) * fee.operand);
+      const salesPayable = missing ? null : roundMoney(salesSubtotal + serviceFee);
+      const allReady = zones.every(zone => zone.zoneStatus === 'READY');
+      const artifact = {
+        pricingStatus: missing ? 'DEPENDENCY_MISSING' : allReady ? 'READY' : 'MARGIN_HIDDEN', pricingSource: source, fallbackReason,
+        unavailableReason: missing ? (missing.supply == null ? 'EFFECTIVE_SUPPLY_PRICE_MISSING' : 'EFFECTIVE_SUPPLY_PRICE_ZERO') : allReady ? null : 'DISTRIBUTION_MARGIN_BELOW_THRESHOLD', selectedTemplateCode: selectedTemplate?.code || null,
+        selectedTemplateVersionId: selectedTemplate?.version || null, matchedRuleCode: matchedCode,
+        projectBasePricingVersionId: source === 'PROJECT_FORMULA' ? 6000 + listing.version : null,
+        distributionSubtotalCents: missing ? null : Math.round(distributionSubtotal * 100), salesSubtotalCents: missing ? null : Math.round(salesSubtotal * 100),
+        serviceFeeCents: missing ? null : Math.round(serviceFee * 100), salesPayableCents: missing ? null : Math.round(salesPayable * 100)
+      };
+      return {result: {artifact, explanation: {explainMode: 'TRACE', inputSnapshot: facts, ruleTraces, zones, serviceFeeRuleSnapshot: fee, taxMetadataSnapshot: config.taxMetadata}, totals: {distributionSubtotal, salesSubtotal, serviceFee, salesPayable}, allReady}, facts};
+    }
+
+    function previewRequest(facts) {
+      const scope = state.previewScope;
+      const listingKey = $('#previewListing').value;
+      return {
+        scope, buyerId: 1001, projectId: scope === 'PROJECT' ? 2001 : null,
+        listingCode: scope === 'PROJECT' ? state.listings[listingKey].listingCode : null,
+        platformSpuId: scope === 'BUYER' ? 3001 : state.listings[listingKey].spu,
+        platformSkuCode: facts.platformSkuCode,
+        templateVersionId: scope === 'PROJECT' && $('#previewVersion').value === 'DRAFT' ? state.draftVersionId : null,
+        cityCode: facts.cityCode, cinemaCode: facts.cinemaCode, filmCode: facts.filmCode,
+        ...Object.fromEntries(Object.keys(sampleWideFacts).map(key=>[key,facts[key]])),
+        zones: state.previewZones.map(zone => ({area: zone.area || 'DEFAULT', seatCount: Number(zone.seats), marketPriceCents: Math.round(Number(zone.market) * 100), supplyPriceCents: zone.supply == null ? null : Math.round(Number(zone.supply) * 100)}))
+      };
+    }
+
+    function renderPreviewError(message, facts) {
+      state.lastResult = null;
+      $('#previewResult').innerHTML = `<div class="card"><div class="result-hero"><div><span class="tag tag-red">表达式或输入执行失败</span><h2 style="margin-top:10px">试算已终止，不走兜底公式</h2><div class="subtle">${esc(message)}</div></div><span class="api">code=1050001196</span></div><div class="result-section"><pre>${esc(pretty({code: 1050001196, msg: message, data: null}))}</pre></div></div>`;
+    }
+
+    function renderPreviewResult(result, facts) {
+      state.lastResult = result;
+      const {artifact, explanation} = result;
+      if (result.unpriced) {
+        $('#previewResult').innerHTML = `<div class="card"><div class="result-hero"><div><span class="tag tag-orange">UNPRICED / NONE</span><h2 style="margin-top:10px">本次为正常未定价结果</h2><div class="subtle mono">${esc(artifact.unavailableReason)}</div></div><div class="result-price">—</div></div><div class="result-section"><div class="notice notice-warn"><span class="notice-icon">i</span><div>code=0，不是系统异常。不会使用 0 元、默认折扣或其他作用域模板出价。${state.previewScope === 'BUYER' ? '采购商独立试算没有项目基础公式兜底。' : '请先配置当前 listing 的项目基础公式。'}</div></div></div><div class="result-section"><div class="result-section-head"><h3>响应 JSON</h3></div><pre>${esc(pretty({code: 0, msg: '', data: result}))}</pre></div></div>`;
+        return;
+      }
+      const totals = result.totals;
+      const ready = artifact.pricingStatus === 'READY';
+      const sourceLabel = artifact.pricingSource === 'PROJECT_TEMPLATE' ? '项目专属模板' : '项目基础公式';
+      const zones = explanation.zones;
+      $('#previewResult').innerHTML = `<div class="card">
+        <div class="result-hero"><div><span class="tag ${ready ? 'tag-green' : 'tag-red'}"><span class="dot"></span>${artifact.pricingStatus}</span><div class="cell-sub" style="margin-top:8px">${sourceLabel} · ${artifact.selectedTemplateVersionId ? `模板 ${artifact.selectedTemplateVersionId}` : '无生效模板'}${artifact.matchedRuleCode ? ` · ${esc(artifact.matchedRuleCode)}` : ''}</div><div class="result-price">${ready ? yuan(totals.salesPayable) : '不可售'} <small>销售侧合计</small></div></div><div class="text-right"><span class="tag ${artifact.pricingSource === 'PROJECT_TEMPLATE' ? 'tag-new' : 'tag-blue'}">${artifact.pricingSource}</span>${artifact.fallbackReason ? `<div class="cell-sub mono" style="margin-top:8px">${artifact.fallbackReason}</div>` : ''}</div></div>
+        <div class="result-metrics"><div class="result-metric"><span>分销小计</span><strong>${yuan(totals.distributionSubtotal)}</strong></div><div class="result-metric"><span>销售小计</span><strong>${yuan(totals.salesSubtotal)}</strong></div><div class="result-metric"><span>整单服务费（仅一次）</span><strong>${yuan(totals.serviceFee)}</strong></div><div class="result-metric"><span>整单 quantity</span><strong>${explanation.inputSnapshot.quantity} 张</strong></div></div>
+        <div id="visualExplanation">
+          <div class="result-section"><div class="result-section-head"><h3>规则命中 / 跳过解释</h3><span class="tag">ExplainMode.TRACE</span></div><div class="trace-list">${explanation.ruleTraces.length ? explanation.ruleTraces.map(trace => `<div class="trace-item ${trace.outcome === 'MATCHED' ? 'hit' : ''}"><span class="trace-status tag ${trace.outcome === 'MATCHED' ? 'tag-green' : ''}">${trace.outcome === 'MATCHED' ? '命中' : '跳过'}</span><div><div class="cell-title mono">${esc(trace.ruleCode)}</div><div class="trace-reason">${esc(trace.reason)}</div></div></div>`).join('') : '<div class="notice notice-info"><span class="notice-icon">i</span><div>没有可执行规则，直接使用项目基础公式。</div></div>'}</div></div>
+          <div class="result-section"><div class="result-section-head"><h3>逐区金额与利润判断</h3><span class="tag">先判负 → 舍入到分 → 乘张数</span></div><div class="table-wrap"><table><thead><tr><th>分区</th><th>事实 / 张数</th><th>分销单价</th><th>销售单价</th><th>销售小计</th><th>可售判断</th></tr></thead><tbody>${zones.map(zone => `<tr><td><span class="tag">${esc(zone.area)}</span></td><td>市场 ${yuan(zone.market)}<br><span class="cell-sub">成本 ${yuan(zone.supply)} · ${zone.seats} 张</span></td><td>${yuan(zone.distributionUnit)}<div class="cell-sub">原始 ${zone.distRaw?.toFixed(4) ?? "—"}</div></td><td>${yuan(zone.salesUnit)}<div class="cell-sub">原始 ${zone.salesRaw?.toFixed(4) ?? "—"}</div></td><td>${yuan(zone.salesSubtotal)}</td><td><span class="tag ${zone.zoneStatus === 'READY' ? 'tag-green' : 'tag-red'}">${zone.zoneStatus}</span><div class="cell-sub">${zone.margin == null ? '无利润率' : `利润率 ${zone.margin.toFixed(2)}%`}<br>${esc(zone.statusReason)}</div></td></tr>`).join('')}</tbody></table></div>
+            ${zones.map(zone => `<div class="explain-formula">分区 ${esc(zone.area)}：销售原始单价 ${zone.salesRaw?.toFixed(4) ?? "—"} → 单票 ${zone.salesUnit?.toFixed(2) ?? "—"} × ${zone.seats} 张 = ${zone.salesSubtotal?.toFixed(2) ?? "—"} 元</div>`).join('')}
+            <div class="explain-formula">整单服务费：销售小计 ${totals.salesSubtotal?.toFixed(2) ?? "—"} × ${explanation.serviceFeeRuleSnapshot.percentage}% ${explanation.serviceFeeRuleSnapshot.operator === 'ADD' ? '+' : '−'} ${explanation.serviceFeeRuleSnapshot.operand} = ${totals.serviceFee?.toFixed(2) ?? "—"} 元；销售侧合计 = ${totals.salesSubtotal?.toFixed(2) ?? "—"} + ${totals.serviceFee?.toFixed(2) ?? "—"} = ${totals.salesPayable?.toFixed(2) ?? "—"} 元</div>
+          </div>
+          <div class="result-section"><div class="result-section-head"><h3>版本与附属快照</h3></div><div class="grid grid-2"><div class="notice notice-info"><span class="notice-icon">i</span><div>模板：${esc(artifact.selectedTemplateCode || '无')} / ${esc(artifact.selectedTemplateVersionId || '无')}<br>项目公式版本：${esc(artifact.projectBasePricingVersionId || '未使用')}<br>命中规则：${esc(artifact.matchedRuleCode || '未命中')}</div></div><div class="notice notice-success"><span class="notice-icon">i</span><div>税务：${esc(explanation.taxMetadataSnapshot.taxRateLabel)}<br>服务费文案：${explanation.serviceFeeRuleSnapshot.hideCopy ? '隐藏文案，但仍收服务费' : '显示文案'}<br>试算过程不写成交记录</div></div></div></div>
+        </div>
+        <div id="jsonExplanation" class="result-section hidden"><div class="grid grid-2"><div><div class="field-label">请求</div><pre>${esc(pretty(previewRequest(facts)))}</pre></div><div><div class="field-label">响应 data</div><pre>${esc(pretty(result))}</pre></div></div></div>
+        <div class="result-section"><div class="json-tabs"><button class="btn btn-sm btn-soft" data-result-tab="visual">可视化解释</button><button class="btn btn-sm" data-result-tab="json">请求 / 响应 JSON</button></div></div>
+      </div>`;
+    }
+
+    function runPreview() {
+      if (!$('#previewResult')) return;
+      renderPreviewVersionOptions();
+      const facts = {cityCode: $('#factCity').value.trim(), cinemaCode: $('#factCinema').value.trim(), filmCode: $('#factFilm').value.trim()};
+      try {
+        const calculated = calculatePreview();
+        renderPreviewResult(calculated.result, calculated.facts);
+      } catch (error) { renderPreviewError(error.message, facts); }
+    }
+
+    function resetTemplate(version, minQuantity) {
+      state.currentVersion = version;
+      state.publishedRules = [makeRule(minQuantity)];
+      state.workingRules = [makeRule(minQuantity)];
+      state.draftRules = null;
+      state.draftVersionId = null;
+      state.dirty = false;
+      state.versions = [{version, status: 'PUBLISHED', publishedAt: '2026-11-24 10:30', publishedBy: '运营管理员', rules: [makeRule(minQuantity)]}];
+      state.fastTemplateExists = true;
+    }
+
+    function resetFastFormula() {
+      restoreFacts();
+      state.listings.FAST.config = defaultFormula();
+      state.listings.FAST.configured = true;
+      state.listings.FAST.version = 1;
+    }
+
+    function loadStage(stage) {
+      resetFastFormula();
+      if (stage === 2) {
+        resetTemplate(1, 2);
+        state.workingRules = [makeRule(3)];
+        state.draftRules = [makeRule(3)];
+        state.draftVersionId = 7002;
+      } else if (stage === 3) resetTemplate(2, 3);
+      else resetTemplate(1, 2);
+      state.previewScope = 'PROJECT';
+      $('#previewListing').value = 'FAST';
+      state.previewZones = [{area: '0', market: 80, supply: 60, seats: 2}];
+      renderTemplates();
+      renderZones();
+      syncPreviewScope();
+      $('#previewVersion').value = 'PUBLISHED';
+      goPage('preview');
+      $$('.scenario-btn[data-stage]').forEach(btn => btn.classList.toggle('active', Number(btn.dataset.stage) === stage));
+      if (stage === 2) toast('满 3 张仅保存为草稿：默认按线上满 2 张版本试算，结果仍为 151.50 元');
+    }
+
+    function loadSampleB() {
+      resetFastFormula();
+      resetTemplate(2, 3);
+      state.previewScope = 'PROJECT';
+      $('#previewListing').value = 'FAST';
+      state.previewZones = [{area: '0', market: 60, supply: 45, seats: 2}, {area: '1', market: 80, supply: 60, seats: 1}];
+      renderTemplates();
+      renderZones();
+      syncPreviewScope();
+      $('#previewVersion').value = 'PUBLISHED';
+      goPage('preview');
+      toast('样例 B：跨区共 3 张，命中同一规则，销售侧合计应为 190.89 元');
+    }
+
+    function syncPreviewScope() {
+      $$('#scopeSegment button').forEach(btn => btn.classList.toggle('active', btn.dataset.scope === state.previewScope));
+      $('#projectFields').classList.toggle('hidden', state.previewScope !== 'PROJECT');
+      $('#buyerFields').classList.toggle('hidden', state.previewScope !== 'BUYER');
+      $('#previewVersion').disabled = state.previewScope !== 'PROJECT';
+    }
+
+    function renderConsumer() {
+      const scenarios = {
+        normal: {price: 59, status: 'READY', sku: 'SKU_MOVIE_FAST_01', notice: 'LX 快票 0 区 59 元、1 区 78 元均可售，取最低可售项目销售单价 59 元。即使 JC/JY 存在更低价格也不参与本期出价。'},
+        margin: {price: 78, status: 'READY', sku: 'SKU_MOVIE_FAST_01', notice: '0 区因利润不足触发 MARGIN_HIDDEN，但 1 区仍可售，因此项目起价自动改为 78 元，状态仍为 READY。'},
+        unavailable: {price: null, status: 'UNAVAILABLE', sku: 'SKU_MOVIE_FAST_01', notice: '全部分区均不可售，projectSalePriceYuan=null。页面应显示不可售，不展示 0 元，也不回退使用供应商原价冒充项目价。'},
+        slow: {price: null, status: 'UNAVAILABLE', sku: 'SKU_MOVIE_SLOW_01', notice: '慢票可以配置和模拟试算，但本期没有真实可售价。保留场次分页记录，项目起价为空；standardSalePriceYuan 仍保持供应商浏览基准价。'}
+      };
+      const item = scenarios[state.consumerScenario];
+      $$('.scenario-btn[data-consumer]').forEach(btn => btn.classList.toggle('active', btn.dataset.consumer === state.consumerScenario));
+      $('#consumerPrice').textContent = item.price == null ? '暂不可售' : `${yuan(item.price)} 起`;
+      $('#consumerPriceLabel').textContent = `项目销售起价 · ${item.status}`;
+      $('#compareProjectPrice').textContent = item.price == null ? 'null' : yuan(item.price);
+      $('#consumerNotice').className = `notice mt-18 ${item.status === 'READY' ? 'notice-info' : 'notice-warn'}`;
+      $('#consumerNotice').innerHTML = `<span class="notice-icon">i</span><div>${item.notice}</div>`;
+      const request = {platformSkuCode: item.sku, cinemaCode: '11010001', showDate: '2026-11-25', filmCode: '001100002026', pageNo: 1, pageSize: 20};
+      const response = {showGroupId: 'sg_bj_20261125_1930', cityCode: '110100', cinemaCode: '11010001', cinemaName: '北京示例影城', filmCode: '001100002026', filmName: '示例影片', posterUrl: 'https://cdn.example.com/poster.jpg', hallName: '3号厅', versionType: '国语2D', showDate: '2026-11-25', showTime: '2026-11-25T19:30:00', closeTime: '2026-11-25T21:30:00', stopSellTime: '2026-11-25T19:00:00', standardSalePriceYuan: 60.00, platformSkuCode: item.sku, projectSalePriceYuan: item.price, pricingStatus: item.status};
+      $('#consumerRequest').textContent = pretty(request);
+      $('#consumerResponse').textContent = pretty(response);
+    }
+
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      if (button.dataset.page) return goPage(button.dataset.page);
+      if (button.dataset.editFormula) return openFormulaEditor(button.dataset.editFormula);
+      if (button.dataset.editRule != null) return openRuleEditor(Number(button.dataset.editRule));
+      if (button.dataset.deleteRule != null) {
+        state.workingRules.splice(Number(button.dataset.deleteRule), 1);
+        markRulesDirty();
+        return toast('规则已从当前编辑稿删除；保存草稿并发布后才会影响线上');
+      }
+      if (button.dataset.viewVersion) return showVersionDetail(button.dataset.viewVersion);
+      if (button.dataset.ve) return editTree(button);
+      if (button.dataset.ruleMode) {
+        // 首次由可视化转手写时复制当前生成文本；来回切换保留已经手写的内容。
+        if(button.dataset.ruleMode==='EXPRESSION' && !$('#expressionEditor').dataset.edited && ruleEditorMode==='VISUAL'){
+          try{
+            const expressions=visualExpressions(readVisual());
+            $('#conditionExpression').value=expressions.conditionExpression;
+            $('#distributionExpression').value=expressions.distributionPriceExpression;
+            $('#salesExpression').value=expressions.salesPriceExpression;
+          }catch(error){ /* 允许从未填完的可视化表单切到手写编辑。 */ }
+        }
+        ruleEditorMode = button.dataset.ruleMode;
+        $$('#ruleModeSegment button').forEach(btn => btn.classList.toggle('active', btn.dataset.ruleMode === ruleEditorMode));
+        $('#visualEditor').classList.toggle('hidden', ruleEditorMode !== 'VISUAL');
+        $('#expressionEditor').classList.toggle('hidden', ruleEditorMode !== 'EXPRESSION');
+        return;
+      }
+      if (button.dataset.scope) {
+        state.previewScope = button.dataset.scope;
+        syncPreviewScope();
+        return runPreview();
+      }
+      if (button.dataset.stage) return loadStage(Number(button.dataset.stage));
+      if (button.dataset.consumer) { state.consumerScenario = button.dataset.consumer; return renderConsumer(); }
+      if (button.dataset.resultTab) {
+        const json = button.dataset.resultTab === 'json';
+        $('#visualExplanation')?.classList.toggle('hidden', json);
+        $('#jsonExplanation')?.classList.toggle('hidden', !json);
+        return;
+      }
+      if (button.dataset.removeZone != null) {
+        if (state.previewZones.length > 1) state.previewZones.splice(Number(button.dataset.removeZone), 1);
+        renderZones();
+        return;
+      }
+      const actions = {
+        'load-a': () => loadStage(1), 'load-b': loadSampleB, 'open-apis': openApiCatalog,
+        'new-formula': () => openFormulaEditor(state.listings.SLOW.configured ? 'FAST' : 'SLOW'),
+        'show-selection-json': showSelectionJson, 'go-template': () => goPage('templates'),
+        'save-draft': saveDraft, 'publish': publishTemplate,
+        'simulate-conflict': () => $('#conflictBanner').classList.remove('hidden'),
+        'resolve-conflict': () => { $('#conflictBanner').classList.add('hidden'); toast('已重新加载最新版本；Demo 保留当前已发布数据'); },
+        'show-versions': showVersions, 'add-rule': () => openRuleEditor(),
+        'close-dialog': () => $('#formDialog').close(), 'close-info': () => $('#infoDialog').close(),
+        'save-formula': () => saveFormula(button.dataset.listing), 'save-rule': saveRule,
+        'add-zone': () => { if (state.previewZones.length >= 20) return toast('最多模拟 20 个价格区', true); state.previewZones.push({area: String(state.previewZones.length), market: 80, supply: 60, seats: 1}); renderZones(); },
+        'run-preview': runPreview
+      };
+      if (button.dataset.action && actions[button.dataset.action]) actions[button.dataset.action]();
+    });
+
+    document.addEventListener('change', event => {
+      if (event.target.closest('#visualEditor')) visualChange(event.target);
+      if (event.target.closest('[data-wide=dayOfWeek]')) $('[data-wide=isWeekend] select').value=event.target.value===''?'':String(Number(event.target.value)>=6);
+      if (event.target.dataset.formulaMode) toggleFormulaMode(event.target.dataset.formulaMode);
+      if (event.target.id === 'previewVersion' || event.target.id === 'previewListing') runPreview();
+    });
+
+    document.addEventListener('input', event => {
+      if(event.target.closest('#visualEditor') && event.target.matches('input')) refreshVisual();
+      if(event.target.closest('#expressionEditor')) $('#expressionEditor').dataset.edited='1';
+      if (event.target.dataset.zone != null) {
+        const index = Number(event.target.dataset.zone);
+        const key = event.target.dataset.key;
+        state.previewZones[index][key] = key === 'supply' && event.target.value === '' ? null : ['market', 'supply', 'seats'].includes(key) ? Number(event.target.value) : event.target.value;
+        updateQuantity();
+      }
+    });
+
+    mountRemoteLookupLists();
+    renderWideInputs();
+    state.fastTemplateExists = true;
+    renderProducts();
+    renderTemplates();
+    renderZones();
+    renderConsumer();
+    syncPreviewScope();
+    runPreview();
+  </script>
+</body>
+</html>

@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
+
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver.Resolution;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -66,11 +68,9 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.time.LocalDateTime;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
@@ -122,6 +122,8 @@ public class BuyerProductQueryService {
     private final SettlementPriceResolver settlementPriceResolver;
     private final ObjectMapper objectMapper;
     private final BuyerAcceptanceCatalogReadService acceptanceCatalog;
+    /** 电影按模板版本回显，不借用通用价格字段；见电影定价设计§7。 */
+    private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
 
     /**
      * 分页查询未移除分销商品。按更新时间倒序。
@@ -172,35 +174,15 @@ public class BuyerProductQueryService {
         PageParam pageParam = new PageParam();
         pageParam.setPageNo(pageNo == null ? DEFAULT_PAGE_NO : pageNo);
         pageParam.setPageSize(pageSize == null ? DEFAULT_PAGE_SIZE : pageSize);
-        if (searchKeyword != null || searchCategoryCode != null) {
-            return pageForProjectSelection(buyer.getId(), projectId, productTypes,
-                    searchKeyword, searchCategoryCode, pageParam);
-        }
-        LambdaQueryWrapper<BuyerProductDO> wrapper = new LambdaQueryWrapper<BuyerProductDO>()
-                .eq(BuyerProductDO::getBuyerId, buyer.getId())
-                .eq(BuyerProductDO::getStatus, BuyerProductStatus.ACTIVE.getCode())
-                .orderByDesc(BuyerProductDO::getUpdatedAt);
-        if (projectId != null) {
-            Long selectedProjectId = projectId;
-            List<Long> listedProductIds = listingMapper.selectList(new LambdaQueryWrapper<ProjectListingDO>()
-                            .eq(ProjectListingDO::getProjectId, selectedProjectId)
-                            .eq(ProjectListingDO::getStatus, ProjectListingStatus.AVAILABLE.getCode()))
-                    .stream().map(ProjectListingDO::getBuyerProductId).filter(Objects::nonNull).distinct().toList();
-            if (!listedProductIds.isEmpty()) {
-                wrapper.notIn(BuyerProductDO::getId, listedProductIds);
-            }
-        }
-        if (!productTypes.isEmpty()) {
-            Set<Long> skuIds = matchingSkuIds(buyer.getId(), productTypes);
-            if (skuIds.isEmpty()) {
-                return new PageResult<>(List.of(), 0L);
-            }
-            wrapper.in(BuyerProductDO::getPlatformSkuId, skuIds);
-        }
-        PageResult<BuyerProductDO> page = productMapper.selectPage(pageParam, wrapper);
-        return toListPage(page);
+        return pageForProjectSelection(buyer.getId(), projectId, productTypes,
+                searchKeyword, searchCategoryCode, pageParam);
     }
 
+    /**
+     * 普通列表与项目选品统一在数据库按SPU编码、SKU编码升序后分页，避免更新时间打散同一SPU。
+     * 类型、搜索、类目与项目排除条件均先于分页和计数；不在当前页内存重排。
+     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#63-分销商品}。
+     */
     private PageResult<BuyerProductListItem> pageForProjectSelection(Long buyerId, Long projectId,
             List<String> productTypes, String keyword, String categoryCode, PageParam pageParam) {
         List<Long> categoryIds = categoryCode == null ? null
@@ -244,50 +226,6 @@ public class BuyerProductQueryService {
     }
 
     /**
-     * 只在当前分销商未移除分销商品关联的平台 SKU 中，按 SPU {@code productType} 精确匹配任一入参。
-     * 先收窄再分页，避免类型条件落在内存页上导致 total 失真。
-     * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#63-分销商品}。
-     */
-    private Set<Long> matchingSkuIds(Long buyerId, List<String> productTypes) {
-        List<BuyerProductDO> products = productMapper.selectList(new LambdaQueryWrapper<BuyerProductDO>()
-                .eq(BuyerProductDO::getBuyerId, buyerId)
-                .eq(BuyerProductDO::getStatus, BuyerProductStatus.ACTIVE.getCode()));
-        Set<Long> skuIds = new HashSet<>();
-        for (BuyerProductDO product : products) {
-            if (product.getPlatformSkuId() != null) {
-                skuIds.add(product.getPlatformSkuId());
-            }
-        }
-        if (skuIds.isEmpty()) {
-            return Set.of();
-        }
-        List<PlatformSkuDO> skus = skuMapper.selectList(new LambdaQueryWrapper<PlatformSkuDO>()
-                .in(PlatformSkuDO::getId, skuIds));
-        Set<Long> spuIds = new HashSet<>();
-        for (PlatformSkuDO sku : skus) {
-            if (sku.getSpuId() != null) {
-                spuIds.add(sku.getSpuId());
-            }
-        }
-        if (spuIds.isEmpty()) {
-            return Set.of();
-        }
-        Set<Long> matchedSpuIds = new HashSet<>();
-        for (PlatformSpuDO spu : spuMapper.selectList(new LambdaQueryWrapper<PlatformSpuDO>()
-                .in(PlatformSpuDO::getId, spuIds)
-                .in(PlatformSpuDO::getProductType, productTypes))) {
-            matchedSpuIds.add(spu.getId());
-        }
-        Set<Long> matchedSkuIds = new HashSet<>();
-        for (PlatformSkuDO sku : skus) {
-            if (sku.getSpuId() != null && matchedSpuIds.contains(sku.getSpuId())) {
-                matchedSkuIds.add(sku.getId());
-            }
-        }
-        return matchedSkuIds;
-    }
-
-    /**
      * 兼容单个编码、重复查询参数和逗号拼接，trim 后去重；空白项丢弃。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#63-分销商品}。
      */
@@ -312,10 +250,11 @@ public class BuyerProductQueryService {
 
     private BuyerProductListItem toListItem(BuyerProductDO product, PlatformSkuDO sku, Resolution suggestedPrice) {
         PlatformSpuDO spu = sku == null || sku.getSpuId() == null ? null : spuMapper.selectById(sku.getSpuId());
-        Long l1Cents = sku == null ? null : loadL1Cents(sku.getId());
-        BuyerProductL2OverrideVersionDO overrideVersion = loadOverrideVersion(product.getId());
+        boolean movie = spu != null && MoviePricingService.MOVIE_PRODUCT_TYPE.equals(spu.getProductType());
+        Long l1Cents = movie || sku == null ? null : loadL1Cents(sku.getId());
+        BuyerProductL2OverrideVersionDO overrideVersion = movie ? null : loadOverrideVersion(product.getId());
         Long overrideCents = overrideVersion == null ? null : overrideVersion.getResolvedUnitPriceCents();
-        BuyerPricingSnapshot buyerPricing = loadBuyerPricingSnapshot(product.getId());
+        BuyerPricingSnapshot buyerPricing = movie ? new BuyerPricingSnapshot(null, null, null) : loadBuyerPricingSnapshot(product.getId());
         BuyerSkuPricingVersionDO buyerPricingVersion = buyerPricing.version();
         Long platformBasePriceCents = loadPlatformBasePriceCents(buyerPricingVersion, l1Cents);
         ProjectOverrides buyerPricingOverrides = loadBuyerPricingOverrides(buyerPricingVersion);
@@ -324,7 +263,7 @@ public class BuyerProductQueryService {
                 && platformBasePriceCents != null && buyerPricingVersion.getDistributionPriceCents() != null;
         Long distPriceCents = buyerPricingVersion == null
                 ? legacyDistPriceCents : genericPriceComplete ? buyerPricingVersion.getDistributionPriceCents() : null;
-        ProjectPriceView projectView = projectPriceView(product.getId());
+        ProjectPriceView projectView = movie ? new ProjectPriceView(null, null, false, List.of()) : projectPriceView(product.getId());
         Long l3ForResolve = projectView.l3ForResolve();
         boolean genericDistributionInherited = buyerPricingVersion != null
                 && (buyerPricingOverrides == null || buyerPricingOverrides.distributionInherited());
@@ -333,8 +272,9 @@ public class BuyerProductQueryService {
         Long l1ForResolve = buyerPricingVersion == null ? l1Cents
                 : genericDistributionInherited ? distPriceCents : null;
         ResolvedPrice resolved = resolveQuietly(l3ForResolve, l2ForResolve, l1ForResolve);
-        TaxMetadata tax = loadEffectiveTax(buyerPricingVersion, sku == null ? null : sku.getId());
-        var catalog = acceptanceCatalog.read(product);
+        TaxMetadata tax = movie ? null : loadEffectiveTax(buyerPricingVersion, sku == null ? null : sku.getId());
+        var catalog = movie ? new BuyerAcceptanceCatalogReadService.CatalogView(product.getBuyerProductCode(),
+                null, null, null, null, null, null, null, null) : acceptanceCatalog.read(product);
         return new BuyerProductListItem(
                 product.getBuyerProductCode(),
                 sku == null ? null : sku.getSkuCode(),
@@ -348,7 +288,7 @@ public class BuyerProductQueryService {
                 l1Cents,
                 suggestedPrice == null ? null : suggestedPrice.amountCents(),
                 platformBasePriceCents,
-                pricingRule(buyerPricingVersion, buyerPricingOverrides, overrideVersion),
+                movie ? null : pricingRule(buyerPricingVersion, buyerPricingOverrides, overrideVersion),
                 tax == null ? null : tax.taxIncluded(),
                 tax == null ? null : tax.taxRateCode(),
                 tax == null ? null : tax.taxRateLabel(),
@@ -363,7 +303,8 @@ public class BuyerProductQueryService {
                 catalog.publicationState(), catalog.availabilityStatus(), catalog.catalogRefreshReason(),
                 catalog.sourceBuyerPricingVersionId(), catalog.lastEvaluatedAt(), catalog.nextEvaluateAt(),
                 buyerPricing.currentVersionId(), buyerPricing.pricingStatus(),
-                buyerPricingOverrides == null ? null : BuyerPricingConfigView.from(buyerPricingOverrides), suggestedPrice);
+                buyerPricingOverrides == null ? null : BuyerPricingConfigView.from(buyerPricingOverrides), suggestedPrice,
+                movie ? moviePricingService.findBuyerPricing(product.getBuyerId(), sku.getSpuId()) : null);
     }
 
     /**
@@ -711,7 +652,9 @@ public class BuyerProductQueryService {
             @JsonInclude(JsonInclude.Include.ALWAYS) @Schema(description = "当前通用定价版本主键，空表示未定价；逻辑引用sc_buyer_sku_pricing_version.id") Long currentPricingVersionId,
             @Schema(description = "当前定价状态：UNPRICED未定价，READY可售，RECALCULATING重算中，DEPENDENCY_MISSING依赖缺失，CALCULATION_FAILED计算失败，MARGIN_HIDDEN利润隐藏；取身份处理状态，无当前指针时为UNPRICED") String pricingStatus,
             @JsonInclude(JsonInclude.Include.ALWAYS) @Schema(description = "当前版本保存的原始五组覆盖配置；无当前指针时为空") BuyerPricingConfigView buyerPricingConfig,
-            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
+            @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution,
+            @Schema(description = "电影生效模板及全国规则；尚未发布模板时为空，见电影定价设计§7")
+            com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.ResolvedPricing moviePricing) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)
         @Schema(description = "当前销售建议价状态：READY可用、DEPENDENCY_MISSING待计算、CALCULATION_FAILED计算失败")

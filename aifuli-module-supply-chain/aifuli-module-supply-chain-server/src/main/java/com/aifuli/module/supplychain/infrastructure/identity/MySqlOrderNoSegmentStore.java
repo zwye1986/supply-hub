@@ -47,7 +47,8 @@ public class MySqlOrderNoSegmentStore implements OrderNoSegmentStore {
       LocalDate date, String ownerId, int segmentSize, int count, Duration timeout) {
     OrderNoTransactionGuard.check(dataSource);
     Objects.requireNonNull(date);
-    if (segmentSize < 2 || segmentSize > 10_000 || (count != 1 && count != 2))
+    if (segmentSize < OrderNoPurpose.STANDARD_FULFILLMENT.count() || segmentSize > 10_000
+        || count < 1 || count > OrderNoPurpose.STANDARD_FULFILLMENT.count())
       throw new IllegalArgumentException("订单号段预留大小或批次数非法");
     // 在事务前校验owner，避免错误参数永久推进高水位。
     new OrderNoSegment(date, 1, 1, ownerId);

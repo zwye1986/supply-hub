@@ -21,8 +21,8 @@ public class OrderNoProperties {
   private Duration reservationTimeout = Duration.ofSeconds(3);
 
   public void validate() {
-    if (segmentSize < 2 || segmentSize > 10_000)
-      throw new IllegalArgumentException("订单号段大小须为2至10000");
+    if (segmentSize < OrderNoPurpose.STANDARD_FULFILLMENT.count() || segmentSize > 10_000)
+      throw new IllegalArgumentException("订单号段大小须为3至10000");
     domain(env, "env");
     domain(scope, "scope");
     bounded(lockWait, "lockWait");

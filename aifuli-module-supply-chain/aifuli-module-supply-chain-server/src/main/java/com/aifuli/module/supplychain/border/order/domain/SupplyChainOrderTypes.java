@@ -20,8 +20,12 @@ public final class SupplyChainOrderTypes {
     public static final String DETAIL_TYPE_FULFILLMENT = "FULFILLMENT";
     /** 场景详情类型：O2O 渠道详情。 */
     public static final String DETAIL_TYPE_O2O_CHANNEL = "O2O_CHANNEL";
+    /** 订单类型：景区票务。 */
+    public static final String ORDER_TYPE_SCENIC_TICKET = SupplyChainOrderType.SCENIC_TICKET.name();
     /** 场景详情类型：到店购渠道订单头。 */
     public static final String DETAIL_TYPE_INSTORE_CHANNEL = "INSTORE_CHANNEL";
+    /** 场景详情类型：景区订单详情。 */
+    public static final String DETAIL_TYPE_SCENIC_TICKET = "SCENIC_TICKET";
 
     /** 业务阶段：CARD 受理后等待供应商履约结果。 */
     public static final String STAGE_CARD_AWAITING_RESULT = "CARD_AWAITING_RESULT";

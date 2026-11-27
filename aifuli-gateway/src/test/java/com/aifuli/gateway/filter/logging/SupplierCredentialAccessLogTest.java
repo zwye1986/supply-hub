@@ -204,4 +204,65 @@ class SupplierCredentialAccessLogTest {
             });
         } finally { logger.detachAppender(appender); appender.stop(); }
     }
+
+    /** 4xx 是请求拒绝；5xx 仍需保留系统故障，敏感路径的既有输出限制不变。 */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "/actuator/health,404,WARN,true",
+            "/actuator/gateway/routes,404,WARN,true",
+            "/ordinary,405,WARN,false",
+            "/open-api/supply-chain/project/v2/orders,404,WARN,false",
+            "/callbacks/suppliers/huasheng/101,404,WARN,false",
+            "/callbacks/suppliers/renyue/101,404,WARN,false",
+            "/ordinary,503,ERROR,false",
+            "/open-api/supply-chain/project/v2/orders,503,ERROR,false",
+            "/callbacks/suppliers/huasheng/101,503,ERROR,false",
+            "/callbacks/suppliers/renyue/101,503,ERROR,false"
+    })
+    void statusFailuresKeepResponseContractAndCorrectLogSeverity(String path, int status,
+                                                                 String level, boolean staticResource) throws Exception {
+        var handler = new com.aifuli.gateway.handler.GlobalExceptionHandler();
+        Logger logger = (Logger) LoggerFactory.getLogger(com.aifuli.gateway.handler.GlobalExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start(); logger.addAppender(appender);
+        try {
+            boolean protectedPath = AccessLogSanitizeUtils.isStandardOrdersPath(path)
+                    || AccessLogSanitizeUtils.isSupplierCallbackPath(path);
+            var exchange = MockServerWebExchange.from(MockServerHttpRequest.post(
+                    path + (protectedPath ? "?token=" + SECRET : "")).header("trace-id", "status-failure"));
+            var failure = staticResource
+                    ? new org.springframework.web.reactive.resource.NoResourceFoundException(path)
+                    : new org.springframework.web.server.ResponseStatusException(
+                            org.springframework.http.HttpStatus.valueOf(status), SECRET, new IllegalStateException(SECRET));
+            // Mock 响应没有 Netty 的默认 200，显式建立相同初始状态，并经过真实追踪入口。
+            exchange.getResponse().setStatusCode(org.springframework.http.HttpStatus.OK);
+            new com.aifuli.gateway.filter.tracing.TraceWebFilter()
+                    .filter(exchange, forwarded -> handler.handle(forwarded, failure)).block();
+            var response = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
+                    exchange.getResponse().getBodyAsString().block());
+            assertThat(response.path("code").asInt()).isEqualTo(status);
+            assertThat(exchange.getResponse().getStatusCode()).isEqualTo(org.springframework.http.HttpStatus.OK);
+            assertThat(exchange.getResponse().getHeaders().get("trace-id")).containsExactly("status-failure");
+            assertThat(appender.list).singleElement().satisfies(event -> {
+                assertThat(event.getLevel().toString()).isEqualTo(level);
+                String expectedPath = path.equals("/callbacks/suppliers/renyue/101")
+                        ? "/callbacks/suppliers/renyue/[version]" : path;
+                assertThat(event.getFormattedMessage()).contains(expectedPath, String.valueOf(status));
+                if (status < 500 || protectedPath) {
+                    assertThat(event.getThrowableProxy()).isNull();
+                } else {
+                    assertThat(event.getThrowableProxy()).isNotNull();
+                    assertThat(event.getThrowableProxy().getCause()).isNotNull();
+                }
+                if (protectedPath) {
+                    assertThat(event.getFormattedMessage()).doesNotContain(SECRET);
+                }
+            });
+            if (protectedPath) {
+                assertThat(response.path("msg").asText()).isEqualTo("请求失败");
+                assertThat(response.toString()).doesNotContain(SECRET);
+                assertThat(exchange.getResponse().getHeaders().getFirst("Cache-Control")).isEqualTo("no-store");
+            }
+        } finally { logger.detachAppender(appender); appender.stop(); }
+    }
 }

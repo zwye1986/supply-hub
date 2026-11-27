@@ -57,15 +57,18 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PROJECT_BUYER_MISMATCH;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_SCOPE_DUPLICATED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_VERSION_CONFLICT;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_DEFAULT_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_RULE_PRODUCTS_REQUIRED;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_NOT_FOUND;
+import static com.aifuli.module.supplychain.routing.dal.mysql.StdRoutingRuleScopeMapper.SCOPE_KIND_PLATFORM_SKU;
 
 /**
- * 管理端路由规则页写入口（PRD 四级范围模型）：克隆生效版本 → 打补丁 → 后继发布。
+ * 管理端路由规则页写入口：克隆含完整 SKU 集合的生效版本 → 打补丁 → 后继发布。
  *
  * <p>不原地 UPDATE 已发布规则行；DISABLED/ENABLED 为规则真实状态（不再等同删除）；
- * 受保护 GLOBAL_DEFAULT 不可删除、范围与路由模式不可改。设计见
- * {@code docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#55-保存校验}
- * 与 {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配}。</p>
+ * 可信 GLOBAL_DEFAULT 仅允许调整策略顺序与版本共享权重。设计见
+ * {@code docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#71-单次管理写事务}。</p>
  */
 @Slf4j
 @Service
@@ -73,10 +76,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 public class RoutingRuleAdminCommandService {
 
     private static final String TRANSACTION_MANAGER = "supplyChainTransactionManager";
-    /** 无启用策略时引导首版的策略编码（与 044 变更集预置一致）。 */
-    static final String BOOTSTRAP_POLICY_CODE = "STANDARD_PRODUCT_PRIMARY";
-    /** 无启用策略且库中尚无引导策略时的默认名称。 */
-    static final String BOOTSTRAP_POLICY_NAME = "标准商品供给路由";
+    private static final String GLOBAL_DEFAULT_RULE_CODE = "GLOBAL_DEFAULT";
     private static final String SUPPLIER_TYPE_STANDARD = "STANDARD_SUPPLIER";
     private static final String ROUTE_MODE_FIXED = "FIXED";
     private static final String ROUTE_MODE_AUTO = "AUTO";
@@ -102,19 +102,14 @@ public class RoutingRuleAdminCommandService {
     private final RoutingPolicyPublicationService publicationService;
     private final RoutingRuleAdminQueryService queryService;
 
-    /**
-     * 新增规则：无启用策略时引导创建 {@link #BOOTSTRAP_POLICY_CODE} 并发布第一版。
-     */
+    /** 新增普通 SKU 规则；系统默认必须已初始化，不能经页面新增引导首版。 */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public RoutingRuleView create(NormalizedRulePatch patch, Long operatorId) {
         Objects.requireNonNull(patch, "patch");
         Objects.requireNonNull(operatorId, "operatorId");
-        boolean bootstrapEligible = policyMapper.selectActiveByType(RoutingType.STANDARD_PRODUCT.code()).isEmpty();
-        log.info("路由规则页新增 operatorId={} routeMode={} distributors={} projects={} productTypes={} "
-                        + "suppliers={} strategies={} bootstrapEligible={}",
-                operatorId, patch.routeMode(), patch.distributorCodes(), patch.projectCodes(),
-                patch.productTypeCodes(), patch.orderedSupplierCodes(), patch.strategies(), bootstrapEligible);
-        String focus = publishPatchedRules(true, (current, now) -> {
+        log.info("[routingRuleCreate][新增规则请求] operatorId={}, routeMode={}, skuCount={}",
+                operatorId, patch.routeMode(), patch.skuCodes().size());
+        String focus = publishPatchedRules((current, now) -> {
             String ruleCode = generateRuleCode(current, now);
             List<MutableRuleState> next = new ArrayList<>(current);
             next.add(buildPatchedState(ruleCode, patch, null));
@@ -136,7 +131,7 @@ public class RoutingRuleAdminCommandService {
                         + "productTypes={} suppliers={} strategies={}",
                 operatorId, focus, patch.routeMode(), patch.distributorCodes(), patch.projectCodes(),
                 patch.productTypeCodes(), patch.orderedSupplierCodes(), patch.strategies());
-        String publishedFocus = publishPatchedRules(false, (current, now) -> {
+        String publishedFocus = publishPatchedRules((current, now) -> {
             int index = indexOfRule(current, focus);
             if (index < 0) {
                 throw exception(ROUTING_RULE_NOT_FOUND);
@@ -160,7 +155,7 @@ public class RoutingRuleAdminCommandService {
         Objects.requireNonNull(operatorId, "operatorId");
         String focus = requireRuleCode(ruleCode);
         log.info("路由规则页删除 operatorId={} ruleCode={}", operatorId, focus);
-        publishPatchedRules(false, (current, now) -> {
+        publishPatchedRules((current, now) -> {
             int index = indexOfRule(current, focus);
             if (index < 0) {
                 throw exception(ROUTING_RULE_NOT_FOUND);
@@ -186,12 +181,15 @@ public class RoutingRuleAdminCommandService {
         }
         log.info("路由规则页启停 operatorId={} ruleCode={} status={}", operatorId, focus, status);
         short target = status == RoutingRuleStatus.ENABLED ? RULE_ENABLED : RULE_DISABLED;
-        publishPatchedRules(false, (current, now) -> {
+        publishPatchedRules((current, now) -> {
             int index = indexOfRule(current, focus);
             if (index < 0) {
                 throw exception(ROUTING_RULE_NOT_FOUND);
             }
             MutableRuleState targetRule = current.get(index);
+            if (targetRule.protectedRule() && target != RULE_ENABLED) {
+                throw exception(ROUTING_RULE_PROTECTED);
+            }
             List<MutableRuleState> next = new ArrayList<>(current);
             next.set(index, new MutableRuleState(targetRule, target));
             return new PatchOutcome(next, focus);
@@ -199,11 +197,17 @@ public class RoutingRuleAdminCommandService {
         return queryService.get(focus);
     }
 
-    private String publishPatchedRules(boolean create, PatchApplier applier, Long operatorId,
+    private String publishPatchedRules(PatchApplier applier, Long operatorId,
                                        NormalizedRulePatch patch) {
         LocalDateTime now = clock.now();
-        WriteScope scope = resolveWriteScope(create, now);
+        WriteScope scope = resolveWriteScope(now);
         List<MutableRuleState> current = loadMutableRules(scope.version());
+        // 必须先确认可信发布事实，不能让本次补丁顺便补造默认身份。
+        // 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#61-默认可信身份。
+        if (current.stream().filter(rule -> GLOBAL_DEFAULT_RULE_CODE.equals(rule.ruleCode())
+                && rule.protectedRule()).count() != 1) {
+            throw exception(ROUTING_RULE_DEFAULT_INVALID);
+        }
         PatchOutcome outcome = applier.apply(current, now);
         List<MutableRuleState> next = outcome.nextRules();
         if (next.isEmpty()) {
@@ -211,11 +215,12 @@ public class RoutingRuleAdminCommandService {
         }
         validateRuleSet(next);
         List<RuleDraft> drafts = toRuleDrafts(next);
-        // 未携带权重的操作（删除/启停）沿用当前策略行权重，避免补丁发布意外改写全局配置。
+        // 删除/启停继承当前生效版本快照，不能回退到策略身份行或固定默认值。
         WeightHolder weights = patch != null && patch.weights() != null
                 ? new WeightHolder(patch.weights().stability(), patch.weights().price(),
                         patch.weights().timeliness())
-                : currentPolicyWeights(scope);
+                : new WeightHolder(scope.version().getStabilityWeight(), scope.version().getPriceWeight(),
+                        scope.version().getTimelinessWeight());
         try {
             publicationService.publishSuccessorStandardProductRules(new SuccessorPublishCommand(
                     scope.policyCode(), scope.policyName(), operatorId, resolveTraceId(),
@@ -229,39 +234,17 @@ public class RoutingRuleAdminCommandService {
         return outcome.focusRuleCode();
     }
 
-    private static WeightHolder currentPolicyWeights(WriteScope scope) {
-        SupplierRoutingPolicyDO policy = scope.policy();
-        if (policy != null && policy.getStabilityWeight() != null && policy.getPriceWeight() != null
-                && policy.getTimelinessWeight() != null) {
-            return new WeightHolder(policy.getStabilityWeight(), policy.getPriceWeight(),
-                    policy.getTimelinessWeight());
-        }
-        return new WeightHolder(RoutingRuleSaveSupport.DEFAULT_WEIGHT_STABILITY,
-                RoutingRuleSaveSupport.DEFAULT_WEIGHT_PRICE,
-                RoutingRuleSaveSupport.DEFAULT_WEIGHT_TIMELINESS);
-    }
-
     private record WeightHolder(int stability, int price, int timeliness) {
     }
 
-    private WriteScope resolveWriteScope(boolean create, LocalDateTime now) {
+    private WriteScope resolveWriteScope(LocalDateTime now) {
         List<SupplierRoutingPolicyDO> active =
                 policyMapper.selectActiveByType(RoutingType.STANDARD_PRODUCT.code());
         if (active.size() > 1) {
             throw new IllegalStateException("More than one active STANDARD_PRODUCT routing policy");
         }
         if (active.isEmpty()) {
-            if (!create) {
-                throw exception(ROUTING_RULE_NOT_FOUND);
-            }
-            SupplierRoutingPolicyDO existing = policyMapper.selectByCode(BOOTSTRAP_POLICY_CODE);
-            String policyName = existing != null && existing.getPolicyName() != null
-                    && !existing.getPolicyName().isBlank()
-                    ? existing.getPolicyName()
-                    : BOOTSTRAP_POLICY_NAME;
-            log.info("路由规则页引导首版策略 policyCode={} policyName={} reusedExisting={}",
-                    BOOTSTRAP_POLICY_CODE, policyName, existing != null);
-            return new WriteScope(BOOTSTRAP_POLICY_CODE, policyName, null, 0L, null, null);
+            throw exception(ROUTING_RULE_DEFAULT_INVALID);
         }
         SupplierRoutingPolicyDO policy = active.getFirst();
         List<SupplierRoutingPolicyVersionDO> versions = versionMapper.selectEffective(policy.getId(), now);
@@ -269,20 +252,18 @@ public class RoutingRuleAdminCommandService {
             throw new IllegalStateException("More than one effective published routing policy version");
         }
         if (versions.isEmpty()) {
-            if (!create) {
-                throw exception(ROUTING_RULE_NOT_FOUND);
-            }
-            return new WriteScope(policy.getPolicyCode(), policy.getPolicyName(), null, 0L, null, policy);
+            throw exception(ROUTING_RULE_DEFAULT_INVALID);
         }
         SupplierRoutingPolicyVersionDO version = versions.getFirst();
+        if (version.getStabilityWeight() == null || version.getPriceWeight() == null
+                || version.getTimelinessWeight() == null) {
+            throw exception(ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING);
+        }
         return new WriteScope(policy.getPolicyCode(), policy.getPolicyName(),
-                version.getId(), version.getVersion() == null ? 0L : version.getVersion(), version, policy);
+                version.getId(), version.getVersion() == null ? 0L : version.getVersion(), version);
     }
 
     private List<MutableRuleState> loadMutableRules(SupplierRoutingPolicyVersionDO version) {
-        if (version == null) {
-            return new ArrayList<>();
-        }
         List<StdRoutingRuleDO> rules = ruleMapper.selectByPolicyVersionId(version.getId());
         List<StdRoutingRuleScopeDO> scopes = scopeMapper.selectByRuleIds(
                 rules.stream().map(StdRoutingRuleDO::getId).toList());
@@ -308,12 +289,14 @@ public class RoutingRuleAdminCommandService {
                         candidate.getSupplierId(), supplierCode,
                         candidate.getInventoryCheckMode(), candidate.getInventoryMaxAgeSeconds(),
                         candidate.getBalanceCheckMode(), candidate.getBalanceMaxAgeSeconds(),
-                        candidate.getHealthCheckMode(), candidate.getHealthMaxAgeSeconds()));
+                        candidate.getHealthCheckMode(), candidate.getHealthMaxAgeSeconds(),
+                        candidate.getCandidatePriority()));
             }
             result.add(MutableRuleState.fromPublished(rule,
                     scopeCodes(scopesByRule.getOrDefault(rule.getId(), List.of()), "DISTRIBUTOR"),
                     scopeCodes(scopesByRule.getOrDefault(rule.getId(), List.of()), "PROJECT"),
                     scopeCodes(scopesByRule.getOrDefault(rule.getId(), List.of()), "PRODUCT_TYPE"),
+                    scopeCodes(scopesByRule.getOrDefault(rule.getId(), List.of()), SCOPE_KIND_PLATFORM_SKU),
                     List.copyOf(mutableCandidates)));
         }
         return result;
@@ -327,6 +310,9 @@ public class RoutingRuleAdminCommandService {
 
     private MutableRuleState buildPatchedState(String ruleCode, NormalizedRulePatch patch,
                                                MutableRuleState previous) {
+        if ((previous == null || !previous.protectedRule()) && patch.skuCodes().isEmpty()) {
+            throw exception(ROUTING_RULE_PRODUCTS_REQUIRED);
+        }
         // 范围编码与供应商的存在性校验（带业务错误码）。
         // 两维同时指定时，项目必须归属所选分销商；否则规则在真实订单中永远无法命中。
         // 设计见 docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#3-规则匹配。
@@ -357,11 +343,20 @@ public class RoutingRuleAdminCommandService {
                 }
             }
         }
+        // 未重排候选时保留原priority（允许0、10等合法间隔），避免只改权重也伪造规则编辑。
+        // 设计见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#73-规则编辑元数据。
+        boolean sameOrder = previous != null
+                && previous.candidateSupplierCodes().equals(patch.orderedSupplierCodes());
         List<MutableCandidateState> candidates = new ArrayList<>(patch.orderedSupplierCodes().size());
-        for (String supplierCode : patch.orderedSupplierCodes()) {
+        for (int i = 0; i < patch.orderedSupplierCodes().size(); i++) {
+            String supplierCode = patch.orderedSupplierCodes().get(i);
             MutableCandidateState retained = previousBySupplier.get(supplierCode);
             if (retained != null) {
-                candidates.add(retained);
+                candidates.add(new MutableCandidateState(retained.supplierId(), retained.supplierCode(),
+                        retained.inventoryCheckMode(), retained.inventoryMaxAgeSeconds(),
+                        retained.balanceCheckMode(), retained.balanceMaxAgeSeconds(),
+                        retained.healthCheckMode(), retained.healthMaxAgeSeconds(),
+                        sameOrder ? retained.candidatePriority() : i));
             } else {
                 candidates.add(new MutableCandidateState(
                         null, supplierCode,
@@ -370,16 +365,16 @@ public class RoutingRuleAdminCommandService {
                         RoutingRuleSaveSupport.DEFAULT_BALANCE_CHECK_MODE,
                         RoutingRuleSaveSupport.DEFAULT_BALANCE_MAX_AGE_SECONDS,
                         RoutingRuleSaveSupport.DEFAULT_HEALTH_CHECK_MODE,
-                        RoutingRuleSaveSupport.DEFAULT_HEALTH_MAX_AGE_SECONDS));
+                        RoutingRuleSaveSupport.DEFAULT_HEALTH_MAX_AGE_SECONDS, i));
             }
         }
         return MutableRuleState.fromPatch(ruleCode, patch, previous, candidates);
     }
 
-    /** 启用集内名称唯一、四级范围唯一；同时校验范围编码解析。 */
+    /** 启用集内名称唯一、五维完整集合唯一；停用规则仍由发布边界校验商品和结构。 */
     private void validateRuleSet(List<MutableRuleState> rules) {
         Set<String> names = new HashSet<>();
-        Set<String> scopeKeys = new HashSet<>();
+        Set<RoutingRuleScopeKey> scopeKeys = new HashSet<>();
         for (MutableRuleState rule : rules) {
             if (rule.status() != RULE_ENABLED) {
                 continue;
@@ -387,7 +382,11 @@ public class RoutingRuleAdminCommandService {
             if (!names.add(rule.name())) {
                 throw exception(ROUTING_RULE_NAME_DUPLICATED);
             }
-            if (!scopeKeys.add(rule.scopeKey())) {
+            if (!scopeKeys.add(RoutingRuleScopeKey.of(rule.distributorMode(), rule.distributorCodes(),
+                    rule.projectMode(), rule.projectCodes(), rule.productTypeMode(), rule.productTypeCodes(),
+                    rule.productMode(), rule.skuCodes(), rule.routeMode(), rule.supplierMode(),
+                    rule.candidateSupplierCodes(), ROUTE_MODE_FIXED.equals(rule.routeMode())
+                            ? resolvePrimarySupplierCode(rule) : null))) {
                 throw exception(ROUTING_RULE_SCOPE_DUPLICATED);
             }
         }
@@ -397,12 +396,11 @@ public class RoutingRuleAdminCommandService {
         List<RuleDraft> drafts = new ArrayList<>(rules.size());
         for (MutableRuleState rule : rules) {
             List<CandidateDraft> candidates = new ArrayList<>(rule.candidates().size());
-            for (int i = 0; i < rule.candidates().size(); i++) {
-                MutableCandidateState candidate = rule.candidates().get(i);
+            for (MutableCandidateState candidate : rule.candidates()) {
                 String supplierCode = resolveSupplierCode(candidate);
                 requireActiveStandardSupplier(supplierCode);
                 candidates.add(new CandidateDraft(
-                        supplierCode, i,
+                        supplierCode, candidate.candidatePriority(),
                         candidate.inventoryCheckMode(), candidate.inventoryMaxAgeSeconds(),
                         candidate.balanceCheckMode(), candidate.balanceMaxAgeSeconds(),
                         candidate.healthCheckMode(), candidate.healthMaxAgeSeconds()));
@@ -424,6 +422,7 @@ public class RoutingRuleAdminCommandService {
                     rule.projectMode(), rule.projectCodes(),
                     rule.productTypeMode(), rule.productTypeCodes(),
                     supplierMode, supplierCodes,
+                    rule.productMode(), rule.skuCodes(),
                     rule.maxSupplyPriceCents(),
                     rule.strategy1(), rule.strategy2(), rule.strategy3(),
                     rule.rulePriority(), rule.status(), rule.protectedRule(),
@@ -447,7 +446,11 @@ public class RoutingRuleAdminCommandService {
     }
 
     private static void requireProtectedScopeImmutable(MutableRuleState previous, NormalizedRulePatch patch) {
-        if (!Objects.equals(previous.routeMode(), patch.routeMode().name())
+        if (!Objects.equals(previous.name(), patch.name())
+                || patch.status() != RoutingRuleStatus.ENABLED
+                || !Objects.equals(previous.maxSupplyPriceCents(), patch.maxSupplyPriceCents())
+                || patch.primarySupplierCode() != null || !patch.skuCodes().isEmpty()
+                || !Objects.equals(previous.routeMode(), patch.routeMode().name())
                 || !Objects.equals(previous.distributorMode(), patch.distributorMode().name())
                 || !Objects.equals(previous.projectMode(), patch.projectMode().name())
                 || !Objects.equals(previous.productTypeMode(), patch.productTypeMode().name())
@@ -562,8 +565,7 @@ public class RoutingRuleAdminCommandService {
 
     private record WriteScope(String policyCode, String policyName,
                               Long closeVersionId, long closeExpectedVersion,
-                              SupplierRoutingPolicyVersionDO version,
-                              SupplierRoutingPolicyDO policy) {
+                              SupplierRoutingPolicyVersionDO version) {
     }
 
     /**
@@ -575,6 +577,7 @@ public class RoutingRuleAdminCommandService {
                             String projectMode, List<String> projectCodes,
                             String productTypeMode, List<String> productTypeCodes,
                             String supplierMode, List<MutableCandidateState> candidates,
+                            String productMode, List<String> skuCodes,
                             String strategy1, String strategy2, String strategy3,
                             int rulePriority, short status, boolean protectedRule,
                             Long maxSupplyPriceCents, boolean fromPatch) {
@@ -583,6 +586,7 @@ public class RoutingRuleAdminCommandService {
             projectCodes = List.copyOf(projectCodes == null ? List.of() : projectCodes);
             productTypeCodes = List.copyOf(productTypeCodes == null ? List.of() : productTypeCodes);
             candidates = List.copyOf(candidates == null ? List.of() : candidates);
+            skuCodes = List.copyOf(skuCodes == null ? List.of() : skuCodes);
         }
 
         private MutableRuleState(MutableRuleState source, short newStatus) {
@@ -590,6 +594,7 @@ public class RoutingRuleAdminCommandService {
                     source.primarySupplierCode, source.distributorMode, source.distributorCodes(),
                     source.projectMode, source.projectCodes(), source.productTypeMode,
                     source.productTypeCodes(), source.supplierMode, source.candidates(),
+                    source.productMode(), source.skuCodes(),
                     source.strategy1, source.strategy2, source.strategy3,
                     source.rulePriority, newStatus, source.protectedRule,
                     source.maxSupplyPriceCents, source.fromPatch);
@@ -597,6 +602,7 @@ public class RoutingRuleAdminCommandService {
 
         static MutableRuleState fromPublished(StdRoutingRuleDO rule, List<String> distributorCodes,
                                               List<String> projectCodes, List<String> productTypeCodes,
+                                              List<String> skuCodes,
                                               List<MutableCandidateState> candidates) {
             return new MutableRuleState(rule.getRuleCode(), rule.getRuleName(),
                     rule.getRouteMode(), rule.getPrimarySupplierId(), null,
@@ -604,6 +610,7 @@ public class RoutingRuleAdminCommandService {
                     rule.getProjectMode(), projectCodes,
                     rule.getProductTypeMode(), productTypeCodes,
                     rule.getSupplierMode(), candidates,
+                    rule.getProductMode(), skuCodes,
                     rule.getStrategyPriority1(), rule.getStrategyPriority2(), rule.getStrategyPriority3(),
                     rule.getRulePriority() == null ? DEFAULT_RULE_PRIORITY : rule.getRulePriority(),
                     rule.getStatus() == null ? RULE_ENABLED : rule.getStatus(),
@@ -621,6 +628,7 @@ public class RoutingRuleAdminCommandService {
                     patch.projectMode().name(), patch.projectCodes(),
                     patch.productTypeMode().name(), patch.productTypeCodes(),
                     patch.supplierMode().name(), candidates,
+                    previous != null && previous.protectedRule() ? SCOPE_ALL : SCOPE_SPECIFIED, patch.skuCodes(),
                     patch.strategies().get(0).name(), patch.strategies().get(1).name(),
                     patch.strategies().get(2).name(),
                     rulePriority,
@@ -634,17 +642,11 @@ public class RoutingRuleAdminCommandService {
                     .map(MutableCandidateState::supplierCode).toList();
         }
 
-        String scopeKey() {
-            return distributorMode + ":" + String.join(",", distributorCodes)
-                    + "|" + projectMode + ":" + String.join(",", projectCodes)
-                    + "|" + productTypeMode + ":" + String.join(",", productTypeCodes)
-                    + "|" + supplierMode + ":" + String.join(",", candidateSupplierCodes());
-        }
     }
 
     record MutableCandidateState(Long supplierId, String supplierCode,
                                  String inventoryCheckMode, Integer inventoryMaxAgeSeconds,
                                  String balanceCheckMode, Integer balanceMaxAgeSeconds,
-                                 String healthCheckMode, Integer healthMaxAgeSeconds) {
+                                 String healthCheckMode, Integer healthMaxAgeSeconds, int candidatePriority) {
     }
 }

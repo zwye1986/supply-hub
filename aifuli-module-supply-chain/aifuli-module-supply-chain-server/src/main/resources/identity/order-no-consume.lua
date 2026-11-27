@@ -1,5 +1,5 @@
 -- 单KEYS独占段消费，TIME与日期守卫先于任何写操作。
--- 设计：docs/superpowers/specs/2026-10-13-supply-chain-order-number-design.md#43-redis原子自增与回退保护
+-- 设计：docs/superpowers/specs/2026-11-13-order-number-prefix-design.md#2-标准履约三号批次
 -- ARGV: 日期零点Unix秒、次日零点Unix秒、段起点、段终点、进程floor、批次数。
 local clock = redis.call('TIME')
 local seconds = tonumber(clock[1])
@@ -26,7 +26,7 @@ end
 if seconds < dayStart or seconds >= dayEnd then return result('DATE_CHANGED', 0) end
 if not startValue or not endValue or not floor or not count
         or startValue < 1 or startValue > endValue or endValue > 99999999
-        or floor < startValue - 1 or floor > endValue or (count ~= 1 and count ~= 2) then
+        or floor < startValue - 1 or floor > endValue or count < 1 or count > 3 then
     return result('INVALID', 0)
 end
 local raw = redis.call('GET', KEYS[1])

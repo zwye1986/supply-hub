@@ -46,16 +46,31 @@ public class PublishedConnectorConfigurationResolver {
     private final com.aifuli.module.supplychain.tradecore.supply.dal.mysql.CredentialSlotMapper slotMapper;
 
     public PublishedConnectorConfiguration resolve(Long connectorVersionId) {
-        log.debug("[resolvePublishedConnector] connectorVersionId={}",connectorVersionId);
+        return resolve(connectorVersionId, false);
+    }
+
+    /**
+     * 在途恢复与人工核实只读原冻结版本快照：连接器退役不得切断原单查询与资金核对。
+     * 接受PUBLISHED与RETIRED，退役置90的映射不再作为完整性门禁；凭据/schema/身份校验不放宽。
+     * 首次FULFILL仍须使用{@link #resolve(Long)}，退役连接器不得接收新单。
+     * 设计见 docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#62-原单查询和崩溃恢复。
+     */
+    public PublishedConnectorConfiguration resolveFrozenSnapshot(Long connectorVersionId) {
+        return resolve(connectorVersionId, true);
+    }
+
+    private PublishedConnectorConfiguration resolve(Long connectorVersionId, boolean allowRetired) {
+        log.debug("[resolveConnector][解析运行时配置] connectorVersionId={}, allowRetired={}",connectorVersionId,allowRetired);
         SupplierConnectorVersionDO version = versionMapper.selectById(connectorVersionId);
-        if (version == null || version.getStatus() != ConnectorVersionStatus.PUBLISHED.getCode()) {
+        boolean retired = version != null && version.getStatus() == ConnectorVersionStatus.RETIRED.getCode();
+        if (version == null || (version.getStatus() != ConnectorVersionStatus.PUBLISHED.getCode() && !(allowRetired && retired))) {
             throw new IllegalStateException("Connector version is not published");
         }
         SupplierConnectorDO connector = connectorMapper.selectById(version.getConnectorId());
         if (connector == null) {
             throw new IllegalStateException("Connector identity does not exist");
         }
-        return resolveContent(version, connector, false);
+        return resolveContent(version, connector, allowRetired);
     }
 
     private PublishedConnectorConfiguration resolveContent(SupplierConnectorVersionDO version, SupplierConnectorDO connector,
@@ -67,6 +82,7 @@ public class PublishedConnectorConfigurationResolver {
             var config = objectMapper.readTree(version.getAdapterConfigJson());
             schemaValidator.validate(metadata.connectorSchemaResource(), config);
             metadata.validateConnectorConfig(version.getAdapterConfigSchemaVersion(), config);
+            metadata.validateConnectorIdentity(connector.getConnectorCode(), version.getProtocolVersion(), config);
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Published connector config is invalid JSON", exception);
         }
@@ -76,12 +92,12 @@ public class PublishedConnectorConfigurationResolver {
                 .collect(Collectors.toUnmodifiableSet());
         var statuses = statusMappingMapper.selectByConnectorVersionId(version.getId());
         short expectedMappingStatus = existingOrder ? version.getStatus() : ConnectorVersionStatus.PUBLISHED.getCode();
-        if (capabilities.isEmpty() || statuses.stream()
+        if ((capabilities.isEmpty() && !metadata.capabilities().isEmpty()) || statuses.stream()
                 .anyMatch(mapping -> !Objects.equals(mapping.getStatus(), expectedMappingStatus))) {
             throw new IllegalStateException("Published connector metadata is incomplete");
         }
-        if (metadata instanceof HuashengOrderV1Metadata huasheng) {
-            if (!capabilities.equals(huasheng.capabilities())) throw new IllegalStateException("华昇能力声明不完整");
+        if (!metadata.requiresOrderMappings() || metadata instanceof HuashengOrderV1Metadata) {
+            if (!capabilities.equals(metadata.capabilities())) throw new IllegalStateException("适配器能力声明不完整");
         }
         metadata.validateMappings(statuses, errorCodeMapMapper.selectByConnectorVersionId(version.getId()));
         return new PublishedConnectorConfiguration(connector.getConnectorNo(), version.getId(),
