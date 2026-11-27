@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 public record CardshopOrderFact(String orderSn, String outOrderSn, long version, String state,
         boolean deliveryClosed, int deliveredQuantity, String chargeState, long chargedAmountFen,
         long refundedAmountFen, String paymentRecordId, String refundRecordId) implements FulfillmentProtocolFact {
+    public static final String RESULT_NOT_FOUND = "NOT_FOUND";
     public static final String STATE_REJECTED = "REJECTED";
     public static final String STATE_ACCEPTED = "ACCEPTED";
     public static final String STATE_PROCESSING = "PROCESSING";

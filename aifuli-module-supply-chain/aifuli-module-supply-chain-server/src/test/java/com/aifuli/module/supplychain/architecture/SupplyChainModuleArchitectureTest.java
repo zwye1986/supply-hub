@@ -283,7 +283,7 @@ class SupplyChainModuleArchitectureTest {
             .haveSimpleNameStartingWith("BuyerProductSettlementPrice");
 
     /**
-     * 动态场景（电影 / 点餐 / 景区）规则计算内核与动态纯金额计算器统一收口于
+     * 动态场景（电影 / 点餐）规则计算内核与动态纯金额计算器统一收口于
      * {@code tradecore.catalog.pricing.rule}，只依赖基础 JDK 包、QLExpress 与自身，
      * 禁止反向依赖标准定价 {@code GenericPricingCalculator}、Spring、MyBatis、DAL 或任何 RPC 契约。
      * 设计见 {@code docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#13-进程边界模块边界与-archunit-约束}。

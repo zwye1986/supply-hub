@@ -5,6 +5,7 @@ import com.alibaba.qlexpress4.aparser.InterpolationMode;
 import com.alibaba.qlexpress4.aparser.QLParser;
 import com.alibaba.qlexpress4.aparser.QLexer;
 import com.alibaba.qlexpress4.aparser.Token;
+import com.alibaba.qlexpress4.utils.QLStringUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
@@ -19,6 +20,8 @@ import java.util.regex.Pattern;
  */
 final class PricingExpressionCompiler {
     static final String DIVIDE_MONEY = "divideMoney";
+    /** 文本查找的唯一注册函数名，叶子编译与运行器共同引用。 */
+    static final String CONTAINS_TEXT = "containsText";
     private static final Set<String> BINARY = Set.of("+", "-", "*", "==", "!=", ">", ">=", "<", "<=", "&&", "||");
     private static final Set<String> UNARY = Set.of("-", "!");
     private static final Pattern DECIMAL = Pattern.compile("(?:(?:0|[1-9][0-9]*)(?:\\.[0-9]*)?|\\.[0-9]+)");
@@ -29,24 +32,27 @@ final class PricingExpressionCompiler {
     }
 
     private final Set<String> variables;
+    /** 第一实参只能是这里声明的原始文本因子，不能使用任意表达式替代。 */
+    private final Set<String> textVariables;
     private final Set<String> references = new HashSet<>();
     /** 4.1.4 将单变量分组误判为类型转换时，记录其位置以保留原始 AST 深度。 */
     private final Set<Integer> groupedVariables = new HashSet<>();
 
     /** 编译时每条表达式拥有独立引用集合，不跨规则复用。 */
-    private PricingExpressionCompiler(Set<String> facts, Set<String> params) {
+    private PricingExpressionCompiler(Set<String> facts, Set<String> params, Set<String> textVariables) {
         variables = new HashSet<>(facts);
         variables.addAll(params);
+        this.textVariables = textVariables;
     }
 
     /** 草稿校验与已发布版本装载共用相同的 AST 检查，通过后仅预编译，不试跑业务公式。 */
     static Expression compile(Express4Runner runner, String script, Set<String> facts, Set<String> params,
-                              PricingEngineLimits limits) {
+                              Set<String> textVariables, PricingEngineLimits limits) {
         if (script == null || script.isBlank() || script.length() > limits.maxExpressionLength()) {
             throw PricingRuleException.invalid("表达式为空或超出长度上限");
         }
         List<Token> tokens = guardParser(script, limits.maxAstDepth());
-        PricingExpressionCompiler validator = new PricingExpressionCompiler(facts, params);
+        PricingExpressionCompiler validator = new PricingExpressionCompiler(facts, params, textVariables);
         String unambiguous = validator.normalizeGroups(script, tokens);
         QLParser.ProgramContext tree = runner.parseToSyntaxTree(unambiguous);
         if (!tree.importDeclaration().isEmpty() || tree.blockStatements() == null
@@ -237,8 +243,49 @@ final class PricingExpressionCompiler {
                     return prefixDepth + 1 + Math.max(expressionDepth(args.get(0)), expressionDepth(args.get(1)));
                 }
             }
-            throw PricingRuleException.invalid("仅开放双参数 divideMoney 函数");
+            if (CONTAINS_TEXT.equals(name) && variable.argumentList() != null) {
+                var args = variable.argumentList().expression();
+                validateTextArguments(args);
+                return prefixDepth + 1 + Math.max(expressionDepth(args.get(0)), expressionDepth(args.get(1)));
+            }
+            throw PricingRuleException.invalid("仅开放双参数 divideMoney 与 containsText 函数");
         }
         throw PricingRuleException.invalid("表达式包含未开放的语法节点");
+    }
+
+    /**
+     * 所有分支在执行前验证文本参数，防止通过价格、cfg、三元或拼接绕过目录权限。
+     * 字面量按同版 QL 转义规则解码，仅校验常量，不执行运营脚本。
+     * 见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#movie-pricing-text-contains。
+     */
+    private void validateTextArguments(List<QLParser.ExpressionContext> args) {
+        if (args.size() != 2) {
+            throw PricingRuleException.invalid("containsText 需要两个实参");
+        }
+        var source = scalarNode(args.get(0));
+        var keyword = scalarNode(args.get(1));
+        if (!(source instanceof QLParser.VarIdExprContext field) || field.LPAREN() != null
+                || !textVariables.contains(field.varId().getText())) {
+            throw PricingRuleException.invalid("containsText 首参须为已开放的文本因子");
+        }
+        if (!(keyword instanceof QLParser.ConstExprContext constant)
+                || constant.literal().QuoteStringLiteral() == null
+                && constant.literal().doubleQuoteStringLiteral() == null) {
+            throw PricingRuleException.invalid("containsText 关键词须为字符串字面量");
+        }
+        PricingTextOperator.validateKeyword(QLStringUtils.parseStringEscape(constant.getText()));
+    }
+
+    /** 实参必须直接引用一个原子；额外分组、运算、属性、前后缀及三元均拒绝。 */
+    private static QLParser.PrimaryNoFixPathableContext scalarNode(QLParser.ExpressionContext argument) {
+        var ternary = argument.ternaryExpr();
+        if (ternary == null || ternary.QUESTION() != null || !ternary.condition.leftAsso().isEmpty()) {
+            throw PricingRuleException.invalid("containsText 实参只能使用原子");
+        }
+        var primary = ternary.condition.primary();
+        if (!primary.pathPart().isEmpty() || primary.prefixExpress() != null || primary.suffixExpress() != null) {
+            throw PricingRuleException.invalid("containsText 实参不能含属性或运算");
+        }
+        return primary.primaryNoFixPathable();
     }
 }

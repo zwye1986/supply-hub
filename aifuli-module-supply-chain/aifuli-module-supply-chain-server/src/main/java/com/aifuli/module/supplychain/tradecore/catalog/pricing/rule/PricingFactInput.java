@@ -15,8 +15,7 @@ public record PricingFactInput(PricingScene scene, Map<String, Object> condition
     /** 构造时检查场景的两级事实规格，后续匹配无需再次装载业务对象。 */
     public PricingFactInput {
         PricingSceneSchema schema = PricingSceneSchema.forScene(scene);
-        conditionFacts = Collections.unmodifiableMap(new HashMap<>(conditionFacts));
-        schema.validateConditionFacts(conditionFacts);
+        conditionFacts = Collections.unmodifiableMap(schema.completeConditionFacts(conditionFacts));
         zones = List.copyOf(zones);
         for (Zone zone : zones) {
             schema.validatePriceFacts(zone.withPrices(conditionFacts));

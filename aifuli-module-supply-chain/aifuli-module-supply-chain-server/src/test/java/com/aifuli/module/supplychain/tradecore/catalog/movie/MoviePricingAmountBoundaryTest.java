@@ -3,15 +3,56 @@ package com.aifuli.module.supplychain.tradecore.catalog.movie;
 import com.aifuli.framework.common.exception.ServiceException;
 import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.*;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.*;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingAmount;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingAmountCalculator;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.ExplainMode;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.PricingEngineLimits;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.PricingFactInput;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.PricingRule;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.PricingRuleEngine;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.PricingScene;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_RULE_INVALID;
 import static org.assertj.core.api.Assertions.*;
 
 /** 电影单票舍入与整单金额边界，复用现有五组公式；设计见电影定价模板设计 §7.1。 */
 class MoviePricingAmountBoundaryTest {
+    /** 样例 B 贯通 T03 实际表达式和 T04。见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md §8.2。 */
+    @Test
+    void settlesThreeSelectedSeatsFromTheMatchedMovieRule() {
+        // 冻结两个区的同源价格，场次条件中的 quantity 使用整单张数。
+        var facts = new PricingFactInput(PricingScene.MOVIE, Map.of("cityCode", "110100", "cinemaCode", "0101",
+                "filmCode", "F01", "platformSkuCode", "FAST", "quantity", 3L), List.of(
+                new PricingFactInput.Zone("0", 2, new BigDecimal("60"), new BigDecimal("45"), "LX"),
+                new PricingFactInput.Zone("1", 1, new BigDecimal("80"), new BigDecimal("60"), "LX")));
+        var rule = new PricingRule("BJ_MULTI_TICKET", 10, "cityCode == '110100' && quantity >= 3",
+                "marketPrice * 0.85 + 2", "marketPrice * 0.90 + 3", Map.of());
+        var engine = new PricingRuleEngine(PricingScene.MOVIE, new PricingEngineLimits(5000, 4096, 32, 100, 2));
+        var artifact = engine.compilePublished(1L, List.of(rule)).evaluate(facts, ExplainMode.NONE).artifact();
+        assertThat(artifact.matchedRuleCode()).isEqualTo(rule.ruleCode());
+
+        // 将命中规则的费用与税务快照整组交给金额内核，直接消费 T03 的分区原始单价。
+        var fee = new DynamicPricingConfig.DynamicServiceFeeRule(BigDecimal.ONE, DynamicPricingConfig.FixedOperator.ADD,
+                BigDecimal.ZERO, true, null);
+        var terms = new DynamicPricingConfig.DynamicAncillaryConfig(DynamicPricingConfig.DynamicAncillaryConfig.VERSION,
+                fee, new DynamicPricingConfig.DynamicHideRule(BigDecimal.ZERO, null),
+                new DynamicPricingConfig.DynamicTaxMetadata(false, "NON_TAXABLE", "不征税"));
+        var order = DynamicPricingAmountCalculator.calculateOrder(artifact.zones(), terms);
+        assertThat(order.pricingStatus()).isEqualTo(DynamicPricingAmount.Status.READY);
+        assertThat(order.zones()).extracting(DynamicPricingAmount.ZoneAmount::distributionSubtotalCents).containsExactly(10600L, 7000L);
+        assertThat(order.zones()).extracting(DynamicPricingAmount.ZoneAmount::salesSubtotalCents).containsExactly(11400L, 7500L);
+        assertThat(order.distributionSubtotalCents()).isEqualTo(17600L);
+        assertThat(order.salesSubtotalCents()).isEqualTo(18900L);
+        assertThat(order.serviceFeeCents()).isEqualTo(189L);
+        assertThat(order.salesPayableCents()).isEqualTo(19089L);
+    }
+
     /** 单票0.5分先舍入成1分，再乘3；整单50%服务费1.5分舍入2分，不是逐票收费3分。 */
     @Test
     void roundsUnitBeforeMultiplicationAndCalculatesServiceFeeOncePerOrder() {

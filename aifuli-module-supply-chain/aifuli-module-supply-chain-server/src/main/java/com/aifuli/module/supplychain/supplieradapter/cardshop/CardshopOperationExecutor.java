@@ -46,7 +46,7 @@ public final class CardshopOperationExecutor implements OperationExecutorPort {
             var result = authenticationRejected || exchange.httpStatus()!=200
                     ? CardshopProtocol.unknown() : protocol.decodeEnvelope(ticket,exchange.body());
             return new OperationOutcome(result.outcomeClass(),result.externalOrderNo(),result.reportedSettlementAmount(),
-                    null,null,result.assets(),null,exchange.digest(),null,result.protocolFact());
+                    result.externalErrorCode(),null,result.assets(),null,exchange.digest(),null,result.protocolFact());
         } catch (IOException failure) {
             // 原异常message可能含URL或报文；保留类型、原调用栈及因果顺序，不输出任何异常原文。
             LOG.warn("[cardshopUnknown][卡管通信结果待核实] operationNo={}, outcome=RESULT_UNKNOWN, diagnostic={}",

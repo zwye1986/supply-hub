@@ -37,17 +37,14 @@ public class MoviePricingExpressionRuleDO {
     /** 规则匹配优先级，正整数，数值越小越先匹配，模板版本内唯一 */
     private Integer priority;
 
-    /** 规则录入方式：PRESET预设参数表单，EXPRESSION手写表达式 */
+    /** 规则录入方式：VISUAL可视化条件组，EXPRESSION手写表达式 */
     private String ruleMode;
 
-    /** 预设规则编码，PRESET模式必填，EXPRESSION模式为空 */
-    private String presetCode;
+    /** 可视化配置结构版本号，VISUAL模式为1，EXPRESSION模式为空 */
+    private Integer visualSchemaVersion;
 
-    /** 预设规则定义版本号，PRESET模式必填且大于等于1，EXPRESSION模式为空 */
-    private Integer presetVersion;
-
-    /** 预设参数快照JSON，PRESET模式必填，EXPRESSION模式为空 */
-    private String paramsJson;
+    /** 可视化条件组与两项单票公式配置JSON，VISUAL模式为对象，EXPRESSION模式为空 */
+    private String visualConfigJson;
 
     /** QLExpress条件表达式，返回Boolean，仅允许场次与订单级白名单变量 */
     private String conditionExpression;

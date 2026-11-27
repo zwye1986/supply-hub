@@ -1,5 +1,7 @@
 # 电影定价模板与实时公式开发任务清单
 
+> **2026-11-25 阶段二对齐状态**：阶段一设计已确认并提交（commit `c4ac2a2f`）。阶段二已完成 `T02`（`073` DDL 与 `MoviePricingExpressionRuleDO` 切换 `VISUAL/EXPRESSION`）与 `T03`（18 项宽因子 10 键元数据、独立金额/评分校验与 `VISUAL` 确定性编译器）对齐并全部通过自动化门禁（Surefire 160/160 + 独立空 MySQL 8.0.46 库 12/12 + 3/3），详见[阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)。`T04` 已完成动态金额计算与[定向验收](../../集成测试.md#movie-pricing-t04-verify)。`T05`–`T13` 与 `H01` 按排期推进；11 月 24 日的勾选与测试数据属于原验收基线。
+>
 > **本期交付目标**：分两块独立验收——① **管理端**：运营可以给项目的电影快票、慢票单独配基础公式和可选的差异化规则模板，还能在线试算并看清价格是怎么算出来的；② **消费端**：本期场次列表仅用影乐星（LX）快票事实展示项目起价，慢票无真实可售价。选座复算和下单存快照单列为 `H01`，交给交易侧独立排期。
 >
 > **勾选规则**：所有 `- [ ]` 表示待办；只有**代码/文档交付完成且验收通过**才能勾选，并把自动化测试、实机联调和前端联调结果分开记到 [集成测试.md](../../集成测试.md) 的“电影可选模板与 QLExpress 方案验收”章节。
@@ -19,16 +21,16 @@
 | 对比项 | 改造前 | 当前目标方案 |
 | --- | --- | --- |
 | **选品与基础定价** | 选电影商品前必须先建好采购商全国模板；改基础价会自动生成模板 | 允许没有模板直接选品；项目下每个电影商品（快票、慢票分开）各自维护一套**基础公式**（市场价 × 系数 ± 固定金额） |
-| **差异化规则** | 只支持“全国 + 城市”固定结构，做不了按影院、影片、购票张数设不同折扣 | 模板改成**可选配置**；支持按优先级排多条 **QLExpress 规则**（运营可以选预设填参数，也可以直接写表达式） |
+| **差异化规则** | 只支持“全国 + 城市”固定结构，做不了按影院、影片、购票张数设不同折扣 | 模板改成**可选配置**；支持按优先级排多条 **QLExpress 规则**（运营可以从因子目录组合条件，也可以直接写表达式） |
 | **场次列表价格** | 场次列表只显示供应商最低原价，还没套项目定价规则 | 先给场次定出唯一规则，再按各可售价格区分别算单价和利润，取最低的可售项目单价展示，且不向外部暴露成本和规则 |
-| **后续场景扩展** | 定价逻辑和电影强绑定 | 规则计算引擎与动态场景纯金额计算器均独立收口于 `tradecore.catalog.pricing.rule`（给后续点餐、景区门票留扩展口），**严禁修改标准定价 `GenericPricingCalculator` 及卡券标品流程**，**数据库表本期只按电影需要来建** |
+| **后续场景扩展** | 定价逻辑和电影强绑定 | 规则计算引擎与动态场景纯金额计算器均独立收口于 `tradecore.catalog.pricing.rule`（给后续点餐留扩展口，不含景区门票），**严禁修改标准定价 `GenericPricingCalculator` 及卡券标品流程**，**数据库表本期只按电影需要来建** |
 
 ### 1.2 已确认的核心业务口径
 
 以下 4 条关键业务口径已全部拍板，不再存在阻塞开发的待定项：
 
 1. **一个排期 / 场次只允许命中唯一 1 条规则（不做价格区间门槛）**：
-   - 条件表达式（`conditionExpression`）**只允许使用场次/订单级变量**（`cityCode`、`cinemaCode`、`filmCode`、`platformSkuCode`、`quantity`），**禁止使用 `marketPrice` 和 `supplyPrice`**（保存和发布时由校验器直接拦截）。
+   - 条件表达式（`conditionExpression`）**只允许使用场次/订单级变量**（详细设计 §3.3 的 16 项 CONDITION_AND_PRICE），**禁止使用 `marketPrice` 和 `supplyPrice`**（保存和发布时由校验器直接拦截）。
    - `marketPrice` 和 `supplyPrice` 只在价格计算表达式（分销价 / 销售价）里使用。这样天然保证同一场次、同一笔订单绝不会命中两条规则。
 2. **跨价格区买票按整单总张数算，统一套用 1 条规则**：
    - 允许一笔订单跨价格区选座（例如 0 区 2 张 + 1 区 1 张），购票张数 `quantity` 传整单总张数 `3`，整单统一命中唯一 1 条规则（如“满 3 张优惠”）。
@@ -82,7 +84,7 @@
 | **T02** | 更新电影定价五表结构与数据层 | 供应链后端 | `T01` | 节点 1 | 原地更新 `073` 为最新五表并补齐表达式规则与项目基础公式 DO/Mapper |
 | **T03** | 实现多场景通用的表达式计算内核 | 供应链后端 | `T01` | 节点 1 | 封装 `QLExpress 4` 纯计算引擎、条件/价格两级变量白名单与多场景扩展口 |
 | **T04** | 实现动态场景独立金额计算与利润隐藏判断 | 供应链后端 | `T01` | 节点 1 | 在 `tradecore.catalog.pricing.rule` 新增动态场景独立纯金额计算器，收口单票舍入、单区/跨区小计、整单一次服务费与逐区利润隐藏（零修改 `GenericPricingCalculator`） |
-| **T05** | 实现模板草稿、发布与版本查询 | 供应链后端 | `T02`–`T04` | 节点 1 | 支持预设填参和手写表达式的草稿/发布、防并发覆盖和版本还原 |
+| **T05** | 实现模板草稿、发布与版本查询 | 供应链后端 | `T02`–`T04` | 节点 1 | 支持 VISUAL 和 EXPRESSION的草稿/发布、防并发覆盖和版本还原 |
 | **T06** | 实现项目商品基础公式管理 | 供应链后端 | `T02`、`T04` | 节点 1 | 按快/慢票 `listing` 独立保存、版本化和查询项目基础公式 |
 | **T07** | 实现唯一的电影定价决策入口 | 供应链后端 | `T03`–`T06` | 节点 1 | 收口“选模板 → 场次级唯一规则匹配 → 逐区算价与汇总”的唯一入口 |
 | **T08** | 解除选品对采购商模板的强制依赖 | 供应链后端 | `T06`、`T07` | 节点 1 | 支持无模板选品、选品时同步填基础公式，直接删掉隐式发全国模板逻辑 |
@@ -95,7 +97,7 @@
 
 ### 2.3 任务依赖与并行关系
 
-> **并行节奏**：`T01` 把字段和接口样例定死后，**`T02`（建表）、`T03`（规则引擎）、`T04`（算金额）、`T09`（电影供给）、`T12`（前端页面）** 可以同时开工；管理端试算（`T10`）不用等真实电影供给（`T09`）。
+> **后续整体项目的并行节奏（不作为本次开工授权）**：`T01` 把字段和接口样例定死后，**`T02`（建表）、`T03`（规则引擎）、`T04`（算金额）、`T09`（电影供给）、`T12`（前端页面）** 可以同时开工；管理端试算（`T10`）不用等真实电影供给（`T09`）。
 
 ```mermaid
 flowchart LR
@@ -124,14 +126,16 @@ flowchart LR
 
 ### 阶段一：设计定稿、建表与纯计算引擎
 
+**2026-11-26 复验通过。** 直接市场价的参数校验、项目基础公式版本往返及多账号制式空值的规则语义已完成复验，319 项定向测试通过。[阶段一复验记录](../../集成测试.md#movie-pricing-stage1-final-verify)
+
 #### T01：补齐详细设计，定死各端接口与字段 `[架构 / 设计]` `前置：无` `节点 1`
 
 - **目标**：动代码前先把“表怎么建、字段叫什么、接口传什么返什么、哪些旧代码直接删掉”全部拍板写进设计文档，防止各方各写各的。
 - **涉及范围**：详细设计 [2026-11-17-movie-optional-pricing-qlexpress-design.md](../specs/2026-11-17-movie-optional-pricing-qlexpress-design.md)（已基于 [2026-11-10-movie-pricing-template-design.md](../specs/2026-11-10-movie-pricing-template-design.md) 与 [电影定价规则表达式实现.md](../../business/电影定价规则表达式实现.md) 新建定稿）。
 - **具体工作**：
   - [x] **补全设计文档**：把业务方案 §9.1 的三层数据隔离、结果与计算过程分离（`ExplainMode`）、多场景扩展口，以及 §1.2 已确认的 4 条核心口径写入详细设计。
-  - [x] **定死核心字段与两级白名单**：明确 5 个条件可用变量（`cityCode / cinemaCode / filmCode / platformSkuCode / quantity`）和 2 个仅价格公式可用变量（`marketPrice / supplyPrice`，人民币元）；定死模板版本、基础公式版本、报错状态、正常兜底（`NO_EFFECTIVE_TEMPLATE` / `NO_RULE_MATCH`）及预设/手写表达式提交格式。 BUYER 独立试算的两个未定价结果见详细设计 §4.1、§7.1，试算失败响应见 §6.1。
-  - [x] **给出 3 套请求/返回 JSON 样例**：分别覆盖①管理端配置与 `/preview` 试算、②电影服务内部价格 RPC、③公开场次列表接口。 预设目录与可提交草稿见 §7.1、§8.1，交易摘要的项目与场次定位见 §8.2 B-3。
+  - [x] **复核新版 T01**：确认 §2、§3、§7、§8 的 18 项目录（含四个编码因子的 `REMOTE_SELECT + lookupType`）、16/2 作用域、VISUAL/EXPRESSION 写入互斥、空值语义与样例 A/B，以及多账号场次归并。采购商独立试算及执行错误沿用 §4、§6。
+  - [x] **给出 3 套请求/返回 JSON 样例**：分别覆盖①管理端配置与 `/preview` 试算、②电影服务内部价格 RPC、③公开场次列表接口。 因子目录与可提交草稿见 §7.1、§8.1，交易摘要的项目与场次定位见 §8.2 B-3。
   - [x] **列出待清理旧代码清单**：清点需要直接删除或替换的旧 `/national` 接口、选品隐式发模板代码及旧区域规则逻辑。
 - **怎么算完成**：
   - 用 §四“样例 A（北京快票）”和“样例 B（双分区与跨区 3 张）”串通**配置、试算、列表、下单摘要** JSON 样例，能清晰区分分销单价、销售单票起价、整单服务费和销售侧合计。
@@ -142,35 +146,47 @@ flowchart LR
 
 #### T02：更新电影定价五表结构与数据层 `[供应链后端]` `前置：T01 表结构定义` `节点 1`
 
+本轮复跑 MoviePricingLiquibaseTest、MoviePricingSchemaIntegrationTest；11 月 24 日的通过记录不覆盖新列。T03 同批复跑 PricingRuleEngineTest、MoviePricingRuleEngineConfigurationTest、SupplyChainModuleArchitectureTest。适用真实 MySQL profile 为 supply-chain-integration；结果分别记录于 docs/集成测试.md。
+
 - **目标**：在供应链独立库原地更新 `073-movie-pricing-template.sql` 为最新五张电影定价表，并补齐表达式规则与项目基础公式的 DO/Mapper。
 - **涉及范围**：供应链库迁移 [073-movie-pricing-template.sql](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/resources/db/changelog/releases/1.0.0/073-movie-pricing-template.sql)、对应 DO 与 Mapper；详见详细设计 §2 与业务方案 §7.1。
 - **具体工作**：
   - [x] **直接更新 `073-movie-pricing-template.sql` 为最新五表**：保留 `sc_movie_pricing_template`（模板主体）和 `sc_movie_pricing_template_version`（模板版本，`schema_version=1`），移除旧区域表 `sc_movie_pricing_rule`，不再另建增量补丁。
-  - [x] **建表并实现表达式规则数据层 `sc_movie_pricing_expression_rule`**：存规则编码 `rule_code`、优先级 `priority`、预设信息（`preset_code`、`preset_version`、`params_json`）、条件/分销/销售三条表达式，以及附属配置 `ancillary_config_json`（服务费、利润隐藏、税务）。建“模板版本 + 规则编码”和“模板版本 + 优先级”两个唯一索引，并新增对应 DO/Mapper。
+  - [x] **修订表达式规则表与 MoviePricingExpressionRuleDO**：原地更新 073，仅在 VISUAL 存 visual_schema_version=1 及对象 visual_config_json，EXPRESSION 两列均为 SQL NULL。清除旧三列，DDL COMMENT 与 DO 中文注释逐字一致。保留三式、版本级唯一索引及完整附属配置。
   - [x] **建表并实现项目基础公式主表与版本表数据层**：新增 `sc_movie_project_pricing`（按 `listing` 唯一关联、记录当前生效公式版本和乐观锁）和 `sc_movie_project_pricing_version`（存版本号、完整 `PricingConfig` 和发布人/时间）及对应 DO/Mapper。
   - [x] **守住建表与数据层规范**：不建物理外键，DO 字段注释和 DDL `COMMENT` 含义一致，Mapper 继承 `BaseMapperX` 并使用 Lambda 写法；物理表本期只建电影专用表；旧 `MoviePricingRuleDO`/`MoviePricingRuleMapper` 标 `@Deprecated(forRemoval = true)` 暂留以维持 `MoviePricingService` 编译，待 `T05` 物理删除。
 - **怎么算完成**：
-  - 在真实 MySQL 跑通完整 Liquibase（含 `073` 五表），数据库唯一索引能拦住：同版本重复规则编码、同版本重复优先级、同一个 `listing` 重复建两条基础公式。同时验证 PRESET 缺少 `preset_version` 或 `preset_version=0` 时 CHECK 拒绝、合法手写规则的三个预设列均可为空，以及真实 MyBatis-Plus Mapper 读写、行锁与乐观锁。
+  - 新建隔离 MySQL 库应用 073，验证两种合法模式、未知/混合模式、空/错误版本、JSON null/数组的 CHECK、Mapper 无损回读，以及既有唯一索引、行锁与乐观锁。
   - 跑通 `MoviePricingLiquibaseTest`、`MoviePricingSchemaIntegrationTest` 与 `SupplyChainLiquibaseIntegrationTest`，核对完字段注释、归属关系和金额单位。
 
 **2026-11-24 T02 验收通过。** `MoviePricingLiquibaseTest`（5/5）、`MoviePricingAmountBoundaryTest`（7/7）、`SupplyChainModuleArchitectureTest`（32/32）与真实 MySQL 8.0.46 集成测试 `MoviePricingSchemaIntegrationTest`（12/12）、`SupplyChainLiquibaseIntegrationTest`（3/3）全部通过，失败/错误/跳过均为 0。[T02 验收记录](../../集成测试.md#movie-pricing-t02-verify)
+
+**2026-11-25 阶段二 T02 对齐验收通过。** 已原地更新 `073`（`rule_mode` `utf8mb4_0900_as_cs`、`visual_schema_version`、`visual_config_json`、`JSON_TYPE = 'OBJECT'` `CHECK`，移除旧三列）与 `MoviePricingExpressionRuleDO`；`MoviePricingLiquibaseTest`（5/5）与独立空 MySQL 8.0.46 库 `MoviePricingSchemaIntegrationTest`（12/12）、`SupplyChainLiquibaseIntegrationTest`（3/3）全部通过，0 失败/错误/跳过。[阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)
 
 ---
 
 #### T03：实现多场景通用的表达式计算内核 `[供应链后端]` `前置：T01 执行规格` `节点 1`
 
-- **目标**：写一个不依赖 Spring 和数据库的纯计算模块，用 `QLExpress 4` 安全、快速地跑定价规则；本期给电影用，同时预留好扩展口，以后点餐、景区门票直接复用。
+- [x] **评分事实门禁修订（T03 内核部分已完成；装载器归一化仍归 T09/T10/T11）**：完整宽因子落地，T03 Schema 对 `filmScore` 事实仅接受 `null` 或合法正 `DECIMAL(3,1)`，条件阈值保留字面量；覆盖非正值拒绝/未知、正值精度、低分条件与 `NE/NOT_IN` 的空值保护。事实归一化仍由 `T09`/`T10`/`T11` 的装载器完成。设计见 §3.3 评分事实语义。
+
+- [x] **文本包含匹配增量（2026-11-25 已完成）**：完成三个 String 因子、containsText、字段/关键词 AST 门禁、PricingTextOperator 叶子编译、原型运算符与真实 QLExpress 测试。四个供应链测试类 141/141 通过，详见 [包含匹配验收](../../集成测试.md#movie-pricing-text-contains-verify)。其余宽因子与完整 VISUAL 编译按下条执行。
+
+- [x] **本轮 T03 修订（2026-11-25 阶段二已完成）**：`PricingVariableSpec` / `PricingSceneSchema` / `MoviePricingSceneSchema` 提供 18 项元数据（含封闭控件 `TEXT/NUMBER/SELECT/REMOTE_SELECT` 与互斥 `lookupType`：`CITY/CINEMA/FILM/MOVIE_SKU`）、Boolean、可空强类型标量、金额与评分分开校验；纯域 `PricingVisualRule`/`PricingVisualRuleCompiler` 编译两层 AND/OR、受限多选与两个价格公式，经现有 QLExpress 4.1.4 AST 与预编译，并递增 `PricingRuleEngine.ENGINE_POLICY_VERSION = 3`。边界测试覆盖控件与查找类型互斥约束、空值 NE/NOT_IN、50/51 项、转义、类型、实际长度/深度、字符串保真、确定性、成本依赖及纯域隔离。
+
+**2026-11-25 阶段二 T03 对齐验收通过。** `PricingRuleEngineTest`（81/81）、`PricingTextConditionTest`（39/39）、`MoviePricingRuleEngineConfigurationTest`（1/1）、`SupplyChainModuleArchitectureTest`（34/34）全部通过，0 失败/错误/跳过。[阶段二验收记录](../../集成测试.md#movie-pricing-stage2-t02-t03-verify)
+
+- **目标**：写一个不依赖 Spring 和数据库的纯计算模块，用 `QLExpress 4` 安全、快速地跑定价规则；本期给电影用，同时预留好扩展口，以后点餐直接复用。
 - **涉及范围**：新增纯领域包 `tradecore.catalog.pricing.rule`、架构测试 `SupplyChainModuleArchitectureTest`；详见业务方案 §9.1–§9.4。
 - **具体工作**：
-  - [x] **搭建三层数据结构与多场景扩展口**：定义 `PricingRequest`、`PricingFactInput`、`PricingOutput`（拆开价格结果 `PricingArtifact` 与计算过程 `PricingExplanation`、`ExplainMode`）；定义场景枚举 `PricingScene`（预留 `MOVIE / DINING / SCENIC_TICKET`）、分两级声明的 `PricingSceneSchema`（**条件可用变量** vs **价格公式可用变量**）和 `FactLoader` 接口。
-  - [x] **封装安全的 QLExpress 4 执行器**：锁定使用 `com.alibaba:qlexpress4:4.1.4`，开启十进制高精度 `precise(true)` 和默认隔离模式；仅开放对应位置白名单变量、本条 `cfg*` 参数、基本算术/比较/布尔/括号/三元运算，以及自研纯函数 `divideMoney(left, right)`（固定 12 位小数、`HALF_UP`、除数不能为 0；禁用普通 `/`）。
+  - [x] **搭建三层数据结构与多场景扩展口**：定义 `PricingRequest`、`PricingFactInput`、`PricingOutput`（拆开价格结果 `PricingArtifact` 与计算过程 `PricingExplanation`、`ExplainMode`）；定义场景枚举 `PricingScene`（预留 `MOVIE / DINING`）、分两级声明的 `PricingSceneSchema`（**条件可用变量** vs **价格公式可用变量**）和 `FactLoader` 接口。
+  - [x] **封装安全的 QLExpress 4 执行器**：锁定使用 `com.alibaba:qlexpress4:4.1.4`，开启十进制高精度 `precise(true)` 和默认隔离模式；仅开放对应位置白名单变量、基本算术/比较/布尔/括号/三元运算，以及自研纯函数 `containsText(source, keyword)`（限制三个原串因子与静态关键词）及 `divideMoney(left, right)`（固定 12 位小数、`HALF_UP`、除数不能为 0；禁用普通 `/`）。
   - [x] **做实语法校验和运行保护**：在解析树层面校验语法、变量位置白名单（**强制拦住在 `conditionExpression` 里写 `marketPrice` 或 `supplyPrice`**）及禁用写法（不能只靠正则过滤）；把单表达式长度（4096）、嵌套深度（32 层）、单版本规则数（100 条）、单表达式超时预算（20ms）做成可配置上限。
-  - [x] **实现场次级首条命中与多分区复用求值**：按 `priority` 从小到大只用条件白名单变量匹配，遇到第一个 `true` 即锁定本场次/本单的**唯一 1 条规则**，再把这条规则的两条单价表达式依次代入每个价格区求原始单价（选模板归 `T07`，舍入归 `T04`）；每条规则单独叠加自己的 `cfg*` 参数，禁止覆盖事实字段、禁止改写输出。
+  - [x] **实现场次级首条命中与多分区复用求值**：按 `priority` 从小到大只用条件白名单变量匹配，遇到第一个 `true` 即锁定本场次/本单的**唯一 1 条规则**，再把这条规则的两条单价表达式依次代入每个价格区求原始单价（选模板归 `T07`，舍入归 `T04`）；本轮电影常量在保存时编入三式，运行时不另传参数；事实与输出均不可改写。
   - [x] **控制编译缓存与过程开销**：按“模板版本 + 引擎策略版本”建有上限的缓存，淘汰时释放旧 Runner；草稿试算单独跑，不塞进公共缓存；`ExplainMode.NONE` 时不创建任何规则跳过记录对象。
   - [x] **加上架构守护测试**：在 `SupplyChainModuleArchitectureTest` 里限制 `tradecore.catalog.pricing.rule` 不能引入 Spring、MyBatis、DAL 或任何 RPC 依赖。
 - **怎么算完成**：
   - 规则安全：条件没返回布尔直接报错；条件里写 `marketPrice` 或 `supplyPrice` 在校验期直接拒绝；未知变量、跨场景变量、赋值、循环、反射、调方法、普通 `/` 全部拦掉。
-  - 异常与并发：超时、除零、结果类型不对都明确报错（绝不转成 `false` 当未命中）；验证多条规则同名 `cfg*` 互不串、多线程并发不串数据、缓存有上限、`NONE` 模式无额外轨迹分配。
+  - 异常与并发：超时、除零、结果类型不对都明确报错（绝不转成 `false` 当未命中）；验证不同规则的字面量与可空上下文互不串、多线程并发不串数据、缓存有上限、`NONE` 模式无额外轨迹分配。
 
 **2026-11-24 T03 内核验收通过。** 规则引擎 56 项、配置装配 1 项、供应链架构 34 项全部通过，合计 91/91，跳过 0 项。样例 B 两个分区分别得到分销／销售原始单价 53／57 元、70／75 元。[T03 验收记录](../../集成测试.md#movie-pricing-t03-verify)
 
@@ -180,16 +196,20 @@ flowchart LR
 
 #### T04：实现动态场景独立金额计算与利润隐藏判断 `[供应链后端]` `前置：T01 金额计算口径` `节点 1`
 
-- **目标**：把动态场景（电影及后续点餐/景区）的单票舍入、单区/跨区小计汇总、整单一次服务费、逐区利润隐藏和税务快照收口到独立的纯计算工具里，保证模板算价与基础公式算价口径一致，不出 1 分钱偏差，且**零侵入、零修改标准定价 `GenericPricingCalculator.java`**。
+- **目标**：把动态场景（电影及后续点餐）的单票舍入、单区/跨区小计汇总、整单一次服务费、逐区利润隐藏和税务快照收口到独立的纯计算工具里，保证模板算价与基础公式算价口径一致，不出 1 分钱偏差，且**零侵入、零修改标准定价 `GenericPricingCalculator.java`**。
 - **涉及范围**：在纯领域包 `tradecore.catalog.pricing.rule` 新增独立动态金额计算器（`DynamicPricingAmountCalculator` 及包内独立配置/结果值对象）与对应单测；**严禁修改 `GenericPricingCalculator.java`**；详见详细设计 §1.3、§5.1–§5.3 及业务方案 §5.1–§5.3。
 - **具体工作**：
-  - [ ] **兼容两种单价来源**：既能接 `T03` 算出的模板原始单价，也能用 Java 直接算基础公式（`市场价 × 系数 ± 固定金额`，支持显式“直接按市场价卖” `DIRECT_MARKET_PRICE`）；百分比（如 `95`）和小数系数（`0.95`）只换算一次，不重复除 100。
-  - [ ] **固定单区与跨区金额计算顺序**：每个分区的原始单票价**先判负（小于 0 直接拒）** → 按 `HALF_UP` 四舍五入到分 → 乘该区购票张数；各区小计相加得到整单分销小计与整单销售小计（防乘/加溢出）；整单服务费拿整单销售小计跑**一次**唯一规则的 `ServiceFeeRule` 并舍入到分 → 销售侧合计 = 整单销售小计 + 整单服务费。
-  - [ ] **固定逐区利润隐藏与税务规则**：每个涉及的分区各自按 `(分销单价 - 供应成本) / 供应成本` 计算利润率，和分销/销售两个非空隐藏阈值里较大的那个做**精确未舍入比较**（展示用利润率不反推隐藏状态，服务费和税务不参与利润判断），任一选中分区不达标或成本缺失即不可售；税务信息直接用唯一规则发布时保存的快照，算价时不重查字典。
-  - [ ] **守住标准定价零侵入与纯域隔离边界**：新增计算器与值对象全部落在 `tradecore.catalog.pricing.rule` 内，不依赖、不修改 `GenericPricingCalculator.java`（继续由 `SupplyChainModuleArchitectureTest` 的 `pricingRuleKernelIsPure` 与 `standardPricingDoesNotDependOnRuleKernel` 双向门禁守护）。
+  - [x] **兼容两种单价来源**：既能接 `T03` 算出的模板原始单价，也能用 Java 直接算基础公式（`市场价 × 系数 ± 固定金额`，支持显式“直接按市场价卖” `DIRECT_MARKET_PRICE`）；百分比（如 `95`）和小数系数（`0.95`）只换算一次，不重复除 100。
+  - [x] **固定单区与跨区金额计算顺序**：每个分区的原始单票价**先判负（小于 0 直接拒）** → 按 `HALF_UP` 四舍五入到分 → 乘该区购票张数；各区小计相加得到整单分销小计与整单销售小计（防乘/加溢出）；整单服务费拿整单销售小计跑**一次**唯一规则的 `ServiceFeeRule` 并舍入到分 → 销售侧合计 = 整单销售小计 + 整单服务费。
+  - [x] **固定逐区利润隐藏与税务规则**：每个涉及的分区各自按 `(分销单价 - 供应成本) / 供应成本` 计算利润率，和分销/销售两个非空隐藏阈值里较大的那个做**精确未舍入比较**（展示用利润率不反推隐藏状态，服务费和税务不参与利润判断），任一选中分区不达标或成本缺失即不可售；税务信息直接用唯一规则发布时保存的快照，算价时不重查字典。
+  - [x] **守住标准定价零侵入与纯域隔离边界**：新增计算器与值对象全部落在 `tradecore.catalog.pricing.rule` 内，不依赖、不修改 `GenericPricingCalculator.java`（继续由 `SupplyChainModuleArchitectureTest` 的 `pricingRuleKernelIsPure` 与 `standardPricingDoesNotDependOnRuleKernel` 双向门禁守护）。
 - **怎么算完成**：
   - 关键边界数字完全吻合：`10.005 元 × 3 张 = 30.03 元`；`-0.001 元` 在四舍五入前直接报错拒绝（绝不能舍成 `0` 放行）；成本为空或 `0` 返回“依赖缺失”；合法算出的 `0 元` 仍要走依赖和利润检查；跨区 2+1 张（样例 B）算出整单服务费 `1.89`、销售侧合计 `190.89 元`。
   - 覆盖利润率刚好等于阈值、隐藏服务费文案但仍要收服务费、分单位溢出；跑通 `DynamicPricingAmountCalculatorTest`、`MoviePricingAmountBoundaryTest` 与 `SupplyChainModuleArchitectureTest`，并确认 `GenericPricingCalculator.java` 零改动。
+
+**2026-11-25 T04 验收通过。** 动态金额单测 14/14、电影金额边界 8/8、供应链架构门禁 34/34 通过。跨区 2+1 张由真实 T03 规则求值，T04 汇总得到 17600 分分销小计、18900 分销售小计、189 分服务费及 19089 分销售侧合计。[T04 验收记录](../../集成测试.md#movie-pricing-t04-verify)
+
+同日评审修复了直接传入的非法供应成本和必需参数缺失的错误分类。修复前 Surefire 报告共 182/182 通过，修复后使用 JUnit Platform 按相同的七个测试类复跑，188/188 通过。
 
 ---
 
@@ -197,11 +217,11 @@ flowchart LR
 
 #### T05：实现模板草稿、发布与版本查询 `[供应链后端]` `前置：T02、T03、T04` `节点 1`
 
-- **目标**：让运营可以在后台独立配置采购商或项目的电影可选模板（选预设填参数或直接写表达式），草稿不影响线上价格，发布带版本号校验防止多人互盖。
+- **目标**：让运营可以在后台独立配置采购商或项目的电影可选模板（编辑可视化条件组或手写表达式），草稿不影响线上价格，发布带版本号校验防止多人互盖。
 - **涉及范围**：[MoviePricingService.java](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/java/com/aifuli/module/supplychain/tradecore/catalog/movie/MoviePricingService.java)、电影场景适配代码（`tradecore.catalog.movie`）；详见业务方案 §2.1–§2.3、§6。
 - **具体工作**：
-  - [ ] **注册电影两级白名单与预设目录**：按业务方案 §9.2 注册电影条件变量（5 个）与价格变量（7 个）；维护预设规则目录（如 `CITY_MIN_QUANTITY` 第 1 版、指定影院、指定影片等，**不含价格区间预设**），运营选预设时由后端按类型解码参数并绑上对应的三条表达式；拒绝未知参数、缺必填项、试图覆盖事实变量或私自改写预设表达式。
-  - [ ] **统一保存与发布校验**：预设模式和手写表达式都走 `T03` 校验；保存草稿和正式发布都检查条件、分销价、销售价、服务费、利润隐藏、税务（附属配置使用 `T04` 的动态场景纯金额校验组件，固化启用字典当时的税率编码及标签，回显至发布、试算及成交摘要，不再依赖标准定价 `GenericPricingCalculator`）以及同版本内规则编码和优先级唯一。
+  - [ ] **复用 T03 因子目录和确定性编译器**：VISUAL 原稿和三式同事务写入，发布时重新编译并校验；手写模式只收三式。拒绝脚本覆盖、错型、未知字段或无效版本，历史版本按原稿回显。
+  - [ ] **统一保存与发布校验**：VISUAL 和 EXPRESSION 都走 `T03` 校验；保存草稿和正式发布都检查条件、分销价、销售价、服务费、利润隐藏、税务（附属配置使用 `T04` 的动态场景纯金额校验组件，固化启用字典当时的税率编码及标签，回显至发布、试算及成交摘要，不再依赖标准定价 `GenericPricingCalculator`）以及同版本内规则编码和优先级唯一。
   - [ ] **本地事务发布与并发防覆盖**：在供应链本地事务 `supplyChainTransactionManager` 内校验归属和 `expectedVersion`，生成不可变的新版本并切换生效指针；去掉旧版“必须先有采购商模板 / 必须配全国规则”的硬限制。
   - [ ] **提供按归属读版本接口**：支持按模板归属读当前生效版本或指定草稿（项目模板和采购商模板之间怎么选，归 `T07` 管）。
 - **怎么算完成**：
@@ -262,6 +282,10 @@ flowchart LR
 
 #### T09：电影服务提供各分区的真实市场价与成本 `[电影服务后端]` `前置：T01 内部 RPC 约定` `节点 2`
 
+- [ ] **统一评分投影**：批量主数据装配器将原 score 为 null 或 <=0 的情况映射为 filmScore=null，两个内部 RPC 同口径返回。覆盖默认 0.0、显式 0、负数、缺字段及合法正评分，JSON 不省略未知键。
+
+- [ ] 在电影进程复用一套场次装配器，两条内部 RPC 同层透传 11 个可空宽事实。按页批量补齐城市/影院/影片，核对 LX 多账号、候选冲突、午夜与周末、缺关联与数据错误；供给价格保持候选/分区内同源。同场多 LX 账号分别返回“国语2D”和“国语3D”时，两条 RPC 均返回 `versionType=null`。按详细设计 §7.2 共用场景分别验证 VISUAL 单条件未命中和手写表达式各自的求值结果，供 `T09`/`T11`/`H01` 复用。
+
 - **目标**：让电影服务通过内部 RPC，把当前页每个场次下各价格区（或无分区场次顶层）的真实市场价和供应成本批量传给供应链服务，确保市场价和成本来自同一个供应商。
 - **涉及范围**：[MovieBrowseDTO.java](../../../aifuli-module-movie-api/src/main/java/com/aifuli/module/movie/api/dto/MovieBrowseDTO.java)、[SupplierMovieData.java](../../../aifuli-module-movie-server/src/main/java/com/aifuli/module/movie/integration/supplier/SupplierMovieData.java)、[LxMovieSupplyClient.java](../../../aifuli-module-movie-server/src/main/java/com/aifuli/module/movie/integration/supplier/lx/LxMovieSupplyClient.java)；详见业务方案 §4.1。
 - **具体工作**：
@@ -269,27 +293,35 @@ flowchart LR
   - [ ] **定义内部价格数据 DTO 与批量 RPC**：在 `aifuli-module-movie-api` 新建专供内部算价的 DTO（包含城市/影院/影片标准编码、供应商/场次/分区标识、同供应商的市场价和成本），与公开浏览 DTO 隔离；供应链通过显式注册的 Feign 调用，两服务不跨库查表。
   - [ ] **按页返回 LX 快票分区**：两个内部价格 RPC 均接收供应链构造的 `ticketType="FAST"`，电影服务在当前有效供给中限定 `channel=lx`，按账号、版本、排期返回同源分区对，排除 JC、JY。
 - **怎么算完成**：
-  - 用真实 LX 报文验证有分区、无分区、指定座位 `area` 缺失、同场多 LX 候选和混有更低 JC/JY 价格。只有有效且同源的 LX 快票分区可参与项目出价。
+  - 用真实 LX 报文验证有分区、无分区、指定座位 `area` 缺失、同场多 LX 候选（含 `versionType` 为“国语2D”与“国语3D”时两 RPC 同置 `versionType=null`）和混有更低 JC/JY 价格。只有有效且同源的 LX 快票分区可参与项目出价。
   - 原来公开查询按最低 `netPrice` 算出的 `standardSalePriceYuan` 含义保持不变（项目规则算价和项目起价由 `T11` 调 `T07` 产出）。
 
 ---
 
 #### T10：接通管理端配置与试算接口 `[供应链后端]` `前置：T05–T07` `节点 1`
 
+- [ ] **模拟评分与真实口径一致**：MoviePreviewFactLoader 严格解码评分，将非正值归一为 null，TRACE 回显归一化事实；以 filmScore LT 7.0 验证 null/0/0.0/-1 不命中、6.9 命中、7.0/8.5 不命中。
+
+- [ ] 实现 GET /factors（10 键全量返回，含四个编码因子的 `control=REMOTE_SELECT` 与 `lookupType=CITY/CINEMA/FILM/MOVIE_SKU`）与互斥草稿请求/完整规则回显；为 `MOVIE_SKU` 提供受 `MOVIE_PRICING_QUERY_EXPRESSION` 保护、仅返回电影 SKU `skuCode/skuName` 的 `GET /supply-chain/movie/pricing/lookups/movie-skus`，为 `CITY/CINEMA/FILM` 提供带 `@PreAuthorize` 的管理端只读搜索选单（经显式电影 RPC）；模拟宽事实归一化、上海星期与周末一致性、整单张数推导和 TRACE 均按 §7.1，显式草稿试算不污染已发布版本。
+
 - **目标**：把模板管理、项目基础公式和后台试算接口开放给管理端前端，直接删除旧版 `/national` 写接口，运营配完规则马上就能在线试算看过程。
 - **涉及范围**：[MoviePricingAdminController.java](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/java/com/aifuli/module/supplychain/interfaceapi/admin/MoviePricingAdminController.java)、[MoviePricingModels.java](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/java/com/aifuli/module/supplychain/tradecore/catalog/movie/MoviePricingModels.java)、新增 `MoviePreviewFactLoader`；详见业务方案 §2.3、§8。
 - **具体工作**：
-  - [ ] **升级模板接口并直接删除旧 `/national` 接口**：沿用 `/supply-chain/movie/pricing` 前缀，升级模板列表、详情、草稿保存、发布接口以支持表达式和预设参数；补上按项目与 SPU 查生效模板状态的接口；开发阶段直接删除旧 `/national` 写入口。
+  - [ ] **升级模板接口并直接删除旧 `/national` 接口**：沿用 `/supply-chain/movie/pricing` 前缀，升级模板列表、详情、草稿保存、发布接口以支持条件树原稿、手写及固化表达式；补上按项目与 SPU 查生效模板状态的接口；开发阶段直接删除旧 `/national` 写入口。
   - [ ] **新增项目基础公式接口**：新增 `GET/PUT /supply-chain/movie/pricing/projects/{projectCode}/products/{listingCode}/pricing`，按项目和 `listing` 读写基础公式。
   - [ ] **升级 `/preview` 试算接口**：通过 `MoviePreviewFactLoader` 校验运营填的模拟数据（支持单区及跨区多座位模拟）后调 `T07`（使用 `ExplainMode.TRACE`），返回最终来源、版本号、每条规则的跳过/命中过程、实际参数、原始单价、金额明细和逐区利润判断原因。
   - [ ] **补全权限控制**：所有新增和改动接口都配上对应的 `@PreAuthorize` 权限注解。
 - **怎么算完成**：
   - 采购商无项目时按本采购商有效分销商品试算。无生效模板返回 `NO_EFFECTIVE_TEMPLATE / BUYER_NO_EFFECTIVE_TEMPLATE`；有模板但未命中返回 `NO_RULE_MATCH / BUYER_TEMPLATE_NO_RULE_MATCH`。两者均为 `code=0`、`UNPRICED / NONE`。
-  - 拿草稿试算绝不影响正式生效版本；跑通 `MoviePricingAdminContractTest`，核对元/分单位转换、权限拦截、并发冲突和试算返回字段。 对照 `GET /presets` 参数定义构造 A-2 草稿；运行时除零须返回 `code=1050001196, data=null`。
+  - 拿草稿试算绝不影响正式生效版本；跑通 `MoviePricingAdminContractTest`，核对元/分单位转换、权限拦截、并发冲突和试算返回字段。 对照 `GET /factors` 因子元数据构造 A-2 草稿；运行时除零须返回 `code=1050001196, data=null`。
 
 ---
 
 #### T11：场次列表接入真实项目起价 `[供应链后端]` `前置：T07–T09` `节点 2`
+
+- [ ] **冻结前复检评分**：MovieRealFactLoader 复用评分归一化契约，兼容旧 RPC 传来的非正数，按场次冻结 null 或合法正评分再匹配规则。
+
+- [ ] 同一 showGroupId 共享一次场次事实与唯一条件命中，列表 quantity=1，各候选逐区使用其各自价格；对外仍只回既有公开投影和项目起价。
 
 - **目标**：让消费端查影院排期和影片场次列表时，能看到按该项目真实规则算出来的“最低可售项目单价”，并且严防成本、规则和计算过程泄露到外部接口。
 - **涉及范围**：[MovieBrowseForwardService.java](../../../aifuli-module-supply-chain/aifuli-module-supply-chain-server/src/main/java/com/aifuli/module/supplychain/integration/movie/MovieBrowseForwardService.java)、公开场次接口、新增 `MovieRealFactLoader`；详见业务方案 §4.2–§4.3。
@@ -306,12 +338,14 @@ flowchart LR
 
 #### T12：管理端页面与消费端调用改造 `[前端 / 消费方]` `前置：接口约定 T01；联调 T08/T10/T11` `节点 3`
 
+- [ ] 由因子目录渲染条件组、类型化运算符及多选、独立分销/销售公式；依据 `control=REMOTE_SELECT` 与 `lookupType`（`CITY/CINEMA/FILM/MOVIE_SKU`）挂载对应远程搜索选择器（支持单选与 `IN/NOT_IN` 多选，选中后仅提交标准编码，不在前端按字段名硬编码分支）。支持实时预览、快捷填充、末位兜底、手写模式、宽字段试算和草稿/历史完整回显；本轮 HTML 仅作交互参照。
+
 - **目标**：把管理端后台页面和真实消费端调用方一步到位切到新接口，删掉旧 `/national` 和行内写模板调用，让运营走顺整套选品、配价、试算流程。
 - **涉及范围**：管理端前端实际仓库 `/Users/mac/codespace/supplychainhubweb`（旧路径已停用；写本清单时当前环境未能直接核查该目录，开工前先在该仓核对实际路由、组件和请求封装）。
 - **具体工作**：
   - [ ] **改采购商选品页**：去掉“必须先建电影模板”的拦截提示，删掉行内定价偷偷发模板的调用。
   - [ ] **改项目商品页**：把“编辑基础公式”和“查看/进入可选模板”清晰分开，展示未配置、无生效模板或实际生效来源。
-  - [ ] **改电影定价模板页**：支持按优先级排多条规则、选预设填参（前端把 85% 转成 `0.85`）和直接写表达式（提示条件不支持价格区间）、保存草稿与发布，并在试算区展示每条规则的命中/跳过解释，删掉旧 `/national` 页面入口。
+  - [ ] **改电影定价模板页**：支持按优先级排多条规则、两层 AND/OR 条件组与两项单票公式和直接写表达式（提示条件不支持价格区间）、保存草稿与发布，并在试算区展示每条规则的命中/跳过解释，删掉旧 `/national` 页面入口。
   - [ ] **改真实场次消费端**：清点所有查排期/场次列表的消费端，补传 `platformSkuCode`，改用新增的项目起价和定价状态展示。
 - **怎么算完成**：
   - 联调环境完整走通：**无模板选品 → 填基础公式 → 发布例外规则 → 在线试算看解释 → 场次列表看项目起价**。
@@ -357,7 +391,7 @@ flowchart LR
 
 ### 样例 A：北京快票调张数门槛（对应业务方案 §2.3、§5.2）
 
-- **配置前提**：项目选了快票，基础公式为分销 `市场价 × 0.92 + 1`、销售 `市场价 × 0.95 + 2`；项目专属模板有一条 `BJ_MULTI_TICKET`（`priority=10`，条件 `cityCode == '110100' && quantity >= cfgMinQuantity`，分销 `市场价 × 0.85 + 2`、销售 `市场价 × 0.90 + 3`）；附属配置统一为服务费 1%、分销利润隐藏阈值 0%、不含税 `NON_TAXABLE`。
+- **配置前提**：项目选了快票，基础公式为分销 `市场价 × 0.92 + 1`、销售 `市场价 × 0.95 + 2`；项目专属模板有一条 `BJ_MULTI_TICKET`（`priority=10`，条件 `(cityCode == "110100" && quantity >= 2)`（v2 的门槛为 3），分销 `市场价 × 0.85 + 2`、销售 `市场价 × 0.90 + 3`）；附属配置统一为服务费 1%、分销利润隐藏阈值 0%、不含税 `NON_TAXABLE`。
 - **场次数据**：北京（`110100`）、同价格区市场价 **80.00 元**、供应成本 **60.00 元**、买 **2 张票**（假设其他规则都不命中）。
 
 | 操作阶段 | 最终命中来源 | 分销单价 | 销售单价 | 销售小计（2张） | 整单服务费（1%） | 销售侧合计 |
