@@ -138,7 +138,7 @@ public class HuashengFulfillmentLifecycle {
             return null;
         }
         BOrderDO bOrder = locked.bOrder();
-        if (bOrder == null || !Boolean.TRUE.equals(bOrder.getActiveFlag())) {
+        if (bOrder == null || !locked.isActiveAttempt()) {
             return null;
         }
 
@@ -211,7 +211,7 @@ public class HuashengFulfillmentLifecycle {
         }
 
         BOrderDO bOrder = locked.bOrder();
-        if (bOrder == null || !Boolean.TRUE.equals(bOrder.getActiveFlag())) {
+        if (bOrder == null || !locked.isActiveAttempt()) {
             return null;
         }
 
@@ -269,6 +269,28 @@ public class HuashengFulfillmentLifecycle {
             return HuashengApplyResult.disqualified("Current operation not found: " + permit.operationNo());
         }
 
+        BOrderDO currentBOrder = locked.bOrder();
+        if (currentBOrder == null || !Objects.equals(permit.bOrderId(), currentBOrder.getId())) {
+            return HuashengApplyResult.disqualified("Permit BOrder identity mismatch");
+        }
+        if (!(outcome.protocolFact() instanceof HuashengStepFact fact)) {
+            throw new IllegalArgumentException("Huasheng apply requires HuashengStepFact");
+        }
+        LocalDateTime now = databaseClock.now();
+        // 失格只撤销写共享聚合的资格，不撤销供应商已收到的请求；先保存原尝试事实。
+        boolean executionQualified = currentOperation.getStatus() == SupplierOrderOperationStatus.EXECUTING.getCode()
+                && Objects.equals(currentOperation.getExecutionGeneration(), permit.executionGeneration())
+                && (currentOperation.getExecutionLeaseUntil() == null || !now.isAfter(currentOperation.getExecutionLeaseUntil()));
+        if (!locked.isActiveAttempt() || !executionQualified) {
+            supplierOrderLifecycle.recordHuashengResult(currentOperation.getOperationNo(), fact, traceId,
+                    currentOperation.getUpdatedAt(), permit.executionGeneration());
+        }
+        if (!locked.isActiveAttempt()) {
+            holdManual(locked, decryptCheckpoint(currentOperation, currentBOrder), fact,
+                    FulfillmentExceptionReasonCodes.SUPPLIER_TERMINAL_CONTRADICTION, true, now);
+            return HuashengApplyResult.disqualified("Superseded BOrder result retained");
+        }
+
         // 围栏校验 1: 状态必须为 EXECUTING
         if (currentOperation.getStatus() != SupplierOrderOperationStatus.EXECUTING.getCode()) {
             return HuashengApplyResult.disqualified("Operation status is not EXECUTING: " + currentOperation.getStatus());
@@ -280,14 +302,8 @@ public class HuashengFulfillmentLifecycle {
                     + currentOperation.getExecutionGeneration() + ", permit=" + permit.executionGeneration());
         }
         // 围栏校验 3: 租约未过期
-        LocalDateTime now = databaseClock.now();
         if (currentOperation.getExecutionLeaseUntil() != null && now.isAfter(currentOperation.getExecutionLeaseUntil())) {
             return HuashengApplyResult.disqualified("Execution lease expired at " + currentOperation.getExecutionLeaseUntil());
-        }
-
-        BOrderDO currentBOrder = locked.bOrder();
-        if (currentBOrder == null) {
-            return HuashengApplyResult.disqualified("BOrder not found for operation: " + permit.operationNo());
         }
 
         // 解密与严格核实 Checkpoint
@@ -322,10 +338,6 @@ public class HuashengFulfillmentLifecycle {
             return HuashengApplyResult.disqualified("outOrderSn does not match billno");
         }
 
-        if (!(outcome.protocolFact() instanceof HuashengStepFact fact)) {
-            throw new IllegalArgumentException("Huasheng apply requires HuashengStepFact");
-        }
-
         long expectedAmount = currentBOrder.getExpectedSupplierSettlementAmount() != null
                 ? currentBOrder.getExpectedSupplierSettlementAmount() : 0L;
 
@@ -339,7 +351,6 @@ public class HuashengFulfillmentLifecycle {
             updateSideEffectFreeFlag(currentOperation, sideEffectFreeProven, now);
         }
         supplierOrderLifecycle.recordHuashengResult(currentOperation.getOperationNo(), fact, traceId, startedAt);
-
         HuashengFlowDecision decision = HuashengFlowPolicy.decide(checkpoint, fact, expectedAmount, now,
                 sideEffectFreeProven, currentOperation.getAttemptCount() != null ? currentOperation.getAttemptCount() : 0);
 
@@ -670,6 +681,13 @@ public class HuashengFulfillmentLifecycle {
                 ? currentBOrder.getExpectedSupplierSettlementAmount() : 0L;
         HuashengFlowDecision decision = HuashengFlowPolicy.decide(checkpoint, fact, expectedAmount, now);
 
+        if (!locked.isActiveAttempt()
+                && !Objects.equals(locked.request().getActiveBOrderId(), currentBOrder.getId())) {
+            supplierOrderLifecycle.recordHuashengResult(currentOperation.getOperationNo(), fact, traceId, now);
+            holdManual(locked, checkpoint, fact, FulfillmentExceptionReasonCodes.SUPPLIER_TERMINAL_CONTRADICTION, true, now);
+            return HuashengApplyResult.disqualified("Superseded callback retained");
+        }
+
         boolean succeeded = currentBOrder.getFulfillmentStatus() == BOrderFulfillmentStatus.SUCCEEDED.getCode();
         boolean failed = currentBOrder.getFulfillmentStatus() == BOrderFulfillmentStatus.FAILED.getCode();
         boolean cancelled = currentBOrder.getFulfillmentStatus() == BOrderFulfillmentStatus.CANCELLED.getCode();
@@ -687,6 +705,11 @@ public class HuashengFulfillmentLifecycle {
             return new HuashengApplyResult(HuashengFlowDecision.MANUAL, null, true, "Terminal conflict registered");
         }
         // 在递增回调代次前留存原围栏，资产写入回滚后仅保留已核实的供应商成功（设计 §7.3）。
+        if (!locked.isActiveAttempt()) {
+            supplierOrderLifecycle.recordHuashengResult(currentOperation.getOperationNo(), fact, traceId, now);
+            holdManual(locked, checkpoint, fact, FulfillmentExceptionReasonCodes.SUPPLIER_TERMINAL_CONTRADICTION, true, now);
+            return HuashengApplyResult.disqualified("Inactive callback retained");
+        }
         recordSupplierTakenSuccess(locked, checkpoint, fact, now);
         if (checkpoint.pendingAssetPayload() != null && fact.protectedAssetPayload() != null
                 && !Arrays.equals(checkpoint.pendingAssetPayload(), fact.protectedAssetPayload())) {
@@ -1299,8 +1322,9 @@ public class HuashengFulfillmentLifecycle {
                 locked.bOrder(), currentOperation, locked.relatedBOrders(), locked.relatedOperations(), locked.waitingHeadId());
         LocalDateTime now = databaseClock.now();
         HuashengCheckpoint checkpoint = decryptCheckpoint(currentOperation, locked.bOrder());
-        recordSupplierTakenSuccess(locked, checkpoint, fact, now);
-        holdManual(locked, checkpoint, fact, FulfillmentExceptionReasonCodes.HUASHENG_FACT_CONFLICT, false, now);
+        if (locked.isActiveAttempt()) recordSupplierTakenSuccess(locked, checkpoint, fact, now);
+        supplierOrderLifecycle.recordHuashengResult(currentOperation.getOperationNo(), fact, traceId, now);
+        holdManual(locked, checkpoint, fact, FulfillmentExceptionReasonCodes.HUASHENG_FACT_CONFLICT, !locked.isActiveAttempt(), now);
         log.warn("[华昇生命周期][跨单卡密冲突留证] bOrderId={}, operationNo={}, traceId={}",
                 bOrderId, currentOperation.getOperationNo(), traceId);
     }
@@ -1330,7 +1354,7 @@ public class HuashengFulfillmentLifecycle {
             return false;
         }
         FulfillmentOperationDO operation = locked.operation();
-        if (operation == null || isTerminal(operation.getStatus())) {
+        if (operation == null || isTerminal(operation.getStatus()) || !locked.isActiveAttempt()) {
             return false;
         }
         if (operation.getBusinessSendPossibleAt() == null

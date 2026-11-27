@@ -203,7 +203,7 @@ public final class HuashengCheckpointCodec {
     }
 
     /** 只对封闭非认证 PLACE 业务参数计算确定性摘要，不对卡密做裸 SHA 哈希。设计同 §4.2.1。 */
-    static String placeDigest(HuashengCheckpoint.PlaceParameters place) {
+    public static String placeDigest(HuashengCheckpoint.PlaceParameters place) {
         byte[] canonical = null;
         try {
             canonical = CANONICAL_JSON.writeValueAsBytes(placeNode(CANONICAL_JSON, place));

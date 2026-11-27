@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.routing.application;
 
-import com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus;
+import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
+import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService;
 import com.aifuli.module.supplychain.supplieradapter.metadata.SupplierConnectorCapabilityMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.StandardPricingQuoteService;
@@ -61,6 +62,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
@@ -141,6 +144,27 @@ public class SupplierRoutingApplicationService {
     private final InventorySourceMapper inventorySourceMapper;
     private final SupplierOfferEligibilityService eligibilityService;
     private final SupplierConnectorCapabilityMapper capabilityMapper;
+    private final SupplyChainDatabaseClock databaseClock;
+
+    /**
+     * 固定供应商重新履约仅检查当日配额，不解析商品、供给或路由规则，也不获取行锁。
+     * 调用方必须持有 SKU 锁直至新尝试提交，并经其它 Bean 的事务代理建立独立 RR 新视图。
+     * excludedBOrderId 只能来自锁内当前源尝试；库时钟在本事务内读取，失败不降级。
+     * 见 {@code docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#61-配额不能继续只依赖平台订单的创建日期}。
+     *
+     * @return 加上本次数量后是否超过当日配额；未配置配额时为 false
+     */
+    @Transactional(transactionManager = TRANSACTION_MANAGER, propagation = Propagation.REQUIRES_NEW,
+            isolation = Isolation.REPEATABLE_READ, readOnly = true)
+    public boolean exceedsDailyQuotaForRefulfillment(Long supplierId, Long platformSkuId,
+                                                     long quantity, Long excludedBOrderId) {
+        Objects.requireNonNull(supplierId, "supplierId");
+        Objects.requireNonNull(platformSkuId, "platformSkuId");
+        if (quantity <= 0) {
+            throw new IllegalArgumentException("Quota quantity must be positive");
+        }
+        return exceedsDailyQuota(supplierId, platformSkuId, quantity, excludedBOrderId, databaseClock.now(), null);
+    }
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, readOnly = true,
             noRollbackFor = SupplyQualificationUnavailableException.class)
@@ -397,7 +421,8 @@ public class SupplierRoutingApplicationService {
             structuralReasons.add("AMBIGUOUS_EFFECTIVE_OFFER");
         }
         ResolvedOffer resolved = effectiveOffers.size() == 1 ? effectiveOffers.getFirst() : null;
-        if (exceedsDailyQuota(supplier.getId(), input, boundary) && structuralReasons.isEmpty()) {
+        if (exceedsDailyQuota(supplier.getId(), input.platformSkuId(), input.quantity(),
+                input.excludedBOrderId(), input.businessTime(), boundary) && structuralReasons.isEmpty()) {
             structuralReasons.add(REJECT_DAILY_QUOTA_EXCEEDED);
         }
         if (input.deliveryAdcode() != null && !SupplierDeliveryRegionCoverage.covers(
@@ -431,28 +456,30 @@ public class SupplierRoutingApplicationService {
     }
 
     /**
-     * 基于订单事实检查自然日累计配额。生产受理方必须已持有平台 SKU 锁，直到所选订单插入提交；
-     * 失败/取消的订单退出统计，重试可重新使用释放的额度。
-     * 设计见 {@code docs/superpowers/specs/2026-09-24-standard-order-routing-execution-design.md#4-每日累计配额与并发}。
+     * 基于采购尝试事实检查自然日累计配额，普通路由与固定供应商重履约复用同一口径。
+     * 调用方必须持有 SKU 锁直到新尝试提交；失败/取消的旧尝试失活后释放，成功后退款仍计数。
+     * 设计见 {@code docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#61-配额不能继续只依赖平台订单的创建日期}。
      */
-    private boolean exceedsDailyQuota(Long supplierId, RoutingInput input, FactBoundary boundary) {
+    private boolean exceedsDailyQuota(Long supplierId, Long platformSkuId, long quantity,
+                                     Long excludedBOrderId, LocalDateTime businessTime, FactBoundary boundary) {
         SupplierSkuDailyQuotaDO quota = dailyQuotaMapper.selectBySupplierAndSku(
-                supplierId, input.platformSkuId());
+                supplierId, platformSkuId);
         if (quota == null) {
             return false;
         }
-        LocalDateTime start = input.businessTime().toLocalDate().atStartOfDay();
-        boundary.include(start.plusDays(1));
+        LocalDateTime start = businessTime.toLocalDate().atStartOfDay();
+        if (boundary != null) {
+            boundary.include(start.plusDays(1));
+        }
         Long reserved = orderMapper.sumReservedSupplierSkuQuantity(
-                SupplyChainOrderTypes.ORDER_TYPE_CARD, supplierId, input.platformSkuId(),
-                start, start.plusDays(1), SupplyChainOrderStatus.FAILED.getCode(),
-                SupplyChainOrderStatus.CANCELLED.getCode());
+                SupplyChainOrderTypes.ORDER_TYPE_CARD, supplierId, platformSkuId,
+                start, start.plusDays(1), BOrderFulfillmentStatus.SUCCEEDED.getCode(), excludedBOrderId);
         long used = reserved == null ? 0L : reserved;
-        boolean exceeded = used > quota.getDailyLimit() - input.quantity();
+        boolean exceeded = used > quota.getDailyLimit() - quantity;
         if (exceeded) {
             log.debug("[routeQuota][供应商SKU自然日配额不足] supplierId={}, platformSkuId={}, day={}, used={}, quantity={}, dailyLimit={}",
-                    supplierId, input.platformSkuId(), start.toLocalDate(), used,
-                    input.quantity(), quota.getDailyLimit());
+                    supplierId, platformSkuId, start.toLocalDate(), used,
+                    quantity, quota.getDailyLimit());
         }
         return exceeded;
     }

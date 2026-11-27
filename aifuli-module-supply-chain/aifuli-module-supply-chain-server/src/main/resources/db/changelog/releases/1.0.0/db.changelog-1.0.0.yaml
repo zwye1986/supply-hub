@@ -949,3 +949,15 @@ databaseChangeLog:
             encoding: UTF-8
             splitStatements: true
             stripComments: false
+
+  # 人工线下确认失败与新供应商单号重新采购的审计协议；旧命令与历史证据不回填（2026-11-13 人工失败与重新履约实现方案 §7）。
+  - changeSet:
+      id: 074-manual-failure-and-refulfillment
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 074-manual-failure-and-refulfillment.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false

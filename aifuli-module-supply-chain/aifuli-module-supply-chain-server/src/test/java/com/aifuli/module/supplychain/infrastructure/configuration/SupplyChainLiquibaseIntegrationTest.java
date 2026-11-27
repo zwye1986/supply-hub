@@ -181,7 +181,14 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supply_chain_order.fulfillment_account_type",
                         "sc_supply_chain_order.remark",
                         "sc_supply_chain_order.standard_project_key",
-                        "sc_supply_chain_order.legacy_buyer_key")
+                        "sc_supply_chain_order.legacy_buyer_key",
+                        "sc_fulfillment_case_action.target_b_order_id",
+                        "sc_fulfillment_case_action.target_operation_no",
+                        "sc_fulfillment_case_action.target_routing_round_id",
+                        "sc_fulfillment_case_action.resolution_source",
+                        "sc_fulfillment_case_action.resolution_snapshot_schema_version",
+                        "sc_fulfillment_case_action.resolution_snapshot_json",
+                        "sc_fulfillment_case_action.completed_at")
                 .doesNotContain("sc_standard_pricing_quote.buyer_user_id",
                         "sc_fulfillment_acceptance_receipt.buyer_user_id",
                         "sc_fulfillment_asset.buyer_user_id");
@@ -192,8 +199,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 001～073（含电影定价五表）、两个历史追加及路由SKU变更；完整清单共76项。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(76L);
+        // 完整 changelog 包含两个完整 ID 不同的 074 changeSet。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(78L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -273,15 +280,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(135L);
-                // 073电影定价五表共九列时间；072路由仅新增权重与商品范围字段。
+                        """)).isEqualTo(141L);
+                // 含央视频景区票务新增的 24 列及人工处置的 completed_at。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(323L);
+                        """)).isEqualTo(348L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

@@ -48,8 +48,8 @@ class MoviePricingSchemaIntegrationTest {
     /** MySQL 对唯一约束及 CHECK 的稳定错误编号，仅用于验证真实数据库完整性。 */
     private static final int DUPLICATE_KEY = 1062;
     private static final int CHECK_VIOLATED = 3819;
-    /** 完整主清单变更集数量（含 001～073、两项历史追加与 072 路由变更）。 */
-    private static final long EXPECTED_CHANGESET_COUNT = 76L;
+    /** 完整主清单变更集数量，含两个独立的 074 changeSet。 */
+    private static final long EXPECTED_CHANGESET_COUNT = 78L;
     private static final String MASTER_CHANGELOG = "db/changelog/db.changelog-master.yaml";
     private static final ObjectMapper JSON = new ObjectMapper();
     /** 顺序生成唯一夹具编码，保持测试可重复且不依赖随机数。 */

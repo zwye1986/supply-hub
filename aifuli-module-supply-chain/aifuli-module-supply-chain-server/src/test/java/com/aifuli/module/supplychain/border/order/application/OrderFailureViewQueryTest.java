@@ -2,6 +2,7 @@ package com.aifuli.module.supplychain.border.order.application;
 
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.*;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.*;
+import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentRequestStatus;
 import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
 import com.aifuli.module.supplychain.tradecore.account.application.FundReservationService;
 import com.aifuli.module.supplychain.tradecore.account.domain.FundReferenceType;
@@ -13,7 +14,7 @@ import static org.mockito.ArgumentMatchers.any;
 
 class OrderFailureViewQueryTest {
     @Test
-    void succeededAttemptHasNoFailureDispositionEvenWhenPlatformStillAwaitsDelivery() {
+    void succeededAttemptOnManualRequestKeepsCaseAndOriginalSupplierObservation() {
         var cases = mock(FulfillmentExceptionCaseMapper.class);
         var requests = mock(FulfillmentRequestMapper.class);
         var funds = mock(FundReservationService.class);
@@ -21,10 +22,43 @@ class OrderFailureViewQueryTest {
         var order = BOrderDO.builder().id(1L).fulfillmentRequestId(2L)
                 .fulfillmentStatus(BOrderFulfillmentStatus.SUCCEEDED.getCode())
                 .expectedSupplierSettlementAmount(20000L).reportedSupplierSettlementAmount(20000L).build();
+        when(requests.selectById(2L)).thenReturn(FulfillmentRequestDO.builder()
+                .buyerId(3L).requestNo("FR_1").status(FulfillmentRequestStatus.MANUAL.getCode()).build());
+        when(cases.selectList(any())).thenReturn(List.of(FulfillmentExceptionCaseDO.builder().caseNo("FC_1").build()));
+        when(observations.selectList(any())).thenReturn(List.of(
+                RawStatusObservationDO.builder().externalStatus("SUCCESS").build()));
+
+        var result = new OrderFailureViewQuery(cases, requests, funds, observations).read(order);
+
+        assertThat(result).isNotNull();
+        assertThat(result.caseNo()).isEqualTo("FC_1");
+        assertThat(result.externalSupplierStatus()).isEqualTo("SUCCESS");
+        assertThat(result.supplierSettlementDifferenceAmount()).isZero();
+        verify(funds).findSnapshotByReference(3L, FundReferenceType.CARD_ORDER.code(), "FR_1");
+        assertThat(order.getFulfillmentStatus()).isEqualTo(BOrderFulfillmentStatus.SUCCEEDED.getCode());
+    }
+
+    @Test
+    void succeededAttemptWithoutManualRequestOrAssociatedCaseHasNoFailureDisposition() {
+        var cases = mock(FulfillmentExceptionCaseMapper.class);
+        var requests = mock(FulfillmentRequestMapper.class);
+        var funds = mock(FundReservationService.class);
+        var observations = mock(RawStatusObservationMapper.class);
+        var order = BOrderDO.builder().id(1L).fulfillmentRequestId(2L)
+                .fulfillmentStatus(BOrderFulfillmentStatus.SUCCEEDED.getCode()).build();
+        var query = new OrderFailureViewQuery(cases, requests, funds, observations);
+
+        assertThat(query.read(order)).isNull();
+        var request = FulfillmentRequestDO.builder().status(FulfillmentRequestStatus.SUCCEEDED.getCode()).build();
+        when(requests.selectById(2L)).thenReturn(request);
+        assertThat(query.read(order)).isNull();
+
+        request.setStatus(FulfillmentRequestStatus.MANUAL.getCode());
         when(cases.selectList(any())).thenReturn(List.of());
         when(observations.selectList(any())).thenReturn(List.of());
 
-        assertThat(new OrderFailureViewQuery(cases, requests, funds, observations).read(order)).isNull();
+        assertThat(query.read(order)).isNull();
+        verifyNoInteractions(funds, observations);
     }
 
     @Test

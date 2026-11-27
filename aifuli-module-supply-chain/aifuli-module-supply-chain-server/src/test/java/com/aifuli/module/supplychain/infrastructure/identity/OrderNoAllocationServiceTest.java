@@ -44,6 +44,18 @@ class OrderNoAllocationServiceTest {
     }
 
     @Test
+    void repurchaseConsumesTwoIndependentPositionsAfterStandardBatch() {
+        var allocator = allocator(10);
+        allocator.prepare(OrderNoPurpose.STANDARD_FULFILLMENT);
+
+        var attempt = allocator.preparePurchaseAttempt();
+
+        assertThat(attempt.billno()).isEqualTo("202610131530270000000004");
+        assertThat(attempt.bOrderNo()).isEqualTo("BO_202610131530270000000005");
+        assertThat(allocator.prepare(OrderNoPurpose.ORDER_ONLY).orderNo()).endsWith("00000006");
+    }
+
+    @Test
     void threeHundredThirtyThreeTriplesReuseSingleConfirmedSegmentWithoutDatabaseHotPath() {
         var a = allocator(1000);
         var numbers = new HashSet<String>();

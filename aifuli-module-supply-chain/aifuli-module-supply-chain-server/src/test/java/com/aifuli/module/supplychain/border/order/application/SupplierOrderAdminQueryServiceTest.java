@@ -144,6 +144,26 @@ class SupplierOrderAdminQueryServiceTest {
     }
 
     @Test
+    void historicalInactiveAttemptKeepsItsOwnCaseSummary() {
+        var historical = attempt(1L, "BO_1", 1L, 11L, 1, false);
+        historical.setFulfillmentStatus(BOrderFulfillmentStatus.FAILED.getCode());
+        historical.setTerminalReasonCode("MANUAL_CONFIRMED_FAILURE");
+        var summary = new OrderFailureViewQuery.View("MANUAL_CONFIRMED_FAILURE", null,
+                2002L, 2002L, 0L, "CASE_OLD", null, "SUCCESS");
+        when(bOrderMapper.selectOne(any(Wrapper.class))).thenReturn(historical);
+        when(orderMapper.selectById(1L)).thenReturn(order(1L, "SC_CARD"));
+        when(supplierMapper.selectById(11L)).thenReturn(supplier(11L, "SPL_A", "甲供应商"));
+        when(failureViews.read(historical)).thenReturn(summary);
+
+        var view = service.get("BO_1");
+
+        assertThat(view.active()).isFalse();
+        assertThat(view.bOrderNo()).isEqualTo("BO_1");
+        assertThat(view.failureClosure()).isSameAs(summary);
+        assertThat(view.failureClosure().caseNo()).isEqualTo("CASE_OLD");
+    }
+
+    @Test
     void listAndDetailDistinguishCardAndRechargeAndFollowSelectedOfferCurrentMode() {
         var card = order(1L, "SC_CARD");
         card.setPlatformSkuId(101L);

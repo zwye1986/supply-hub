@@ -68,6 +68,14 @@ public class OrderNoAllocationService {
                 : new PreparedOrderNumbers(numbers.getFirst(), null, null);
     }
 
+    /** 重新采购沿用原平台订单号，在写事务外仅分配新商户单号和尝试号。见人工失败与重新履约详细设计 §7。 */
+    public PurchaseAttemptNumbers preparePurchaseAttempt() {
+        List<String> numbers = allocate(2);
+        return new PurchaseAttemptNumbers(numbers.getFirst(), BusinessNoPrefixes.BO + numbers.get(1));
+    }
+
+    public record PurchaseAttemptNumbers(String billno, String bOrderNo) {}
+
     /** PO与订单批次共享同一号池及故障协议；数量仅由上述封闭内部入口决定。 */
     private List<String> allocate(int count) {
         OrderNoTransactionGuard.check(dataSource);

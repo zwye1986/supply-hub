@@ -243,6 +243,14 @@ public class FulfillmentOperationTicketFactory {
                 ? FulfillmentOperationKind.QUERY_ORDER
                 : FulfillmentOperationKind.FULFILL;
 
+        // 已冻结PLACE参数是实际业务请求的唯一来源，避免重新采购时被商品或连接器额外参数覆盖。
+        // 设计：docs/superpowers/specs/2026-11-13-manual-failure-and-refulfillment-design.md#51-同供应商沿用冻结业务参数。
+        var place = checkpoint.placeParameters();
+        var extras = new java.util.HashMap<>(connectorConfig.extraParameters());
+        extras.put("expireTime", Integer.toString(place.expireTime()));
+        extras.remove("outMobile");
+        if (place.outMobile() != null) extras.put("outMobile", place.outMobile());
+
         return OperationTicket.builder()
                 .operationNo(operation.getOperationNo())
                 .bOrderNo(bOrder.getBOrderNo())
@@ -257,8 +265,8 @@ public class FulfillmentOperationTicketFactory {
                 .adapterStepCode(permit.step())
                 .sequenceNo(operation.getSequenceNo() != null ? operation.getSequenceNo() : 1)
                 .idempotencyKey(operation.getIdempotencyKey())
-                .externalSkuCode(offerVersion != null ? offerVersion.getExternalSkuCode() : null)
-                .quantity(bOrder.getRequestedQuantity() != null ? bOrder.getRequestedQuantity() : 1L)
+                .externalSkuCode(Long.toString(place.couponId()))
+                .quantity((long) place.num())
                 .rechargeAccount(null)
                 .targetSchemaCode(request != null ? request.getTargetSchemaCode() : null)
                 .callbackUrl(checkpoint.placeParameters().notifyUrl())
@@ -270,7 +278,7 @@ public class FulfillmentOperationTicketFactory {
                 .readTimeoutMs(connectorConfig.readTimeoutMs())
                 .traceId(traceId != null && !traceId.isBlank() ? traceId : operation.getOperationNo())
                 .checkpointPayload(plaintext)
-                .extraParameters(connectorConfig.extraParameters())
+                .extraParameters(extras)
                 .credentialSetId(connectorConfig.credentialSetId())
                 .frozenCredentialItems(connectorConfig.frozenCredentialItems())
                 .executionGeneration(permit.executionGeneration())
