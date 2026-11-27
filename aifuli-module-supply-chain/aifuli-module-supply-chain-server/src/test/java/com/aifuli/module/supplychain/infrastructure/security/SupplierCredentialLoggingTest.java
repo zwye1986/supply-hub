@@ -39,6 +39,8 @@ import static org.mockito.Mockito.*;
 class SupplierCredentialLoggingTest {
     private static final String PATH = "/admin-api/supply-chain/supplier-config/credential-items";
     private static final String SECRET = "SYNTHETIC_CREDENTIAL_SECRET";
+    /** 草稿写入使用真实管理端前缀，规则正文与凭据均受共享日志层保护。 */
+    private static final String MOVIE_DRAFT = "/admin-api/supply-chain/movie/pricing/templates/drafts";
 
     @Test
     void credentialPathsAreProtectedWithContextAndAdjacentPathsStayOrdinary() {
@@ -55,7 +57,7 @@ class SupplierCredentialLoggingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {PATH, "/admin-api/supply-chain/supplier-config/connectors/drafts",
+    @ValueSource(strings = {PATH, MOVIE_DRAFT, "/admin-api/supply-chain/supplier-config/connectors/drafts",
             "/supply-chain/supplier-config/connectors/drafts/child"})
     void filterOmitsBodyAndQueryWithoutConsumingForwardedBytes(String path) throws Exception {
         ApiAccessLogCommonApi api = mock(ApiAccessLogCommonApi.class);
@@ -84,7 +86,7 @@ class SupplierCredentialLoggingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {PATH, "/admin-api/supply-chain/supplier-config/connectors/drafts",
+    @ValueSource(strings = {PATH, MOVIE_DRAFT, "/admin-api/supply-chain/supplier-config/connectors/drafts",
             "/supply-chain/supplier-config/connectors/drafts/child"})
     void nonProductionInterceptorDoesNotPrintPlaintext(String path) throws Exception {
         Logger logger = (Logger) LoggerFactory.getLogger(ApiAccessLogInterceptor.class);
@@ -100,7 +102,7 @@ class SupplierCredentialLoggingTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {PATH, "/admin-api/supply-chain/supplier-config/connectors/drafts",
+    @ValueSource(strings = {PATH, MOVIE_DRAFT, "/admin-api/supply-chain/supplier-config/connectors/drafts",
             "/supply-chain/supplier-config/connectors/drafts/child"})
     void systemFailureOmitsCredentialBodyAndExceptionTextFromErrorLog(String path) {
         ApiErrorLogCommonApi api = mock(ApiErrorLogCommonApi.class);

@@ -104,37 +104,37 @@ class ProjectListingCommandServiceTest {
     private ProjectListingCommandService service;
     private BuyerProductCommandService buyerProducts;
 
-    /** 全继承行也走模板入口，不创建标准价格身份或静态版本。 */
+    /** 无模板也能开通电影商品，仍按采购商、项目顺序取锁。 */
     @Test
-    void movieListingKeepsStaticVersionEmptyAndDelegatesInheritance() {
+    void movieListingKeepsStaticVersionEmptyAndLocksBuyerBeforeProject() {
         when(moviePricingService.isMovieSku(any())).thenReturn(true);
         when(projectMapper.selectByProjectCode(PROJECT_CODE)).thenReturn(BuyerProjectDO.builder()
                 .id(9L).projectCode(PROJECT_CODE).buyerId(5L).build());
+        when(buyerMapper.selectOneForUpdate(any(), org.mockito.ArgumentMatchers.eq(5L))).thenReturn(activeBuyer(5L));
         when(productMapper.selectByBuyerAndSku(5L, 11L)).thenReturn(BuyerProductDO.builder()
                 .id(77L).buyerId(5L).platformSkuId(11L).status(BuyerProductStatus.ACTIVE.getCode()).build());
         PlatformSkuDO movieSku = skuMapper.selectByCode("MOVIE_100");
         when(skuMapper.selectById(11L)).thenReturn(movieSku);
-        var inherited = ProjectOverrides.allInherited();
-        assertThat(service.addProducts(PROJECT_CODE, List.of(new ListingLine("MOVIE_100", null, null, null, inherited)), 1L))
+        assertThat(service.addProducts(PROJECT_CODE, List.of(follow("MOVIE_100")), 1L))
                 .containsExactly(LISTING_CODE);
         assertThat(storedListing.getCurrentVersionId()).isNull();
-        var order = org.mockito.Mockito.inOrder(moviePricingService, listingMapper);
-        order.verify(moviePricingService).requireBuyerTemplate(5L, 101L);
+        var order = org.mockito.Mockito.inOrder(buyerMapper, projectMapper, listingMapper);
+        order.verify(buyerMapper).selectOneForUpdate(any(), org.mockito.ArgumentMatchers.eq(5L));
+        order.verify(projectMapper).selectByProjectCodeForUpdate(PROJECT_CODE);
         order.verify(listingMapper).insert(any(ProjectListingDO.class));
-        order.verify(moviePricingService).onProjectProductSelected(org.mockito.ArgumentMatchers.eq(9L), any(),
-                org.mockito.ArgumentMatchers.eq(inherited), org.mockito.ArgumentMatchers.eq(1L));
         verify(listingVersionMapper, never()).insert(any(ProjectListingVersionDO.class));
         verify(projectPricingMapper, never()).insert(any(ProjectSkuPricingDO.class));
         verify(eventPublisher, never()).publishEvent(any(Object.class));
         verify(genericPricingService, never()).saveProject(any(), any(), any(), any());
     }
 
-    /** 采购商模板锁等待期间归属变化时，不能以旧采购商模板写入项目选品。 */
+    /** 等待采购商锁期间项目归属变化，整批选品终止。 */
     @Test
     void movieListingRejectsBuyerChangedBetweenProjectReads() {
         when(moviePricingService.isMovieSku(any())).thenReturn(true);
         when(projectMapper.selectByProjectCode(PROJECT_CODE)).thenReturn(BuyerProjectDO.builder()
                 .id(9L).projectCode(PROJECT_CODE).buyerId(6L).build());
+        when(buyerMapper.selectOneForUpdate(any(), org.mockito.ArgumentMatchers.eq(6L))).thenReturn(activeBuyer(6L));
 
         assertThatThrownBy(() -> service.addProducts(PROJECT_CODE, List.of(follow("MOVIE_100")), 1L))
                 .isInstanceOfSatisfying(ServiceException.class, error -> assertThat(error.getCode())
@@ -142,6 +142,11 @@ class ProjectListingCommandServiceTest {
 
         verify(listingMapper, never()).insert(any(ProjectListingDO.class));
         verify(genericPricingService, never()).lockPlatformPricingByCodes(any());
+    }
+
+    /** 行锁查询返回的有效采购商。 */
+    private static BuyerDO activeBuyer(Long id) {
+        return BuyerDO.builder().id(id).status(com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus.ACTIVE.getCode()).build();
     }
     private ProjectListingDO storedListing;
     private ProjectListingVersionDO version1;
@@ -171,7 +176,8 @@ class ProjectListingCommandServiceTest {
                 .id(1L).listingId(80L).pricingStatus(PricingStatus.UNPRICED.name()).build());
         when(businessNoGenerator.next(BusinessNoPrefixes.PLT)).thenReturn(LISTING_CODE);
         when(projectMapper.selectByProjectCodeForUpdate(PROJECT_CODE)).thenReturn(BuyerProjectDO.builder()
-                .id(9L).projectCode(PROJECT_CODE).buyerId(5L).build());
+                .id(9L).projectCode(PROJECT_CODE).buyerId(5L)
+                .status(com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus.ACTIVE.getCode()).build());
         when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
                 .id(11L).spuId(101L).skuCode("MOVIE_100").status(CatalogEntityStatus.ACTIVE.getCode()).build());
         when(spuMapper.selectById(101L)).thenReturn(PlatformSpuDO.builder()

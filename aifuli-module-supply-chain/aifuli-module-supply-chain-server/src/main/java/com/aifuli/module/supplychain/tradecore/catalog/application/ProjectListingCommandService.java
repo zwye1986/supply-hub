@@ -14,6 +14,8 @@ import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMappe
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.ProjectListingStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingPriceSource.PriceBasis;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
@@ -41,8 +43,11 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_SCOPE_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SETTLEMENT_PRICE_MISSING;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_LISTING_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_NOT_FOUND;
@@ -74,7 +79,7 @@ public class ProjectListingCommandService {
     private final BusinessNoGenerator businessNoGenerator;
     private final SettlementPriceResolver settlementPriceResolver;
     private final GenericBatchPricingService genericPricingService;
-    /** 电影项目仅保存选品身份和模板，见电影定价设计§7。 */
+    /** 电影商品通过真实 SPU 类型隔离，选品与模板各自管理。 */
     private final com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService moviePricingService;
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
@@ -84,20 +89,24 @@ public class ProjectListingCommandService {
         if (lines == null || lines.isEmpty()) {
             throw new IllegalArgumentException("At least one SKU is required");
         }
-        // 电影模板按采购商行锁串行化，电影批次不得先持有项目行锁。
+        // 含电影的批次先锁采购商，再锁项目与整批标品根；见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#44-本地事务与并发防死锁锁序规范。
         List<PlatformSkuDO> movieSkus = lines.stream().map(ListingLine::platformSkuCode)
                 .filter(java.util.Objects::nonNull).map(String::trim).map(skuMapper::selectByCode)
                 .filter(java.util.Objects::nonNull).filter(moviePricingService::isMovieSku).toList();
         BuyerProjectDO project = movieSkus.isEmpty() ? requireProjectForUpdate(projectCode) : requireProject(projectCode);
-        // 先锁采购商模板，再锁项目，最后才可进入标准根锁；行内 saveProject 重入已持有的项目锁。
-        for (PlatformSkuDO movieSku : movieSkus) {
-            moviePricingService.requireBuyerTemplate(project.getBuyerId(), movieSku.getSpuId());
-        }
         if (!movieSkus.isEmpty()) {
-            // 锁前读仅定位采购商；锁后必须核验归属未变，防止拿旧采购商模板替新采购商开通电影。
+            Long buyerId = project.getBuyerId();
+            BuyerDO buyer = buyerId == null ? null : buyerMapper.selectOneForUpdate(BuyerDO::getId, buyerId);
+            if (buyer == null || !Objects.equals(buyer.getStatus(), BuyerStatus.ACTIVE.getCode())) {
+                throw exception(MOVIE_PRICING_SCOPE_INVALID);
+            }
+            // 项目锁内重读采购商，避免用锁前归属为另一采购商开通电影。
             BuyerProjectDO lockedProject = requireProjectForUpdate(projectCode);
-            if (!java.util.Objects.equals(project.getBuyerId(), lockedProject.getBuyerId())) {
+            if (!Objects.equals(buyerId, lockedProject.getBuyerId())) {
                 throw exception(PROJECT_NOT_FOUND);
+            }
+            if (!Objects.equals(lockedProject.getStatus(), BuyerProjectStatus.ACTIVE.getCode())) {
+                throw exception(MOVIE_PRICING_SCOPE_INVALID);
             }
             project = lockedProject;
         }
@@ -211,10 +220,10 @@ public class ProjectListingCommandService {
         BuyerProductDO product = requireLiveBuyerProduct(project.getBuyerId(), line.platformSkuCode());
         PlatformSkuDO sku = skuMapper.selectById(product.getPlatformSkuId());
         if (moviePricingService.isMovieSku(sku)) {
-            if (line.l3AdjustMode() != null && line.l3AdjustMode() != L3AdjustMode.FOLLOW_L2) {
-                throw exception(com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE);
+            if (line.pricingOverrides() != null || (line.l3AdjustMode() != null && line.l3AdjustMode() != L3AdjustMode.FOLLOW_L2)) {
+                throw exception(MOVIE_PRICING_USE_TEMPLATE);
             }
-            return selectMovieListing(project, product, sku, line.pricingOverrides(), operatorId, now);
+            return selectMovieListing(project, product, operatorId, now);
         }
         L3AdjustMode mode = line.l3AdjustMode() == null ? L3AdjustMode.FOLLOW_L2 : line.l3AdjustMode();
         ProjectListingDO existing = listingMapper.selectByProjectAndBuyerProduct(project.getId(), product.getId());
@@ -275,9 +284,8 @@ public class ProjectListingCommandService {
         return code;
     }
 
-    /** 电影身份不发布静态金额版本，继承是否建立专属由模板服务判断。 */
-    private String selectMovieListing(BuyerProjectDO project, BuyerProductDO product, PlatformSkuDO sku,
-                                      ProjectOverrides pricing, Long operatorId, LocalDateTime now) {
+    /** 电影选品仅新增或复活清单身份，模板版本由独立管理入口写入。 */
+    private String selectMovieListing(BuyerProjectDO project, BuyerProductDO product, Long operatorId, LocalDateTime now) {
         ProjectListingDO listing = listingMapper.selectByProjectAndBuyerProduct(project.getId(), product.getId());
         if (listing == null) {
             listing = ProjectListingDO.builder().listingCode(businessNoGenerator.next(BusinessNoPrefixes.PLT))
@@ -298,7 +306,6 @@ public class ProjectListingCommandService {
                             .set(ProjectListingDO::getUpdatedAt, now));
             if (updated != 1) throw exception(PROJECT_LISTING_NOT_FOUND);
         }
-        moviePricingService.onProjectProductSelected(project.getId(), sku, pricing, operatorId);
         return listing.getListingCode();
     }
 

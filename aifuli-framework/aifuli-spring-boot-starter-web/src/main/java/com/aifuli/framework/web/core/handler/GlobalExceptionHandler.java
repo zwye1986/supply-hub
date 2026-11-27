@@ -396,8 +396,10 @@ public class GlobalExceptionHandler {
     private CommonResult<?> handleSensitiveSystemException(HttpServletRequest req, Throwable ex, SensitivePathKind kind) {
         boolean standardOrder = kind == SensitivePathKind.STANDARD_ORDER;
         boolean huashengCallback = kind == SensitivePathKind.HUASHENG_CALLBACK;
-        if (standardOrder || kind == SensitivePathKind.SUPPLIER_CREDENTIAL || huashengCallback) { ensureNoStore(); }
+        if (standardOrder || kind == SensitivePathKind.SUPPLIER_CREDENTIAL || huashengCallback
+                || kind == SensitivePathKind.MOVIE_TEMPLATE) { ensureNoStore(); }
         if (isParameterFailure(ex)) {
+            if (kind == SensitivePathKind.MOVIE_TEMPLATE) { return safeMovieTemplateParameterFailure(ex); }
             if (kind == SensitivePathKind.SUPPLIER_CREDENTIAL) { return safeCredentialParameterFailure(ex); }
             if (huashengCallback) { return safeHuashengCallbackParameterFailure(ex); }
             return standardOrder ? safeStandardOrderParameterFailure(ex) : safeParameterFailure(ex);
@@ -412,6 +414,7 @@ public class GlobalExceptionHandler {
             case STANDARD_ORDER -> "[标准订单系统异常]";
             case SUPPLIER_CREDENTIAL -> "[供应商凭据系统异常]";
             case HUASHENG_CALLBACK -> "[华昇回调系统异常]";
+            case MOVIE_TEMPLATE -> "[电影模板系统异常]";
             default -> "[限频管理系统异常]";
         };
         log.error("{} types={}, traceId={}", label, SensitiveExceptionLogUtils.types(ex), TracerUtils.getTraceId());
@@ -492,7 +495,7 @@ public class GlobalExceptionHandler {
      * 普通路径不受影响。分类只认登记的精确路径，避免相似前缀误伤。
      */
     private enum SensitivePathKind {
-        STANDARD_ORDER, RECHARGE_FREQUENCY, SUPPLIER_CREDENTIAL, HUASHENG_CALLBACK, NONE
+        STANDARD_ORDER, RECHARGE_FREQUENCY, SUPPLIER_CREDENTIAL, HUASHENG_CALLBACK, MOVIE_TEMPLATE, NONE
     }
 
     /** 只保护登记的标准订单、限频管理与供应商凭据写入路径，八个进程其他路径保持原有错误契约。设计见
@@ -514,6 +517,9 @@ public class GlobalExceptionHandler {
         if (ApiAccessLogPathUtils.isHuashengCallbackPath(request.getRequestURI(), request.getContextPath())) {
             return SensitivePathKind.HUASHENG_CALLBACK;
         }
+        if (ApiAccessLogPathUtils.isMoviePricingTemplatePath(request.getRequestURI(), request.getContextPath())) {
+            return SensitivePathKind.MOVIE_TEMPLATE;
+        }
         return SensitivePathKind.NONE;
     }
 
@@ -524,6 +530,7 @@ public class GlobalExceptionHandler {
      */
     private static CommonResult<?> safeParameterFailureIfSensitive(HttpServletRequest request, Throwable ex) {
         SensitivePathKind kind = classifySensitivePath(request);
+        if (kind == SensitivePathKind.MOVIE_TEMPLATE) { return safeMovieTemplateParameterFailure(ex); }
         if (kind == SensitivePathKind.SUPPLIER_CREDENTIAL) { return safeCredentialParameterFailure(ex); }
         if (kind == SensitivePathKind.HUASHENG_CALLBACK) { return safeHuashengCallbackParameterFailure(ex); }
         if (kind == SensitivePathKind.STANDARD_ORDER) { return safeStandardOrderParameterFailure(ex); }
@@ -538,6 +545,10 @@ public class GlobalExceptionHandler {
      */
     private static CommonResult<?> safeErrorResponseIfSensitive(HttpServletRequest request, Throwable ex, ErrorCode errorCode) {
         SensitivePathKind kind = classifySensitivePath(request);
+        if (kind == SensitivePathKind.MOVIE_TEMPLATE) {
+            log.warn("[movieTemplateRequest][电影模板请求失败] code={}, type={}", errorCode.getCode(), ex.getClass().getSimpleName());
+            return CommonResult.error(errorCode);
+        }
         if (kind == SensitivePathKind.SUPPLIER_CREDENTIAL) {
             ensureNoStore();
             log.warn("[供应商凭据HTTP错误] type={}, traceId={}", ex.getClass().getSimpleName(), TracerUtils.getTraceId());
@@ -566,6 +577,11 @@ public class GlobalExceptionHandler {
      */
     private static CommonResult<?> safeBusinessRejectionIfSensitive(HttpServletRequest request, ServiceException ex) {
         SensitivePathKind kind = classifySensitivePath(request);
+        if (kind == SensitivePathKind.MOVIE_TEMPLATE) {
+            // 规则校验原因只回传给发起操作的账号，运行日志保留可关联的错误码。
+            log.warn("[movieTemplateRequest][电影模板业务拒绝] code={}", ex.getCode());
+            return CommonResult.error(ex.getCode(), ex.getMessage());
+        }
         if (kind == SensitivePathKind.SUPPLIER_CREDENTIAL) {
             ensureNoStore();
             log.warn("[供应商凭据业务拒绝] code={}, traceId={}", ex.getCode(), TracerUtils.getTraceId());
@@ -595,6 +611,12 @@ public class GlobalExceptionHandler {
         if (response != null) {
             response.setHeader("Cache-Control", "no-store");
         }
+    }
+
+    /** 绑定异常可能携带原始拒绝值，见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#t05-模板版本生命周期。 */
+    private static CommonResult<?> safeMovieTemplateParameterFailure(Throwable ex) {
+        log.warn("[movieTemplateRequest][电影模板参数错误] type={}", ex.getClass().getSimpleName());
+        return CommonResult.error(BAD_REQUEST);
     }
 
     /** 凭据参数异常可携带明文拒绝值，只保留类型和链路标识。设计见

@@ -223,7 +223,7 @@ class SupplyChainErrorMappingTest {
             "MOVIE_PRICING_AREA_NOT_FOUND,1050001198,所选座位价格区在排期分区中不存在,DO_NOT_RETRY",
             "MOVIE_PRICING_TEMPLATE_NOT_FOUND,1050001199,电影定价模板不存在,DO_NOT_RETRY",
             "MOVIE_PRICING_SCOPE_INVALID,1050001200,电影定价模板归属或服务商品不匹配,DO_NOT_RETRY",
-            "MOVIE_PRICING_VERSION_CONFLICT,1050001201,电影定价模板已变化，请刷新后重试,DO_NOT_RETRY",
+            "MOVIE_PRICING_VERSION_CONFLICT,1050001201,电影定价模板或基础公式已变化，请刷新后重试,DO_NOT_RETRY",
             "MOVIE_PRICING_RULE_INVALID,1050001202,电影定价规则不合法：{},DO_NOT_RETRY",
             "MOVIE_PRICING_USE_TEMPLATE,1050001187,电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价,DO_NOT_RETRY",
             "MOVIE_PRICING_VERSION_INVALID,1050001188,电影模板版本缺失、未发布或内容不完整,DO_NOT_RETRY",

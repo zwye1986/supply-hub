@@ -272,8 +272,8 @@ public class BuyerAdminController {
                     + "CUSTOM 为 round(L1结算分 × percent / 100) + amountCents，结果必须大于 0，否则 L2_OVERRIDE_INVALID。"
                     + "displayThresholdPercent 省略则落空；传入须为 0～100 的整数，越界同样 L2_OVERRIDE_INVALID。"
                     + "标准商品行内 pricing 省略时只关联并继承商品默认定价；传入时与关联处在同一事务，"
-                    + "缺少标准商品平台默认定价则整批回滚。电影商品省略 pricing 时只关联、尚未完成定价；"
-                    + "首次传入时须完整配置五组规则，并在同一事务生成采购商同 SPU 的电影模板，不创建标准定价或受理目录。"
+                    + "缺少标准商品平台默认定价则整批回滚。电影商品仅关联分销商品，pricing 与非 FOLLOW_TEMPLATE 调价模式均会被拒绝。"
+                    + "同 SPU 的电影模板可在模板管理中独立配置。"
                     + "编号 BPD_。已存在未移除行返回 BUYER_PRODUCT_DUPLICATE；已移除同行复活而非插入。金额单位 CNY 分。")
     public CommonResult<com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogSaveRespVO> addProducts(
             @Parameter(description = "采购商永久业务编码", example = "BYR_01ABC") @PathVariable String buyerCode,
@@ -571,7 +571,7 @@ public class BuyerAdminController {
                 example = "20")
         private Integer displayThresholdPercent;
         @Valid
-        @Schema(description = "同行保存的五组定价。标准商品省略时继承商品默认；电影商品首次配置须五组完整覆盖并生成采购商电影模板，省略则仅关联。均与选品同事务")
+        @Schema(description = "标准商品同行保存的五组定价，省略时继承商品默认；电影商品须省略此字段")
         private BuyerProductCreatePricingReqVO pricing;
     }
 

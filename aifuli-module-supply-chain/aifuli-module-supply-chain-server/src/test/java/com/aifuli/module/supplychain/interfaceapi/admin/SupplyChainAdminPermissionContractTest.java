@@ -205,12 +205,15 @@ class SupplyChainAdminPermissionContractTest {
 
     /**
      * 路由规则控制器按设计改为方法级细权限（PRD 四级范围模型，设计 §6）。
+     * 商品选项和已配置商品沿用查询权限，见 docs/superpowers/specs/2026-11-09-routing-sku-configuration-detailed-design.md#4-http-契约。
      */
     @Test
     void routingRuleMethodsUseTheirDeclaredActions() {
         assertMethodPermissions(RoutingRuleAdminController.class, Map.of(
                 "page", ROUTING_RULE_QUERY_EXPRESSION,
                 "get", ROUTING_RULE_QUERY_EXPRESSION,
+                "productOptions", ROUTING_RULE_QUERY_EXPRESSION,
+                "products", ROUTING_RULE_QUERY_EXPRESSION,
                 "create", ROUTING_RULE_CREATE_EXPRESSION,
                 "update", ROUTING_RULE_UPDATE_EXPRESSION,
                 "delete", ROUTING_RULE_DELETE_EXPRESSION,

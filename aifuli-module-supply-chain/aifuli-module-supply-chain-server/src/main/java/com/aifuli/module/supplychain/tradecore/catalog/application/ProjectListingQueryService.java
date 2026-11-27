@@ -302,6 +302,9 @@ public class ProjectListingQueryService {
                 && PriceSource.L3.name().equals(frozen.getSettlementPriceLevel());
         Long finalPriceCents = genericCovered ? pricingVersion.getDistributionPriceCents()
                 : covered ? frozen.getBuyerSettlementUnitPrice() : distPriceCents;
+        // 未发布电影模板时摘要和定价来源均为空，见详细设计的「T05 模板版本生命周期」。
+        boolean projectPriceCovered = movie ? moviePricing != null && moviePricing.projectTemplateId() != null : covered;
+        String priceSourceName = movie && moviePricing == null ? null : projectPriceCovered ? projectName : buyerName;
         // 名称与原项目专属价标记共用同一判断；不以金额是否为空、为零或相等推断来源。
         // 设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。
         return new ProjectListingListItem(
@@ -324,8 +327,8 @@ public class ProjectListingQueryService {
                 finalPriceCents,
                 covered ? PriceSource.L3.name()
                         : basis == null || basis.distributionSource() == null ? null : basis.distributionSource().name(),
-                movie ? (moviePricing.projectTemplateId() == null ? buyerName : projectName) : covered ? projectName : buyerName,
-                movie ? moviePricing.projectTemplateId() != null : covered,
+                priceSourceName,
+                projectPriceCovered,
                 savedOverrides == null ? null : ProjectPricingConfigView.from(savedOverrides),
                 sku == null ? null : sku.getTargetSchemaCode(),
                 sku == null ? null : sku.getTargetSchemaVersion(), suggestedPrice, moviePricing);
@@ -380,7 +383,7 @@ public class ProjectListingQueryService {
             @Schema(description = "履约目标封闭Schema编码") String targetSchemaCode,
             @Schema(description = "履约目标Schema版本") Integer targetSchemaVersion,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution,
-            @Schema(description = "电影实际生效模板；projectTemplateId为空表示继承采购商模板，见电影定价设计§7")
+            @Schema(description = "电影已发布的模板配置摘要；未发布时为空，projectTemplateId为空表示采购商模板")
             com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.ResolvedPricing moviePricing) {
 
         /** 保留兼容字段但不注入默认公式；前端仅展示当前项目显式覆盖规则，见管理端 API 设计 §7.2。 */

@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.application;
 
+import com.aifuli.module.supplychain.infrastructure.configuration.MoviePricingRuleEngineConfiguration;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerProductCommandService.ProductLine;
 
@@ -10,6 +11,7 @@ import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProduct
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProductMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProductStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerProductL2OverrideDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerProductL2OverrideVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerSkuPricingDO;
@@ -41,12 +43,14 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PRODUCT_DUPLICATE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PRODUCT_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PROFILE_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.L2_OVERRIDE_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_SCOPE_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SETTLEMENT_PRICE_MISSING;
 
 /**
@@ -62,7 +66,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @Slf4j
 @Service
 @RequiredArgsConstructor
-@org.springframework.context.annotation.Import(MoviePricingService.class)
+@org.springframework.context.annotation.Import({MoviePricingService.class, MoviePricingRuleEngineConfiguration.class})
 public class BuyerProductSelectionBatchTransactionalWorker {
 
     private final SupplyChainDatabaseClock databaseClock;
@@ -85,7 +89,7 @@ public class BuyerProductSelectionBatchTransactionalWorker {
     private final ProductSellabilityService productSellabilityService;
     private final GenericBatchPricingService genericPricingService;
     private final BuyerAcceptanceCatalogIdentityWriter identityWriter;
-    /** 电影选品仅写模板，见电影定价设计§7。 */
+    /** 通过真实 SPU 区分电影与标准商品，电影选品只写分销商品身份。 */
     private final MoviePricingService moviePricingService;
 
     /**
@@ -143,7 +147,12 @@ public class BuyerProductSelectionBatchTransactionalWorker {
         requireDisplayThreshold(line.displayThresholdPercent());
         PlatformSkuDO sku = requireActiveSku(line.platformSkuCode());
         boolean movie = moviePricingService.isMovieSku(sku);
-        if (movie && line.l2AdjustMode() != null && line.l2AdjustMode() != L2AdjustMode.FOLLOW_TEMPLATE) {
+        if (movie && !Objects.equals(buyer.getStatus(), BuyerStatus.ACTIVE.getCode())) {
+            throw exception(MOVIE_PRICING_SCOPE_INVALID);
+        }
+        // 电影模板独立编辑，拒绝旧的行内定价，见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#43-选品解耦与同事务基础公式写入。
+        if (movie && (line.pricingOverrides() != null
+                || (line.l2AdjustMode() != null && line.l2AdjustMode() != L2AdjustMode.FOLLOW_TEMPLATE))) {
             throw exception(MOVIE_PRICING_USE_TEMPLATE);
         }
         BuyerProductDO existing = productMapper.selectByBuyerAndSku(buyer.getId(), sku.getId());
@@ -161,7 +170,6 @@ public class BuyerProductSelectionBatchTransactionalWorker {
                 throw exception(BUYER_PRODUCT_NOT_FOUND);
             }
             if (movie) {
-                moviePricingService.onBuyerProductSelected(buyer.getId(), sku, line.pricingOverrides(), operatorId);
                 return existing.getBuyerProductCode();
             }
             applyL2Override(existing, sku, L2AdjustMode.FOLLOW_TEMPLATE, null, null, operatorId, now);
@@ -198,7 +206,6 @@ public class BuyerProductSelectionBatchTransactionalWorker {
             throw businessFailure;
         }
         if (movie) {
-            moviePricingService.onBuyerProductSelected(buyer.getId(), sku, line.pricingOverrides(), operatorId);
             return code;
         }
         applyL2Override(product, sku, mode, line.percent(), line.amountCents(), operatorId, now);

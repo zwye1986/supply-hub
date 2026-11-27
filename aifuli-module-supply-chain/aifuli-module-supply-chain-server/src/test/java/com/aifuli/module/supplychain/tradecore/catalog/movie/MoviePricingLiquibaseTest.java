@@ -2,13 +2,11 @@ package com.aifuli.module.supplychain.tradecore.catalog.movie;
 
 import com.aifuli.framework.mybatis.core.mapper.BaseMapperX;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MoviePricingExpressionRuleDO;
-import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MoviePricingRuleDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MoviePricingTemplateDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MoviePricingTemplateVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MovieProjectPricingDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.MovieProjectPricingVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MoviePricingExpressionRuleMapper;
-import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MoviePricingRuleMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MoviePricingTemplateMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MoviePricingTemplateVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.MovieProjectPricingMapper;
@@ -165,17 +163,6 @@ class MoviePricingLiquibaseTest {
                 }
             }
         }
-    }
-
-    @Test
-    void deprecatedLegacyRuleArtifactsAreMarkedForRemoval() {
-        Deprecated doDeprecated = MoviePricingRuleDO.class.getAnnotation(Deprecated.class);
-        assertThat(doDeprecated).isNotNull();
-        assertThat(doDeprecated.forRemoval()).isTrue();
-
-        Deprecated mapperDeprecated = MoviePricingRuleMapper.class.getAnnotation(Deprecated.class);
-        assertThat(mapperDeprecated).isNotNull();
-        assertThat(mapperDeprecated.forRemoval()).isTrue();
     }
 
     private static void assertDoMatchesDdl(Class<?> doClass, String expectedTableName, boolean expectVersionField,

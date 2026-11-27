@@ -321,7 +321,8 @@ public interface SupplyChainErrorCodeConstants {
     @Deprecated(forRemoval = true)
     ErrorCode MOVIE_PRICING_PARENT_REQUIRED = error(1_050_001_183, "所属采购商必须有同电影SPU的可用定价模板");
     ErrorCode MOVIE_PRICING_SCOPE_INVALID = error(1_050_001_200, "电影定价模板归属或服务商品不匹配");
-    ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_201, "电影定价模板已变化，请刷新后重试");
+    /** 电影模板与项目基础公式共用的版本冲突，见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#42-核心封闭枚举与错误码目录。 */
+    ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_201, "电影定价模板或基础公式已变化，请刷新后重试");
     ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_202, "电影定价规则不合法：{}");
     ErrorCode MOVIE_PRICING_USE_TEMPLATE = error(1_050_001_187, "电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价");
     ErrorCode MOVIE_PRICING_VERSION_INVALID = error(1_050_001_188, "电影模板版本缺失、未发布或内容不完整");

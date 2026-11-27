@@ -72,6 +72,8 @@ class SupplierCredentialAccessLogTest {
     @ParameterizedTest
     @ValueSource(strings = {"/admin-api/supply-chain/supplier-config/connectors/drafts",
             "/supply-chain/supplier-config/connectors/drafts/child",
+            "/admin-api/supply-chain/movie/pricing/templates/drafts",
+            "/admin-api/supply-chain/movie/pricing/templates/MPT_1/versions/1",
             "/admin-api/supply-chain/orders/entry/projects/PRJ_1",
             "/supply-chain/orders/entry/projects/PRJ_1"})
     void draftExtraConfigBodyResponseQueryAndFailureNeverEnterGatewayLogs(String path) {
@@ -183,6 +185,8 @@ class SupplierCredentialAccessLogTest {
             "/ordinary,405,WARN,false",
             "/open-api/supply-chain/project/v2/orders,404,WARN,false",
             "/callbacks/suppliers/huasheng/101,404,WARN,false",
+            "/admin-api/supply-chain/movie/pricing/templates/drafts,404,WARN,false",
+            "/admin-api/supply-chain/movie/pricing/templates/drafts,503,ERROR,false",
             "/ordinary,503,ERROR,false",
             "/open-api/supply-chain/project/v2/orders,503,ERROR,false",
             "/callbacks/suppliers/huasheng/101,503,ERROR,false"
@@ -195,7 +199,8 @@ class SupplierCredentialAccessLogTest {
         appender.start(); logger.addAppender(appender);
         try {
             boolean protectedPath = AccessLogSanitizeUtils.isStandardOrdersPath(path)
-                    || AccessLogSanitizeUtils.isHuashengCallbackPath(path);
+                    || AccessLogSanitizeUtils.isHuashengCallbackPath(path)
+                    || com.aifuli.framework.common.util.http.ApiAccessLogPathUtils.isMoviePricingTemplatePath(path, "");
             var exchange = MockServerWebExchange.from(MockServerHttpRequest.post(
                     path + (protectedPath ? "?token=" + SECRET : "")).header("trace-id", "status-failure"));
             var failure = staticResource

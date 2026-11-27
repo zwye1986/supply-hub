@@ -40,6 +40,10 @@ public final class ApiAccessLogPathUtils {
 
     private static final String HUASHENG_CALLBACK_PATH_SLASH = HUASHENG_CALLBACK_PATH + "/";
 
+    /** 电影模板列表、草稿、发布与历史回显共用的管理端根路径。 */
+    private static final String MOVIE_PRICING_TEMPLATES = "/supply-chain/movie/pricing/templates";
+    private static final String ADMIN_MOVIE_PRICING_TEMPLATES = "/admin-api" + MOVIE_PRICING_TEMPLATES;
+
     /** 限频管理路径前缀（无 admin-api 前缀）；供敏感平台前缀数组与限频判断方法共用，避免字面量漂移。 */
     private static final String RECHARGE_FREQUENCY_PATH = "/supply-chain/recharge-frequency/";
 
@@ -100,6 +104,21 @@ public final class ApiAccessLogPathUtils {
     }
 
     /**
+     * 电影模板授权请求及响应可含完整规则。Servlet 与网关按同一个完整路径段省略正文。
+     * 见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#t05-模板版本生命周期。
+     */
+    public static boolean isMoviePricingTemplatePath(String requestUri, String contextPath) {
+        if (requestUri == null) { return false; }
+        return matchesMoviePricingTemplatePath(stripLeadingContextPath(requestUri, contextPath));
+    }
+
+    /** 已剥离部署上下文的路径须匹配模板根或其子路径。 */
+    private static boolean matchesMoviePricingTemplatePath(String path) {
+        return path.equals(MOVIE_PRICING_TEMPLATES) || path.startsWith(MOVIE_PRICING_TEMPLATES + "/")
+                || path.equals(ADMIN_MOVIE_PRICING_TEMPLATES) || path.startsWith(ADMIN_MOVIE_PRICING_TEMPLATES + "/");
+    }
+
+    /**
      * 判断请求路径是否可能携带短信验证码、平台签名、项目应用凭据或受保护业务正文。
      *
      * <p>供应链项目应用认证会在 Filter 读取正文后继续进入通用访问日志拦截器，因此四组受保护路径必须
@@ -131,7 +150,7 @@ public final class ApiAccessLogPathUtils {
         String path = stripLeadingContextPath(requestUri, contextPath);
         // 标准订单路径精确保留根与子路径，排除 orders-other 等相似前缀
         if (matchesStandardOrdersPath(path) || isSupplierCredentialWritePath(requestUri, contextPath)
-                || matchesHuashengCallbackPath(path)) {
+                || matchesHuashengCallbackPath(path) || matchesMoviePricingTemplatePath(path)) {
             return true;
         }
         for (String prefix : SENSITIVE_PLATFORM_PATH_PREFIXES) {
@@ -165,7 +184,7 @@ public final class ApiAccessLogPathUtils {
         String path = stripLeadingContextPath(requestUri, contextPath);
         return matchesStandardOrdersPath(path) || matchesRechargeFrequencyAdminPath(path)
                 || isSupplierCredentialWritePath(requestUri, contextPath)
-                || matchesHuashengCallbackPath(path);
+                || matchesHuashengCallbackPath(path) || matchesMoviePricingTemplatePath(path);
     }
 
     /**

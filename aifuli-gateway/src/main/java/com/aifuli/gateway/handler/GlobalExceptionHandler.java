@@ -1,6 +1,7 @@
 package com.aifuli.gateway.handler;
 
 import com.aifuli.framework.common.pojo.CommonResult;
+import com.aifuli.framework.common.util.http.ApiAccessLogPathUtils;
 import com.aifuli.gateway.filter.logging.AccessLogSanitizeUtils;
 import com.aifuli.gateway.filter.tracing.TraceWebFilter;
 import com.aifuli.gateway.util.WebFrameworkUtils;
@@ -48,9 +49,7 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
         }
 
         String rawPath = exchange.getRequest().getURI().getRawPath();
-        boolean standardOrder = AccessLogSanitizeUtils.isStandardOrdersPath(rawPath);
-        boolean huashengCallback = AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath);
-        if (standardOrder || huashengCallback) {
+        if (protectedErrorPath(rawPath) != null) {
             response.getHeaders().set("Cache-Control", "no-store");
         }
 
@@ -73,27 +72,17 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
                                                            ResponseStatusException ex) {
         ServerHttpRequest request = exchange.getRequest();
         String rawPath = request.getURI().getRawPath();
+        String safePath = protectedErrorPath(rawPath);
         if (ex.getStatusCode().is4xxClientError()) {
-            boolean huashengCallback = AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath);
-            boolean standardOrder = AccessLogSanitizeUtils.isStandardOrdersPath(rawPath);
-            String uri = huashengCallback ? AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath)
-                    : standardOrder ? AccessLogSanitizeUtils.safeStandardOrderUrl(rawPath)
-                    : request.getURI().toString();
+            String uri = safePath != null ? safePath : request.getURI().toString();
             log.warn("[responseStatusExceptionHandler][请求被拒绝] uri={}, method={}, status={}",
                     uri, request.getMethod(), ex.getStatusCode());
             return CommonResult.error(ex.getStatusCode().value(),
-                    huashengCallback || standardOrder ? "请求失败" : ex.getReason());
+                    safePath != null ? "请求失败" : ex.getReason());
         }
-        if (AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath)) {
+        if (safePath != null) {
             log.error("[responseStatusExceptionHandler][safeUri({}/{}) status({}) 发生异常]",
-                    AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath),
-                    request.getMethod(), ex.getStatusCode());
-            return CommonResult.error(ex.getStatusCode().value(), "请求失败");
-        }
-        if (AccessLogSanitizeUtils.isStandardOrdersPath(rawPath)) {
-            log.error("[responseStatusExceptionHandler][safeUri({}/{}) status({}) 发生异常]",
-                    AccessLogSanitizeUtils.safeStandardOrderUrl(rawPath),
-                    request.getMethod(), ex.getStatusCode());
+                    safePath, request.getMethod(), ex.getStatusCode());
             return CommonResult.error(ex.getStatusCode().value(), "请求失败");
         }
         log.error("[responseStatusExceptionHandler][系统请求失败] uri={}, method={}, status={}",
@@ -109,21 +98,26 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
                                                    Throwable ex) {
         ServerHttpRequest request = exchange.getRequest();
         String rawPath = request.getURI().getRawPath();
-        if (AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath)) {
+        String safePath = protectedErrorPath(rawPath);
+        if (safePath != null) {
             log.error("[defaultExceptionHandler][safeUri({}/{}) 发生异常: {}]",
-                    AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath),
-                    request.getMethod(), ex.getClass().getSimpleName());
-            return CommonResult.error(INTERNAL_SERVER_ERROR.getCode(), INTERNAL_SERVER_ERROR.getMsg());
-        }
-        if (AccessLogSanitizeUtils.isStandardOrdersPath(rawPath)) {
-            log.error("[defaultExceptionHandler][safeUri({}/{}) 发生异常: {}]",
-                    AccessLogSanitizeUtils.safeStandardOrderUrl(rawPath),
-                    request.getMethod(), ex.getClass().getSimpleName());
+                    safePath, request.getMethod(), ex.getClass().getSimpleName());
             return CommonResult.error(INTERNAL_SERVER_ERROR.getCode(), INTERNAL_SERVER_ERROR.getMsg());
         }
         log.error("[defaultExceptionHandler][uri({}/{}) 发生异常]", request.getURI(), request.getMethod(), ex);
         // 返回 ERROR CommonResult
         return CommonResult.error(INTERNAL_SERVER_ERROR.getCode(), INTERNAL_SERVER_ERROR.getMsg());
+    }
+
+    /** 受保护错误仅记录操作路径。电影模板口径见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#t05-模板版本生命周期。 */
+    private static String protectedErrorPath(String rawPath) {
+        if (AccessLogSanitizeUtils.isStandardOrdersPath(rawPath)) {
+            return AccessLogSanitizeUtils.safeStandardOrderUrl(rawPath);
+        }
+        if (AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath)) {
+            return AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath);
+        }
+        return ApiAccessLogPathUtils.isMoviePricingTemplatePath(rawPath, "") ? rawPath : null;
     }
 
 }

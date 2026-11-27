@@ -431,10 +431,20 @@ flowchart LR
 
 | 写入口 | 严格加锁顺序 | 并发与防死锁不变量 |
 | --- | --- | --- |
-| 模板草稿/发布（`T05`） | `Buyer 行锁` →（发布时）`Template FOR UPDATE` | `BUYER` 与 `PROJECT` 模板统一按所属采购商行锁串行化，**绝不反向锁 Project 或 Listing**；发布前先取锁再 `FOR UPDATE` 重读防 MyBatis 一级缓存脏读 |
+| 模板草稿/发布（`T05`） | `Buyer` → 项目作用域的 `Project` → 按 SKU 主键升序逐候选验证（项目先锁有效 `ProjectListing`，再锁 `BuyerProduct`）→ `Template` | 表达式编译和税率查询在取锁前完成。项目行锁与项目停用、项目选品下架共用；选品状态取当前读，与现有下单准入的清单、分销商品锁序一致。写事务持有准入锁直至提交，发布按模板主键当前读复核身份与乐观锁。 |
 | 项目基础公式独立写入（`T06`） | `Project 行锁` → `ProjectListing 行锁` → `MovieProjectPricing 行锁` | 与标品路径同向，**绝不申请 Buyer 锁或 Template 锁**；校验 `expectedVersion` 防并发覆盖 |
 | 采购商混合选品（标品 + 电影） | `Buyer 行锁` →（仅非电影 SKU）`PlatformSkuPricing 根锁` | 保持原标品锁序，电影行不触碰 `PlatformSkuPricing` 锁与模板写操作 |
 | 项目选品批次含电影（可混标品、可带 `movieBasePricing`） | `Buyer 行锁` → `Project 行锁` → 整批标品 `PlatformSkuPricing` 根锁 → `Listing 行锁` → 有基础公式时 `MovieProjectPricing 行锁` | 锁前只读项目以定位采购商；先锁采购商，再锁项目并重读所属采购商，复核分销商品仍有效、归属与 SKU 匹配后写入。归属已变或失效即整批回滚。移除模板存在性检查，保留采购商行锁；纯标品批次继续沿用原项目选品锁序。 |
+
+#### T05 模板版本生命周期
+
+- 首次保存要求 `expectedVersion` 和 `draftVersionId` 为空。已有模板的每次草稿保存及发布均须匹配身份行的 `version`，成功后递增。省略 `draftVersionId` 时按模板内最大版本号加一新建草稿；指定时全量替换同模板草稿规则，保留草稿版本号。项目与采购商的模板分别按作用域及电影 SPU 建立，项目可直接配置专属模板。
+- 保存以请求为输入，发布以预读草稿为输入。校验完整版本条数、AST、唯一性、末位兜底和附属配置，并取启用字典的税率标签。发布从草稿原稿重新编译 VISUAL 三式，EXPRESSION 保留录入文本。写入取得采购商锁后校验活跃归属与有效选品；发布再按模板主键当前读复核 `expectedVersion`。草稿的每次写入都推进模板身份版本，并发修改或发布使预读结果失效并返回版本冲突。原草稿 ID、固化规则、状态、审计和指针在同一事务提交。
+- 模板列表、详情、显式版本和按归属读取校验采购商、项目及电影 SPU 的存在与归属。项目或采购商停用、选品移除后仍可查询配置档案。显式版本 ID 必须属于该模板；省略时读取该作用域的当前发布指针。独立读取在同一个一致性读事务内取得版本和规则。项目商品分页回显已存的发布模板摘要，未发布时摘要为空。可出价资格由各自的实时定价入口判断。
+- 草稿名称和规则的准备校验共享错误优先级。归属、选品、草稿状态和乐观锁确认后，才向调用方返回准备阶段的业务错误。名称超过 255 个 Unicode 码点且版本过期时返回 `1050001201`，版本匹配时返回 `1050001202`。附属字段的 T04 领域校验错误保留具体中文原因。未知字段和标量类型错误使用固定提示。
+- 若下架先提交，写入口在取得项目锁后重新检查全部同 SPU 候选，最后一个有效选品已移除时返回 `1050001189`。若模板写入先取得准入锁，下架等待写入提交。档案查询和生效摘要沿用普通读。
+- 编排层在实际事务提交后发出 `[saveDraft]`、`[publishByCode]` 业务日志，记录模板编码、版本 ID、版本号、规则数、操作人、状态及耗时。业务字段沿用现有日志消息协议，规则正文只进入配置存储及相应授权查询。参见[全系统日志规范 §3.2](2026-10-04-logging-standardization-spec.md#32-业务事件business)。
+- 管理端 `/supply-chain/movie/pricing/templates` 根及其子路径的请求或响应可携带完整规则。Servlet 访问审计、非生产请求日志和网关共用路径段匹配，省略请求参数与请求、响应正文，保留操作、结果码和链路关联。系统异常审计仅记录异常类型及调用位置。支持管理端前缀和 Servlet 部署上下文，保留已有 HTTP 业务码及校验原因。
 
 ---
 
@@ -555,6 +565,8 @@ flowchart LR
 | `POST /preview` | `MOVIE_PRICING_QUERY_EXPRESSION` | 调整 | 多分区试算（`ExplainMode.TRACE`），校验模拟输入并转元进入三域引擎，成功返回 `artifact` + `explanation`，执行失败返回 §6.1 业务错误；不写库 |
 | ~~`PUT /buyers/{buyerCode}/spus/{spuId}/national`~~ | — | **直接删除** | 旧全国快捷入口，已废止 |
 | ~~`PUT /projects/{projectCode}/spus/{spuId}/national`~~ | — | **直接删除** | 旧全国快捷入口，已废止 |
+
+**T05 接线范围。** 模板列表、详情、指定版本、草稿保存与发布接入新版规则。原区域表已移除，旧 `/national` 和旧单区 `/preview` 随模板服务切换下线，新 `/preview` 由 `T10` 接入。采购商及项目选品同步解除旧模板写入和采购商模板前置，电影行提交旧 `pricing` 仍按 §4.3 拒绝。项目选品携带基础公式、完整项目定价状态、因子目录及多区试算分别按后续任务接入。模板配置 JSON 由专用严格解码器读取，表达式和条件文本保持原值，管理端按文本显示。
 
 **因子目录 `GET /factors`。** 无请求参数，返回 `CommonResult<List<FactorView>>`。完整返回 §3.3 的 18 项，按注册展示顺序；`code/name/type/scope/nullable/unit/operators/control/lookupType/enumValues` 全量返回（共 10 个固定键）。无单位为 `null`，非远程选择控件的 `lookupType` 为 `null`，无固定枚举为 `[]`。类型为 `STRING`、`LONG`、`DECIMAL`、`BOOLEAN`。控件类型封闭为四项：`TEXT`（单行文本）、`NUMBER`（按目录类型精确数值输入）、`SELECT`（静态闭合字典，使用有类型的 `value/label`）、`REMOTE_SELECT`（远程搜索/选择器，通过非空 `lookupType` 指示数据源类型，`enumValues` 恒为 `[]`）。电影场景下四个编码因子的映射固定为：`platformSkuCode` → `MOVIE_SKU`、`cityCode` → `CITY`、`cinemaCode` → `CINEMA`、`filmCode` → `FILM`；`IN / NOT_IN` 运算符下远程选择器支持多选并最终提交标准业务编码数组（1..50 项）。布尔及星期使用 `SELECT` 闭合字典；行政区、影片类型、制式与影厅名称保留 `TEXT` 原文输入；价格专用项的 `operators=[]`、`lookupType=null`，不能在条件选择器中出现。
 
@@ -843,6 +855,8 @@ flowchart LR
   }
 }
 ```
+
+<a id="movie-pricing-example-a2"></a>
 
 #### A-2. 保存并发布项目专属模板草稿（满 2 张 `BJ_MULTI_TICKET`）
 
@@ -1968,7 +1982,7 @@ flowchart LR
 
 | 所属文件 | 待删除项 | 对应清理任务 |
 | --- | --- | --- |
-| `interfaceapi/admin/MoviePricingAdminController.java` | `saveBuyerNational`（`PUT /buyers/{buyerCode}/spus/{spuId}/national`）、`saveProjectNational`（`PUT /projects/{projectCode}/spus/{spuId}/national`）、`NationalRequest`、旧区域版 `RuleRequest` | `T10` |
+| `interfaceapi/admin/MoviePricingAdminController.java` | `saveBuyerNational`（`PUT /buyers/{buyerCode}/spus/{spuId}/national`）、`saveProjectNational`（`PUT /projects/{projectCode}/spus/{spuId}/national`）、`NationalRequest`、旧区域版 `RuleRequest`、旧单区 `/preview` | `T05` 切换时删除，`T10` 接入新的多区试算 |
 | `tradecore/catalog/movie/MoviePricingService.java` | `onBuyerProductSelected`、`onProjectProductSelected`、`requireBuyerTemplate`、`requireParent`、`publishNational`、`publishNationalLocked`、`publishBuyerNational`、`publishProjectNational`、首次项目草稿自动复制采购商城市逻辑、`national()`、旧区域规则读写 | `T05` / `T08` |
 | `tradecore/catalog/movie/MoviePricingModels.java` | `RegionType`、`RegionRule`、`NationalCommand`、旧强绑定全国配置的 `ResolvedPricing` 与单区 `PreviewCommand/PreviewResult` | `T05` / `T10` |
 | `tradecore/catalog/dal/dataobject/MoviePricingRuleDO.java` | 标废弃后整文件删除（旧区域规则已从 `073` 移除，因 `MoviePricingService` 在 `T05` 切换前仍依赖，先标 `@Deprecated(forRemoval = true)`） | `T02 标废弃 / T05 物理删除` |

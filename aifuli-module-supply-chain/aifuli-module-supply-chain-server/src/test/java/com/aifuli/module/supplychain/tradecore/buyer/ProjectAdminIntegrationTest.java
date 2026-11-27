@@ -58,7 +58,6 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectListingV
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
-import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.Scope;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CategoryVisibility;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
@@ -424,14 +423,6 @@ class ProjectAdminIntegrationTest {
         var movieProduct = BuyerProductDO.builder().buyerProductCode("BPD_MIXED_LOCK").buyerId(buyer.getId())
                 .platformSkuId(movieSku.getId()).status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(BuyerProductMapper.class).insert(movieProduct);
-        var movieConfig = new PricingConfig(directMarket(), directMarket(),
-                new ServiceFeeRule(BigDecimal.ONE, FixedOperator.ADD, BigDecimal.ZERO, true, null),
-                new HideRule(null, null), new TaxMetadata(false, "NON_TAXABLE", "不征税"));
-        var movieOverrides = new GenericBatchPricingService.ProjectOverrides(false, movieConfig.distributionRule(),
-                false, movieConfig.salesRule(), false, movieConfig.serviceFeeRule(), false, movieConfig.hideRule(),
-                false, movieConfig.taxMetadata());
-        moviePricing.onBuyerProductSelected(buyer.getId(), movieSku, movieOverrides, 1L);
-        var parentPricing = moviePricing.findBuyerPricing(buyer.getId(), movieSpu.getId());
         String projectCode = context.getBean(ProjectAdminCommandService.class).create(new CreateProjectCommand(
                 "混合并发项目", buyerCode, "WELFARE", null, null, null, "电影与标品并发锁序", "ACTIVE", 1L));
         var standardRule = new FormulaRule(PriceMode.CUSTOM, PriceBase.MARKET_PRICE,
@@ -459,7 +450,7 @@ class ProjectAdminIntegrationTest {
                 gate.mixedThread.set(true);
                 try {
                     return listings.addProducts(projectCode, List.of(
-                            new ListingLine(movieSku.getSkuCode(), null, null, null, movieOverrides),
+                            new ListingLine(movieSku.getSkuCode(), null, null, null),
                             new ListingLine(standardLine.platformSkuCode(), null, null, null, standardOverrides)), 1L);
                 } finally {
                     gate.mixedThread.remove();
@@ -489,13 +480,9 @@ class ProjectAdminIntegrationTest {
             assertThat(listingVersions.selectByListingId(movieListing.getId())).isEmpty();
             assertThat(context.getBean(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingMapper.class)
                     .selectByListingId(movieListing.getId())).isNull();
-            var projectPricing = moviePricing.resolveProjectPricing(movieListing.getProjectId(), movieSpu.getId());
-            assertThat(projectPricing.projectTemplateId()).isNotNull();
-            assertThat(projectPricing.template().scope()).isEqualTo(Scope.PROJECT);
-            assertThat(projectPricing.template().buyerId()).isEqualTo(buyer.getId());
-            assertThat(projectPricing.nationalConfig().distributionRule()).isEqualTo(movieConfig.distributionRule());
-            assertThat(moviePricing.findBuyerPricing(buyer.getId(), movieSpu.getId()).templateVersionId())
-                    .isEqualTo(parentPricing.templateVersionId());
+            // 混合批次可开通无模板电影，标品仍按原锁序及金额版本策略提交。
+            assertThat(moviePricing.resolveProjectPricing(movieListing.getProjectId(), movieSpu.getId())).isNull();
+            assertThat(moviePricing.findBuyerPricing(buyer.getId(), movieSpu.getId())).isNull();
         } finally {
             gate.mixedProjectRequested.countDown();
             executor.shutdownNow();

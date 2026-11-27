@@ -282,8 +282,8 @@ public class ProjectAdminController {
     @PreAuthorize(PROJECT_UPDATE_EXPRESSION)
     @Operation(summary = "从分销商品发布到项目目录",
             description = "SKU 必须已是所属 Buyer 的未移除分销商品。默认 l3AdjustMode=FOLLOW_L2。"
-                    + "标准商品行内 pricing 同事务保存项目综合定价；省略则全继承。电影商品须先有同 SPU 采购商有效模板，"
-                    + "省略 pricing 或全部继承不创建专属绑定；首次显式覆盖复制采购商完整电影模板后独立生效，不写静态结算版本。编号 PLT_。金额单位 CNY 分。")
+                    + "标准商品行内 pricing 同事务保存项目综合定价；省略则全继承。"
+                    + "电影商品可直接开通，专属模板可独立配置，提交旧 pricing 或非 FOLLOW_L2 调价模式会被拒绝。编号 PLT_。金额单位 CNY 分。")
     public CommonResult<com.aifuli.module.supplychain.tradecore.catalog.application.BuyerSelectionCatalogSaveRespVO> addProducts(@PathVariable String projectCode,
                                                     @Valid @RequestBody AddProjectProductsReqVO request) {
         List<ListingLine> lines = request.getItems().stream()
@@ -462,7 +462,7 @@ public class ProjectAdminController {
         @Schema(description = "CUSTOM时加减的CNY分")
         private Long amountCents;
         @Valid
-        @Schema(description = "与选品同事务的五组配置。电影省略或全继承不创建专属模板；首次显式覆盖复制上级完整电影模板后修改全国规则，保留城市；已有专属省略不隐式解绑")
+        @Schema(description = "与选品同事务保存的标准商品五组配置，电影商品须省略此字段")
         private BuyerProductCreatePricingReqVO pricing;
     }
 

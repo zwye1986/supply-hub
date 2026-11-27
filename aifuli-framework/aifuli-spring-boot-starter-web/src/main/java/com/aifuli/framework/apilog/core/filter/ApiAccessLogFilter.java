@@ -141,8 +141,10 @@ public class ApiAccessLogFilter extends ApiRequestFilter {
                 .setUserType(WebFrameworkUtils.getLoginUserType(request));
         // 设置访问结果
         CommonResult<?> result = WebFrameworkUtils.getCommonResult(request);
+        // 规则校验原因可含运营录入的片段。授权响应保留原文，访问审计只记录结果码。
+        boolean movieTemplate = ApiAccessLogPathUtils.isMoviePricingTemplatePath(request.getRequestURI(), request.getContextPath());
         if (result != null) {
-            accessLog.setResultCode(result.getCode()).setResultMsg(result.getMsg());
+            accessLog.setResultCode(result.getCode()).setResultMsg(movieTemplate ? "" : result.getMsg());
         } else if (ex != null) {
             accessLog.setResultCode(GlobalErrorCodeConstants.INTERNAL_SERVER_ERROR.getCode())
                     .setResultMsg(isSensitiveProtectionRequest(request) ? SensitiveExceptionLogUtils.types(ex) : ExceptionUtil.getRootCauseMessage(ex));
@@ -175,7 +177,7 @@ public class ApiAccessLogFilter extends ApiRequestFilter {
         // 华昇回调响应正文及异常亦禁止记录。
         // 设计见 docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#83-安全与日志影响。
         Boolean responseEnable = (standardOrder || ApiAccessLogPathUtils.isSupplierCredentialWritePath(
-                request.getRequestURI(), request.getContextPath()) || huashengCallback) ? Boolean.FALSE
+                request.getRequestURI(), request.getContextPath()) || huashengCallback || movieTemplate) ? Boolean.FALSE
                 : accessLogAnnotation != null ? accessLogAnnotation.responseEnable() : Boolean.FALSE;
         if (BooleanUtil.isTrue(responseEnable)) { // 默认不记录，默认强制要求 true
             accessLog.setResponseBody(sanitizeJson(result, sanitizeKeys));

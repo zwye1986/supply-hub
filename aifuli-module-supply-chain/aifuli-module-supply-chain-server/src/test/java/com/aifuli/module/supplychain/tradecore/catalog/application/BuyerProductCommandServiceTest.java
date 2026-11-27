@@ -41,6 +41,7 @@ import java.time.LocalDateTime;
 
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PRODUCT_DUPLICATE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.L2_OVERRIDE_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PLATFORM_SETTLEMENT_PRICE_MISSING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -92,7 +93,8 @@ class BuyerProductCommandServiceTest {
                         new ProductSellabilityService(skuMapper, spuMapper), genericPricingService,
                         mock(BuyerAcceptanceCatalogIdentityWriter.class), moviePricingService), mock(BuyerAcceptanceCatalogIdentityProbe.class));
         when(buyerMapper.selectByBuyerCodeForUpdate("BYR_A")).thenReturn(
-                BuyerDO.builder().id(5L).buyerCode("BYR_A").build());
+                BuyerDO.builder().id(5L).buyerCode("BYR_A")
+                        .status(com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus.ACTIVE.getCode()).build());
         when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
                 .id(11L).spuId(101L).skuCode("MOVIE_100").faceValue(10_000L)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build());
@@ -103,15 +105,17 @@ class BuyerProductCommandServiceTest {
         when(overrideMapper.clearCurrentVersion(any(), any(), any())).thenReturn(1);
     }
 
-    /** 真实选品worker将电影交给模板，不生成通用版本或初始化事件。 */
+    /** 电影选品只维护分销商品身份，旧行内定价直接拒绝。 */
     @Test
     void movieSelectionSkipsGenericPricingAndInitialization() {
         when(moviePricingService.isMovieSku(any())).thenReturn(true);
         when(businessNoGenerator.next(BusinessNoPrefixes.BPD)).thenReturn("BPD_MOVIE");
-        var pricing = ProjectOverrides.allInherited();
-        assertThat(service.addProducts("BYR_A", List.of(new ProductLine("MOVIE_100", null, null, null, null, pricing)), 1L))
+        var oldPricing = new ProductLine("MOVIE_100", null, null, null, null, ProjectOverrides.allInherited());
+        assertThatThrownBy(() -> service.addProducts("BYR_A", List.of(oldPricing), 1L))
+                .isInstanceOfSatisfying(ServiceException.class, ex -> assertThat(ex.getCode()).isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode()));
+        verify(productMapper, never()).insert(any(BuyerProductDO.class));
+        assertThat(service.addProducts("BYR_A", List.of(follow("MOVIE_100")), 1L))
                 .containsExactly("BPD_MOVIE");
-        verify(moviePricingService).onBuyerProductSelected(eq(5L), any(), eq(pricing), eq(1L));
         verify(buyerPricingMapper, never()).insert(any(BuyerSkuPricingDO.class));
         verify(overrideVersionMapper, never()).insert(any(BuyerProductL2OverrideVersionDO.class));
         verify(eventPublisher, never()).publishEvent(any(Object.class));

@@ -6,10 +6,16 @@ import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminComma
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminCommandService.ContactLine;
 import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerCommandService;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.*;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
+import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.application.*;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.*;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.*;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.*;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.DraftCommand;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.PublishCommand;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.Scope;
+import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.*;
 import com.aifuli.module.supplychain.tradecore.account.domain.Money;
 import com.aifuli.module.supplychain.interfaceapi.admin.BuyerAdminController;
@@ -43,6 +49,8 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 /** 真实管理Controller及MySQL身份/兼容命名空间门禁；见桥接设计§13.2/§13.3。 */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class BuyerAcceptanceCatalogBridgeIntegrationTest {
+    /** 通过外部独占空库复跑完整选品链，默认沿用 Testcontainers。 */
+    private static final String EXTERNAL_JDBC_URL = System.getProperty("supply-chain.test.jdbc-url");
     private final MySQLContainer<?> mysql = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("supply_chain").withUsername("supply_chain").withPassword("supply_chain");
     private ConfigurableApplicationContext context;
@@ -53,13 +61,17 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
     private final DeterministicSqlInterceptor sqlBarrier = new DeterministicSqlInterceptor();
     @BeforeAll
     void start() {
-        mysql.start();
+        if (EXTERNAL_JDBC_URL == null) {
+            mysql.start();
+        }
         String key = Base64.getEncoder().encodeToString(new byte[32]);
         context = new SpringApplicationBuilder(Config.class).web(WebApplicationType.NONE)
                 .properties(Map.of("aifuli.supply-chain.enabled", true,
-                        "aifuli.supply-chain.datasource.url", mysql.getJdbcUrl(),
-                        "aifuli.supply-chain.datasource.username", mysql.getUsername(),
-                        "aifuli.supply-chain.datasource.password", mysql.getPassword(),
+                        "aifuli.supply-chain.datasource.url", EXTERNAL_JDBC_URL != null ? EXTERNAL_JDBC_URL : mysql.getJdbcUrl(),
+                        "aifuli.supply-chain.datasource.username", EXTERNAL_JDBC_URL != null
+                                ? System.getProperty("supply-chain.test.jdbc-username", "root") : mysql.getUsername(),
+                        "aifuli.supply-chain.datasource.password", EXTERNAL_JDBC_URL != null
+                                ? System.getProperty("supply-chain.test.jdbc-password", "") : mysql.getPassword(),
                         "aifuli.supply-chain.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver",
                         "aifuli.supply-chain.security.key-version", "test-v1",
                         "aifuli.supply-chain.security.envelope-key-base64", key,
@@ -87,16 +99,23 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
         jdbc.update("UPDATE sc_platform_sku SET status=10 WHERE sku_code='SKU_099_100'");
     }
     @AfterAll
-    void stop() { if (context != null) context.close(); mysql.stop(); }
+    void stop() {
+        if (context != null) {
+            context.close();
+        }
+        if (EXTERNAL_JDBC_URL == null && mysql.isRunning()) {
+            mysql.stop();
+        }
+    }
     @AfterEach void resetBarrier() { sqlBarrier.reset(); }
 
-    /** 真实选品事务覆盖无父拒绝、继承无专属、专属仍要求父模板和混合批次回滚。 */
+    /** 真实选品事务覆盖无模板选品、查询生效摘要及提交旧配置时的混合批次回滚。 */
     @Test
-    void movieSelectionUsesTemplatesAndRollsBackWholeMixedBatches() {
+    void movieSelectionAndTemplateWritesAreIndependent() {
         String buyerCode = newBuyer();
         var buyer = context.getBean(BuyerMapper.class).selectByBuyerCode(buyerCode);
         var sku = context.getBean(PlatformSkuMapper.class).selectByCode("SKU_099_100");
-        var movieService = context.getBean(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService.class);
+        var movieService = context.getBean(MoviePricingService.class);
         var movieLine = new BuyerProductCommandService.ProductLine("SKU_099_100", null, null, null, null, null);
         var savedMovie = context.getBean(BuyerSelectionCatalogAdminCoordinator.class)
                 .saveBuyerProducts(buyerCode, List.of(movieLine), 1L);
@@ -135,34 +154,46 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
                 .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
         context.getBean(BuyerProjectMapper.class).insert(project);
         var listings = context.getBean(ProjectListingCommandService.class);
+        var pricing = GenericBatchPricingService.ProjectOverrides.allInherited();
         assertThatThrownBy(() -> listings.addProducts(project.getProjectCode(), List.of(
-                new ProjectListingCommandService.ListingLine("SKU_001_100", null, null, null),
-                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null)), 1L))
+                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null, pricing)), 1L))
                 .isInstanceOf(ServiceException.class).extracting(e -> ((ServiceException) e).getCode())
-                .isEqualTo(MOVIE_PRICING_PARENT_REQUIRED.getCode());
+                .isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode());
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_project_listing WHERE project_id=?", Long.class, project.getId())).isZero();
 
-        var config = PlatformDefaultPricingPolicy.create();
-        var pricing = new GenericBatchPricingService.ProjectOverrides(false, config.distributionRule(), false, config.salesRule(),
-                false, config.serviceFeeRule(), false, config.hideRule(), false, config.taxMetadata());
-        selections.retire(buyerCode, movieProductCode, 1L);
-        selections.addProducts(buyerCode, List.of(new BuyerProductCommandService.ProductLine(
-                "SKU_099_100", null, null, null, null, pricing)), 1L);
+        // 先开通项目商品，再从独立模板服务发布采购商模板。
         String listingCode = listings.addProducts(project.getProjectCode(), List.of(
-                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null,
-                        GenericBatchPricingService.ProjectOverrides.allInherited())), 1L).getFirst();
+                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null)), 1L).getFirst();
         var listing = context.getBean(ProjectListingMapper.class).selectByCode(listingCode);
         assertThat(listing.getCurrentVersionId()).isNull();
         assertThat(context.getBean(ProjectSkuPricingMapper.class).selectByListingId(listing.getId())).isNull();
         assertThat(context.getBean(ProjectListingVersionMapper.class).selectByListingId(listing.getId())).isEmpty();
+        assertThat(movieService.resolveProjectPricing(project.getId(), sku.getSpuId())).isNull();
+        var listingQuery = context.getBean(ProjectListingQueryService.class);
+        var unpriced = listingQuery.page(project.getProjectCode(), List.of("MOVIE"), 1, 20).getList().getFirst();
+        assertThat(unpriced.moviePricing()).isNull();
+        assertThat(unpriced.priceSourceName()).isNull();
+        assertThat(unpriced.projectPriceCovered()).isFalse();
+        var draft = movieService.saveDraft(new DraftCommand(Scope.BUYER, buyer.getId(), null, sku.getSpuId(),
+                null, null, null, List.of()), 1L);
+        movieService.publishByCode(draft.templateCode(), new PublishCommand(draft.draftVersion().id(), draft.version()), 1L);
         var inherited = movieService.resolveProjectPricing(project.getId(), sku.getSpuId());
         assertThat(inherited.projectTemplateId()).isNull();
-        assertThat(inherited.template().scope()).isEqualTo(com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.Scope.BUYER);
-        var row = context.getBean(ProjectListingQueryService.class).page(project.getProjectCode(), List.of("MOVIE"), 1, 20).getList().getFirst();
+        assertThat(inherited.template().scope()).isEqualTo(Scope.BUYER);
+        var row = listingQuery.page(project.getProjectCode(), List.of("MOVIE"), 1, 20).getList().getFirst();
         assertThat(row.moviePricing()).isEqualTo(inherited);
         assertThat(row.finalPriceCents()).isNull();
         assertThat(context.getBean(BuyerProductQueryService.class).page(buyerCode, List.of("MOVIE"), 1, 20)
                 .getList().getFirst().moviePricing().templateVersionId()).isEqualTo(inherited.templateVersionId());
+        // 停用仅限制写入与交易资格，管理端分页仍回显已发布模板。
+        jdbc.update("UPDATE sc_buyer_project SET status=? WHERE id=?", BuyerProjectStatus.SUSPENDED.getCode(), project.getId());
+        assertThat(listingQuery.page(project.getProjectCode(), List.of("MOVIE"), 1, 20).getList().getFirst().moviePricing())
+                .isEqualTo(inherited);
+        jdbc.update("UPDATE sc_buyer_project SET status=? WHERE id=?", BuyerProjectStatus.ACTIVE.getCode(), project.getId());
+        jdbc.update("UPDATE sc_buyer SET status=? WHERE id=?", BuyerStatus.SUSPENDED.getCode(), buyer.getId());
+        assertThat(listingQuery.page(project.getProjectCode(), List.of("MOVIE"), 1, 20).getList().getFirst().moviePricing())
+                .isEqualTo(inherited);
+        jdbc.update("UPDATE sc_buyer SET status=? WHERE id=?", BuyerStatus.ACTIVE.getCode(), buyer.getId());
         // 无标准版本电影须真实进入SQL分页；旧L3和人工通用入口仍明确拒绝。
         for (org.assertj.core.api.ThrowableAssert.ThrowingCallable action : new org.assertj.core.api.ThrowableAssert.ThrowingCallable[] {
                 () -> listings.previewL3Batch(project.getProjectCode(), List.of(listingCode), null, null, null),
@@ -175,24 +206,13 @@ class BuyerAcceptanceCatalogBridgeIntegrationTest {
                     .extracting(e -> ((ServiceException) e).getCode()).isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode());
         }
 
-        listings.addProducts(project.getProjectCode(), List.of(new ProjectListingCommandService.ListingLine(
-                "SKU_099_100", null, null, null, pricing)), 1L);
-        var dedicated = movieService.resolveProjectPricing(project.getId(), sku.getSpuId());
-        assertThat(dedicated.projectTemplateId()).isNotNull();
-        jdbc.update("UPDATE sc_movie_pricing_template SET current_version_id=NULL WHERE id=?", inherited.template().id());
-        assertThatThrownBy(() -> listings.addProducts(project.getProjectCode(), List.of(
-                new ProjectListingCommandService.ListingLine("SKU_099_100", null, null, null)), 1L))
-                .isInstanceOf(ServiceException.class).extracting(e -> ((ServiceException) e).getCode())
-                .isEqualTo(MOVIE_PRICING_PARENT_REQUIRED.getCode());
-        jdbc.update("UPDATE sc_movie_pricing_template SET current_version_id=? WHERE id=?", inherited.templateVersionId(), inherited.template().id());
-
         selections.retire(buyerCode, movieProductCode, 1L);
         Long versionsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_template_version", Long.class);
         assertThatThrownBy(() -> selections.addProducts(buyerCode, List.of(
                 new BuyerProductCommandService.ProductLine("SKU_001_101", null, null, null, null, null),
-                new BuyerProductCommandService.ProductLine("SKU_099_100", null, null, null, null, pricing),
-                new BuyerProductCommandService.ProductLine("SKU_MISSING", null, null, null, null, null)), 1L))
-                .isInstanceOf(ServiceException.class);
+                new BuyerProductCommandService.ProductLine("SKU_099_100", null, null, null, null, pricing)), 1L))
+                .isInstanceOfSatisfying(ServiceException.class,
+                        ex -> assertThat(ex.getCode()).isEqualTo(MOVIE_PRICING_USE_TEMPLATE.getCode()));
         assertThat(context.getBean(BuyerProductMapper.class).selectByBuyerAndSku(buyer.getId(),
                 context.getBean(PlatformSkuMapper.class).selectByCode("SKU_001_101").getId())).isNull();
         assertThat(context.getBean(BuyerProductMapper.class).selectByCode(movieProductCode).getStatus())

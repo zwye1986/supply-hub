@@ -54,6 +54,8 @@ public final class AccessLogSanitizeUtils {
     public static boolean isProtectedBodyPath(String requestUrl) {
         return isStandardOrdersPath(requestUrl)
                 || ApiAccessLogPathUtils.isSupplierCredentialWritePath(requestUrl, "")
+                // 模板版本查询和写入响应均可含三式，正文直接透传。
+                || ApiAccessLogPathUtils.isMoviePricingTemplatePath(requestUrl, "")
                 || isHuashengCallbackPath(requestUrl);
     }
 

@@ -28,6 +28,14 @@ public class TaxRateDictionaryAdapter {
         if (!taxIncluded && !PricingTaxRateCodes.NON_TAXABLE.equals(taxRateCode)) {
             throw new IllegalArgumentException("tax excluded pricing must use NON_TAXABLE");
         }
+        return new TaxMetadata(taxIncluded, taxRateCode, requireEnabledLabel(taxRateCode));
+    }
+
+    /**
+     * 按精确编码读取当前启用字典的标签，供已校验其税务组的动态定价写入使用。
+     * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#34-可视化条件组与手写表达式。
+     */
+    public String requireEnabledLabel(String taxRateCode) {
         final List<DictDataRespDTO> entries;
         long started = System.nanoTime();
         try {
@@ -49,6 +57,6 @@ public class TaxRateDictionaryAdapter {
         log.info("税率字典校验成功 dictType={} taxRateCode={} label={} enabledCount={} elapsedMs={}",
                 DICT_TYPE, taxRateCode, selected.getLabel(), enabled.size(),
                 (System.nanoTime() - started) / 1_000_000);
-        return new TaxMetadata(taxIncluded, selected.getValue(), selected.getLabel());
+        return selected.getLabel();
     }
 }

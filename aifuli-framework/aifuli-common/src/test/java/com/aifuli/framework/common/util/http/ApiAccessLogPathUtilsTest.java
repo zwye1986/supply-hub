@@ -8,6 +8,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class ApiAccessLogPathUtilsTest {
 
+    /** 模板根及其版本/写入口在部署上下文内均受保护，相邻业务路径保留原日志行为。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"/supply-chain/movie/pricing/templates", "/admin-api/supply-chain/movie/pricing/templates"})
+    void movieTemplatesMatchCompletePathSegments(String root) {
+        for (String suffix : new String[]{"", "/drafts", "/MPT_1/publish", "/MPT_1/versions/1"}) {
+            String path = "/sc" + root + suffix;
+            assertThat(ApiAccessLogPathUtils.isSensitivePlatformPath(path, "/sc")).isTrue();
+            assertThat(ApiAccessLogPathUtils.isSensitiveProtectionPath(path, "/sc")).isTrue();
+        }
+        assertThat(ApiAccessLogPathUtils.isMoviePricingTemplatePath(root + "-other", "")).isFalse();
+        assertThat(ApiAccessLogPathUtils.isMoviePricingTemplatePath("/sc-other" + root, "/sc")).isFalse();
+    }
+
     /** 管理录入与标准开放下单使用相同目标正文，保护完整路径段且不能隐藏相邻普通接口。 */
     @ParameterizedTest
     @ValueSource(strings = {
