@@ -2,6 +2,7 @@ package com.aifuli.module.supplychain.tradecore.catalog.movie;
 
 import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.DraftCommand;
 import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.PublishCommand;
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig.DynamicAncillaryConfig;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig.DynamicHideRule;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig.DynamicServiceFeeRule;
@@ -36,7 +37,7 @@ import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.ex
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_RULE_INVALID;
 
 /**
- * 电影模板专用 JSON 协议。直接读取正文以检测重复字段并保留录入文本，持久化往返保留十进制精度。
+ * 电影定价专用 JSON 协议。直接读取正文以检测重复字段并保留录入文本，持久化往返保留十进制精度。
  * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#23-json-列协议与持久化边界。
  */
 public final class MoviePricingJson {
@@ -44,7 +45,7 @@ public final class MoviePricingJson {
 
     private MoviePricingJson() { }
 
-    /** 固定电影模板协议，应用全局 Jackson 配置继续服务其它接口。 */
+    /** 固定电影定价协议，应用全局 Jackson 配置继续服务其它接口。 */
     private static ObjectMapper createMapper() {
         ObjectMapper mapper = new ObjectMapper()
                 .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -179,12 +180,21 @@ public final class MoviePricingJson {
         return decodeAncillary(fields.serviceFeeRule(), fields.hideRule(), fields.taxMetadata());
     }
 
-    /** 仅编码已经通过规则校验的原稿或附属配置。 */
+    /** 读取五组基础公式快照，必须显式保存服务费的文案开关，字段值由 T04 配置模型校验。 */
+    static DynamicPricingConfig readBaseConfig(String encoded) throws JsonProcessingException {
+        JsonNode config = requireObject(JSON.readTree(encoded));
+        if (!config.path("serviceFeeRule").path("hideCopy").isBoolean()) {
+            throw new IllegalArgumentException("服务费必须显式提供是否隐藏文案");
+        }
+        return JSON.treeToValue(config, DynamicPricingConfig.class);
+    }
+
+    /** 仅编码通过规则校验的原稿或定价配置。 */
     static String write(Object value) {
         try {
             return JSON.writeValueAsString(value);
         } catch (JsonProcessingException ex) {
-            throw new IllegalStateException("电影模板配置序列化失败", ex);
+            throw new IllegalStateException("电影定价配置序列化失败", ex);
         }
     }
 

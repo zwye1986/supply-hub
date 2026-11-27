@@ -226,7 +226,7 @@ class SupplyChainErrorMappingTest {
             "MOVIE_PRICING_VERSION_CONFLICT,1050001201,电影定价模板或基础公式已变化，请刷新后重试,DO_NOT_RETRY",
             "MOVIE_PRICING_RULE_INVALID,1050001202,电影定价规则不合法：{},DO_NOT_RETRY",
             "MOVIE_PRICING_USE_TEMPLATE,1050001187,电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价,DO_NOT_RETRY",
-            "MOVIE_PRICING_VERSION_INVALID,1050001188,电影模板版本缺失、未发布或内容不完整,DO_NOT_RETRY",
+            "MOVIE_PRICING_VERSION_INVALID,1050001188,电影模板或基础公式版本缺失、未发布、结构版本不兼容或内容损坏,DO_NOT_RETRY",
             "MOVIE_PRICING_PRODUCT_NOT_SELECTED,1050001189,采购商或项目尚未开通该电影服务商品,DO_NOT_RETRY",
             "MOVIE_PRICING_TYPE_CHANGE_BLOCKED,1050001190,商品已有供给或选品引用，不能在电影与非电影类型之间切换,RETRY_SAME_KEY_AFTER_CONDITION_CHANGE"
     })

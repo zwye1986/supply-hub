@@ -114,7 +114,22 @@ public abstract class MoviePricingMySqlTestSupport {
         BuyerDO buyer = BuyerDO.builder().buyerCode("BUY_" + suffix).buyerName("电影采购商").shortName("电影采购商")
                 .buyerType("SAAS_MALL").status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(BuyerMapper.class).insert(buyer);
-        PlatformSpuDO spu = PlatformSpuDO.builder().spuCode("SPU_" + suffix).spuName("电影快票").brandId(1L)
+        var product = createMovieProduct(suffix, buyer.getId(), "电影快票", now);
+        return createProject(suffix, buyer.getId(), buyer.getBuyerCode(), product.sku(), product.id(), now);
+    }
+
+    /** 为同一项目追加独立的慢票商品，与原快票共用采购商和项目身份。 */
+    protected Fixture additionalMovieListing(Fixture fixture) {
+        String suffix = Long.toString(sequence.incrementAndGet());
+        LocalDateTime now = context.getBean(com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock.class).now();
+        var product = createMovieProduct(suffix, fixture.buyerId(), "电影慢票", now);
+        var project = context.getBean(BuyerProjectMapper.class).selectById(fixture.projectId());
+        return createListing(suffix, project, fixture.buyerCode(), product.sku(), product.id(), now);
+    }
+
+    /** 真实电影 SPU、SKU 及采购商选品，快慢票各有独立商品身份。 */
+    private SelectedProduct createMovieProduct(String suffix, Long buyerId, String name, LocalDateTime now) {
+        PlatformSpuDO spu = PlatformSpuDO.builder().spuCode("SPU_" + suffix).spuName(name).brandId(1L)
                 .productType("MOVIE").sellableCategory("MOVIE").status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(PlatformSpuMapper.class).insert(spu);
         PlatformSkuDO sku = PlatformSkuDO.builder().skuCode("SKU_" + suffix).spuId(spu.getId()).skuName("电影票")
@@ -123,10 +138,10 @@ public abstract class MoviePricingMySqlTestSupport {
                 .suggestedSalePriceRuleJson(com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.fixed(0L))
                 .resultSchemaVersion(1).status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(PlatformSkuMapper.class).insert(sku);
-        BuyerProductDO product = BuyerProductDO.builder().buyerProductCode("BPD_" + suffix).buyerId(buyer.getId())
+        BuyerProductDO product = BuyerProductDO.builder().buyerProductCode("BPD_" + suffix).buyerId(buyerId)
                 .platformSkuId(sku.getId()).status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(BuyerProductMapper.class).insert(product);
-        return createProject(suffix, buyer.getId(), buyer.getBuyerCode(), sku, product.getId(), now);
+        return new SelectedProduct(sku, product.getId());
     }
 
     /** 为同一采购商和电影 SPU 追加项目，使测试可独立移除单个项目的选品。 */
@@ -144,10 +159,17 @@ public abstract class MoviePricingMySqlTestSupport {
         BuyerProjectDO project = BuyerProjectDO.builder().projectCode("PRJ_" + suffix).projectName("电影项目")
                 .buyerId(buyerId).catalogMode("MANAGED").status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(BuyerProjectMapper.class).insert(project);
+        return createListing(suffix, project, buyerCode, sku, productId, now);
+    }
+
+    /** 按项目和分销商品写入实际 listing。 */
+    private Fixture createListing(String suffix, BuyerProjectDO project, String buyerCode, PlatformSkuDO sku,
+                                  Long productId, LocalDateTime now) {
         ProjectListingDO listing = ProjectListingDO.builder().listingCode("PLT_" + suffix).projectId(project.getId())
                 .buyerProductId(productId).status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(ProjectListingMapper.class).insert(listing);
-        return new Fixture(buyerId, project.getId(), sku.getSpuId(), sku, buyerCode, project.getProjectCode());
+        return new Fixture(project.getBuyerId(), project.getId(), sku.getSpuId(), sku, buyerCode, project.getProjectCode(),
+                listing.getId(), listing.getListingCode());
     }
 
     /** 从样例 A 组装可视化原稿，使用整数张数和精确十进制公式。 */
@@ -203,8 +225,12 @@ public abstract class MoviePricingMySqlTestSupport {
         }
     }
 
-    /** 测试归属与编码。 */
-    public record Fixture(Long buyerId, Long projectId, Long spuId, PlatformSkuDO sku, String buyerCode, String projectCode) { }
+    /** 测试项目、分销货品与 listing 的归属和编码。 */
+    public record Fixture(Long buyerId, Long projectId, Long spuId, PlatformSkuDO sku, String buyerCode, String projectCode,
+                          Long listingId, String listingCode) { }
+
+    /** 测试分销商品主键及所属平台 SKU。 */
+    private record SelectedProduct(PlatformSkuDO sku, Long id) { }
 
     /** 生产数据库与服务装配，字典只在RPC边界替换。 */
     @Configuration(proxyBeanMethods = false)

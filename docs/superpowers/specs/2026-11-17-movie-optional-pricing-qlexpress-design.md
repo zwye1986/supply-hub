@@ -446,6 +446,14 @@ flowchart LR
 - 编排层在实际事务提交后发出 `[saveDraft]`、`[publishByCode]` 业务日志，记录模板编码、版本 ID、版本号、规则数、操作人、状态及耗时。业务字段沿用现有日志消息协议，规则正文只进入配置存储及相应授权查询。参见[全系统日志规范 §3.2](2026-10-04-logging-standardization-spec.md#32-业务事件business)。
 - 管理端 `/supply-chain/movie/pricing/templates` 根及其子路径的请求或响应可携带完整规则。Servlet 访问审计、非生产请求日志和网关共用路径段匹配，省略请求参数与请求、响应正文，保留操作、结果码和链路关联。系统异常审计仅记录异常类型及调用位置。支持管理端前缀和 Servlet 部署上下文，保留已有 HTTP 业务码及校验原因。
 
+#### T06 项目基础公式版本生命周期
+
+- `MovieProjectBasePricingService` 使用项目编码和 `listingCode` 保存及查询，内部调用方也可按项目与 listing 主键查询。服务校验项目和采购商启用、listing 归属及 `AVAILABLE` 状态、所属分销商品 `ACTIVE` 状态，并沿 SKU 校验电影 SPU。归属错配或非电影商品返回 `MOVIE_PRICING_SCOPE_INVALID`，未选品或已移除返回 `MOVIE_PRICING_PRODUCT_NOT_SELECTED`。
+- 独立保存加入供应链 `READ_COMMITTED` 事务，在取得项目、listing、公式身份行锁前校验五组动态配置并读取启用税率字典的标签。锁内校验准入与 `expectedVersion`，存在身份时必须精确匹配其 `version`，首次建档时为 `null`。分销商品与平台主数据用普通读校验。任一校验失败均不写入版本。
+- 保存是一次发布。首次创建以 listing 唯一绑定的公式身份，按该身份下的最大版本号追加不可变版本，从 1 开始编号。版本配置和发布审计写入后，通过乐观锁递增身份 `version` 并切换 `current_version_id`，在同一个事务提交。仅在提交后记录发布日志，使用项目、listing、版本及操作人定位变更。
+- 查询返回 listing、SKU、SPU 和当前版本快照，沿用样例 A-1 的字段。无身份或无生效指针时 `configured=false`，配置、当前版本及发布信息为空。已有身份的乐观锁版本仍可用于保存。非空指针必须属于该身份，结构版本、五组配置和税务发布快照完整，损坏时报 `MOVIE_PRICING_VERSION_INVALID`。读取使用版本中的税率标签。
+- T06 提供应用服务供后续取价、选品和管理端复用。管理端 HTTP 映射和权限由 T10 接入，选品事务调用由 T08 接入。
+
 ---
 
 ## 5. 金额计算、整单服务费、逐区利润隐藏与列表起价口径
@@ -510,6 +518,7 @@ flowchart LR
 | 情形 | 正确处理 | 严禁行为 |
 | --- | --- | --- |
 | 模板指针损坏、版本非 `PUBLISHED`、`schema_version != 1` 或归属不符 | 抛 `MOVIE_PRICING_VERSION_INVALID` / `MOVIE_PRICING_SCOPE_INVALID` | 伪装为无模板走基础公式 |
+| 基础公式非空指针无法读取所属有效版本、结构版本不支持或配置损坏 | 抛 `MOVIE_PRICING_VERSION_INVALID` | 伪装为未配置 |
 | 条件非布尔、价格非数值或 `< 0`、运行时除零、溢出或超时 | `/preview` 由现有业务异常处理器返回 HTTP 200、`CommonResult.code=1050001196`、`data=null`；`LIVE_ORDER` 抛 `MOVIE_PRICING_EXECUTION_FAILED`，终止验价；公开列表将受影响场次投影为 `UNAVAILABLE`、起价 `null`，继续处理其余场次 | 以成功响应携带失败产物、转用基础公式或继续匹配下一条规则 |
 | `schedule_area` 非空但座位 `area` 不存在 | 返回 `DEPENDENCY_MISSING` / `SCHEDULE_AREA_NOT_FOUND`（下单边界抛 `MOVIE_PRICING_AREA_NOT_FOUND`） | 回退场次顶层价猜价 |
 | 无模板且项目未配置基础公式 | 返回 `UNPRICED` / `PROJECT_BASE_FORMULA_MISSING`（列表投影为 `UNAVAILABLE`） | 返回 `0.00` 或隐含默认折扣 |
@@ -2014,7 +2023,7 @@ flowchart LR
 
 按仓内规范与任务清单 `T13` 要求，后续实现须通过供应链四类自动化门禁（仅跳过供应链以外模块单测）：
 1. **`*Test`（纯逻辑单测）**：QLExpress 4 沙箱/AST 白名单/条件禁止价格变量/`divideMoney`/并发与缓存上限、`DynamicPricingAmountCalculatorTest`（验证动态场景独立金额计算器全边界，确保 `GenericPricingCalculator.java` 保持零修改）、`MoviePricingAmountBoundaryTest`（含 `10.005 × 3 = 30.03`、`-0.001` 舍入前拒、跨区 3 张 `190.89`、阈值边界与溢出）。
-2. **`*IntegrationTest`（Maven profile `supply-chain-integration`）**：真实 MySQL 完整 Liquibase（含 `073` 五表）、`MoviePricingSchemaIntegrationTest`、`MoviePricingServiceIntegrationTest`（选品解耦、并发发布冲突、版本隔离、基础公式独立升级与混合选品回滚）。
+2. **`*IntegrationTest`（Maven profile `supply-chain-integration`）**：真实 MySQL 完整 Liquibase（含 `073` 五表）、`MoviePricingSchemaIntegrationTest`、`MoviePricingServiceIntegrationTest`（模板归属、并发发布与版本隔离）、`MovieProjectBasePricingIntegrationTest`（快慢票隔离、版本升级、准入与配置校验、并发冲突、原子回滚），随 T08 验证选品解耦与混合选品回滚。
 3. **`*ContractTest`**：`MoviePricingAdminContractTest`（权限拦截、元/分转换、`/preview` `TRACE` 响应、旧 `/national` 已 404/移除）、`ProjectMovieBrowseHttpContractTest`（`platformSkuCode` 校验、脱敏断言零成本/零脚本泄露）。
 4. **`SupplyChainModuleArchitectureTest`**：验证双向隔离门禁（`pricingRuleKernelIsPure`：规则内核与动态金额计算器无标准定价/Spring/MyBatis/DAL/RPC 依赖；`standardPricingDoesNotDependOnRuleKernel`：标准定价包无规则内核与 QLExpress 依赖）、管理端所有 HTTP 映射具备 `@PreAuthorize`、供应链不依赖 `movie-server` 实现包。
 5. **性能与联调留证**：实测冷解析、热执行、多规则匹配及当前页多区批算 P95/P99 与内存（对比 `NONE` 与 `TRACE`），联调与验收结果按配置检查、自动化测试、实机供给、前端联调分开记入 `docs/集成测试.md`。

@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.movie;
 
+import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig.DynamicAncillaryConfig;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig.DynamicHideRule;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.rule.DynamicPricingConfig.DynamicServiceFeeRule;
@@ -14,7 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 电影定价模板写入命令及只读快照。可视化写入只接受原稿，回显同时携带已固化的表达式。
+ * 电影定价模板写入命令及版本快照，包含项目商品当前基础公式的只读投影。
  * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#71-接口一管理端配置项目基础公式与-preview-试算。
  */
 public final class MoviePricingModels {
@@ -134,4 +135,24 @@ public final class MoviePricingModels {
     /** 既有商品列表使用的生效模板摘要，项目专属模板主键在继承时为空。 */
     public record ResolvedPricing(@JsonInclude(JsonInclude.Include.ALWAYS) Long projectTemplateId,
                                   TemplateSnapshot template, Long templateVersionId, Integer versionNo) { }
+
+    /**
+     * 项目电影商品的当前基础公式及版本。未配置时，配置和当前版本字段为空。
+     * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#t06-项目基础公式版本生命周期。
+     */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record ProjectBasePricing(
+            @Schema(description = "项目商品稳定业务编码") String listingCode,
+            @Schema(description = "平台电影SPU主键，逻辑引用sc_platform_spu.id") Long platformSpuId,
+            @Schema(description = "平台SKU业务编码") String platformSkuCode,
+            @Schema(description = "是否已配置基础公式") boolean configured,
+            @Schema(description = "项目电影商品基础定价主键") Long pricingId,
+            @Schema(description = "乐观锁版本号") Long version,
+            @Schema(description = "当前生效基础公式版本主键，逻辑引用sc_movie_project_pricing_version.id，空表示未配置")
+            Long currentVersionId,
+            @Schema(description = "公式版本号，从1递增") Integer currentVersionNo,
+            @Schema(description = "完整五组基础定价配置（含分销公式、销售公式、服务费、利润隐藏与税务快照）")
+            DynamicPricingConfig config,
+            @Schema(description = "发布人用户ID") Long publishedBy,
+            @Schema(description = "发布时间，Asia/Shanghai") LocalDateTime publishedAt) { }
 }

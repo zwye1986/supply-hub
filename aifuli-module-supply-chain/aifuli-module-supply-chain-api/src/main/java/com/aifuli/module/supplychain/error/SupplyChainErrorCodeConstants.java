@@ -325,7 +325,11 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_201, "电影定价模板或基础公式已变化，请刷新后重试");
     ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_202, "电影定价规则不合法：{}");
     ErrorCode MOVIE_PRICING_USE_TEMPLATE = error(1_050_001_187, "电影商品请使用电影定价模板，不支持标准商品定价或L2/L3调价");
-    ErrorCode MOVIE_PRICING_VERSION_INVALID = error(1_050_001_188, "电影模板版本缺失、未发布或内容不完整");
+    /**
+     * 电影模板或项目基础公式版本不可读取。
+     * 设计见 docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#61-异常分类与禁止静默兜底原则。
+     */
+    ErrorCode MOVIE_PRICING_VERSION_INVALID = error(1_050_001_188, "电影模板或基础公式版本缺失、未发布、结构版本不兼容或内容损坏");
     ErrorCode MOVIE_PRICING_PRODUCT_NOT_SELECTED = error(1_050_001_189, "采购商或项目尚未开通该电影服务商品");
     /** 有选品或供给引用时禁止跨电影定价边界改类型，避免绕过采购商模板准入。 */
     ErrorCode MOVIE_PRICING_TYPE_CHANGE_BLOCKED = error(1_050_001_190, "商品已有供给或选品引用，不能在电影与非电影类型之间切换");
