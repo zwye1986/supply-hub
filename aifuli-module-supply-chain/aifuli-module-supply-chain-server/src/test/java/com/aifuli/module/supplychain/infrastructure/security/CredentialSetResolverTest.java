@@ -8,6 +8,7 @@ import com.aifuli.module.supplychain.tradecore.supply.domain.CredentialStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -54,14 +55,20 @@ class CredentialSetResolverTest {
         var identities = List.of(new com.aifuli.module.supplychain.border.fulfillment.domain.FrozenCredentialItemIdentity(11L,"appSecret","ENV",2),
                 new com.aifuli.module.supplychain.border.fulfillment.domain.FrozenCredentialItemIdentity(12L,"aesKey","ENV",3));
         var keys = java.util.Set.of("appSecret","aesKey");
-        var values = frozen.resolve(SET_ID,identities,keys);
-        try { assertThat(new String(values.get("aesKey"))).isEqualTo("0123456789abcdef"); }
-        finally { values.values().forEach(chars -> java.util.Arrays.fill(chars,'\0')); }
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            var values = frozen.resolve(SET_ID, identities, keys);
+            try { assertThat(new String(values.get("aesKey"))).isEqualTo("0123456789abcdef"); }
+            finally { values.values().forEach(chars -> java.util.Arrays.fill(chars, '\0')); }
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
         for (var changed : List.of(aes.toBuilder().id(13L).build(),aes.toBuilder().providerType("ENVELOPE").build(),
                 aes.toBuilder().activeSecretVersion(4).build(),aes.toBuilder().status(CredentialStatus.DISABLED.getCode()).build())) {
             when(itemMapper.selectList(org.mockito.ArgumentMatchers.any(com.baomidou.mybatisplus.core.conditions.Wrapper.class)))
                     .thenReturn(List.of(app,changed));
-            assertThatThrownBy(() -> frozen.resolve(SET_ID,identities,keys)).isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> frozen.resolve(SET_ID, identities, keys))
+                    .isInstanceOf(IllegalStateException.class).hasMessage("冻结凭据身份或材料不可用");
         }
     }
 

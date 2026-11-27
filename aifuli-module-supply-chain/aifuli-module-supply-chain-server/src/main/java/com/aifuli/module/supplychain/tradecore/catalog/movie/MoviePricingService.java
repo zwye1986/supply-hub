@@ -57,7 +57,7 @@ public class MoviePricingService {
     /** 模板身份、版本与区域规则仓储。 */
     private final MoviePricingTemplateMapper templateMapper;
     private final MoviePricingTemplateVersionMapper versionMapper;
-    private final MoviePricingRuleMapper ruleMapper;
+    private final MoviePricingExpressionRuleMapper expressionRuleMapper;
     /** 归属与已选品校验仓储。 */
     private final BuyerMapper buyerMapper;
     private final BuyerProjectMapper projectMapper;
@@ -169,7 +169,7 @@ public class MoviePricingService {
             draft = createVersion(template);
         } else {
             draft = requireDraft(template, command.draftVersionId());
-            ruleMapper.delete(new LambdaQueryWrapper<MoviePricingRuleDO>().eq(MoviePricingRuleDO::getTemplateVersionId, draft.getId()));
+            expressionRuleMapper.delete(new LambdaQueryWrapper<MoviePricingExpressionRuleDO>().eq(MoviePricingExpressionRuleDO::getTemplateVersionId, draft.getId()));
         }
         insertRules(draft.getId(), rules);
         touch(template, command.templateName(), operatorId);
@@ -272,6 +272,8 @@ public class MoviePricingService {
         return List.copyOf(result);
     }
 
+    /** 新版草稿接口取代全国快捷发布。 */
+    @Deprecated(forRemoval = true)
     /** 全国编码快捷入口仅负责身份解析与完整覆盖转换。 */
     @Transactional(transactionManager = TX, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public TemplateDetail publishBuyerNational(String buyerCode, Long spuId, Long expectedVersion, PricingConfig config, Long operatorId) {
@@ -280,6 +282,8 @@ public class MoviePricingService {
         return publishNational(new NationalCommand(Scope.BUYER, buyer.getId(), null, spuId, null, expectedVersion, fullOverride(config)), operatorId);
     }
 
+    /** 新版草稿接口取代全国快捷发布。 */
+    @Deprecated(forRemoval = true)
     /** 项目编码快捷入口不取得项目行锁。 */
     @Transactional(transactionManager = TX, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public TemplateDetail publishProjectNational(String projectCode, Long spuId, Long expectedVersion, PricingConfig config, Long operatorId) {
@@ -475,10 +479,15 @@ public class MoviePricingService {
 
     /** 全量保存规则，唯一性已在内存先校验。 */
     private void insertRules(Long versionId, List<RegionRule> rules) {
+        int priority = 1;
         for (RegionRule rule : rules) {
             try {
-                ruleMapper.insert(MoviePricingRuleDO.builder().templateVersionId(versionId).regionType(rule.regionType().name())
-                        .cityCode(rule.cityCode()).pricingConfigJson(json.writeValueAsString(rule.config())).createdAt(clock.now()).build());
+                String config = json.writeValueAsString(rule.config());
+                expressionRuleMapper.insert(MoviePricingExpressionRuleDO.builder().templateVersionId(versionId)
+                        .ruleCode("REGION_" + priority).ruleName(rule.regionType() == RegionType.NATIONAL ? "全国" : rule.cityCode())
+                        .priority(priority++).ruleMode("EXPRESSION").conditionExpression("true")
+                        .distributionPriceExpression("0").salesPriceExpression("0")
+                        .ancillaryConfigJson(config).createdAt(clock.now()).build());
             } catch (JsonProcessingException ex) {
                 throw invalidRule("配置无法序列化", ex);
             }
@@ -536,12 +545,16 @@ public class MoviePricingService {
 
     /** 读取JSON保持严格，不查动态税率字典改变历史读可用性。 */
     private List<RegionRule> loadRules(MoviePricingTemplateVersionDO version) {
-        List<MoviePricingRuleDO> stored = ruleMapper.selectList(new LambdaQueryWrapper<MoviePricingRuleDO>()
-                .eq(MoviePricingRuleDO::getTemplateVersionId, version.getId()).orderByAsc(MoviePricingRuleDO::getId));
+        List<MoviePricingExpressionRuleDO> stored = expressionRuleMapper.selectList(
+                new LambdaQueryWrapper<MoviePricingExpressionRuleDO>()
+                        .eq(MoviePricingExpressionRuleDO::getTemplateVersionId, version.getId())
+                        .orderByAsc(MoviePricingExpressionRuleDO::getPriority));
         List<RegionRule> rules = new ArrayList<>(stored.size());
-        for (MoviePricingRuleDO rule : stored) {
+        for (MoviePricingExpressionRuleDO rule : stored) {
             try {
-                rules.add(new RegionRule(RegionType.valueOf(rule.getRegionType()), rule.getCityCode(), json.readValue(rule.getPricingConfigJson(), PricingConfig.class)));
+                RegionType regionType = "REGION_1".equals(rule.getRuleCode()) ? RegionType.NATIONAL : RegionType.CITY;
+                rules.add(new RegionRule(regionType, regionType == RegionType.NATIONAL ? null : rule.getRuleName(),
+                        json.readValue(rule.getAncillaryConfigJson(), PricingConfig.class)));
             } catch (JsonProcessingException | IllegalArgumentException | NullPointerException ex) {
                 throw invalidRule("区域配置JSON损坏", ex);
             }

@@ -49,8 +49,8 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
 
         String rawPath = exchange.getRequest().getURI().getRawPath();
         boolean standardOrder = AccessLogSanitizeUtils.isStandardOrdersPath(rawPath);
-        boolean huashengCallback = AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath);
-        if (standardOrder || huashengCallback) {
+        boolean supplierCallback = AccessLogSanitizeUtils.isSupplierCallbackPath(rawPath);
+        if (standardOrder || supplierCallback) {
             response.getHeaders().set("Cache-Control", "no-store");
         }
 
@@ -74,19 +74,19 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
         ServerHttpRequest request = exchange.getRequest();
         String rawPath = request.getURI().getRawPath();
         if (ex.getStatusCode().is4xxClientError()) {
-            boolean huashengCallback = AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath);
+            boolean supplierCallback = AccessLogSanitizeUtils.isSupplierCallbackPath(rawPath);
             boolean standardOrder = AccessLogSanitizeUtils.isStandardOrdersPath(rawPath);
-            String uri = huashengCallback ? AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath)
+            String uri = supplierCallback ? AccessLogSanitizeUtils.safeSupplierCallbackUrl(rawPath)
                     : standardOrder ? AccessLogSanitizeUtils.safeStandardOrderUrl(rawPath)
                     : request.getURI().toString();
             log.warn("[responseStatusExceptionHandler][请求被拒绝] uri={}, method={}, status={}",
                     uri, request.getMethod(), ex.getStatusCode());
             return CommonResult.error(ex.getStatusCode().value(),
-                    huashengCallback || standardOrder ? "请求失败" : ex.getReason());
+                    supplierCallback || standardOrder ? "请求失败" : ex.getReason());
         }
-        if (AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath)) {
+        if (AccessLogSanitizeUtils.isSupplierCallbackPath(rawPath)) {
             log.error("[responseStatusExceptionHandler][safeUri({}/{}) status({}) 发生异常]",
-                    AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath),
+                    AccessLogSanitizeUtils.safeSupplierCallbackUrl(rawPath),
                     request.getMethod(), ex.getStatusCode());
             return CommonResult.error(ex.getStatusCode().value(), "请求失败");
         }
@@ -109,9 +109,9 @@ public class GlobalExceptionHandler implements ErrorWebExceptionHandler {
                                                    Throwable ex) {
         ServerHttpRequest request = exchange.getRequest();
         String rawPath = request.getURI().getRawPath();
-        if (AccessLogSanitizeUtils.isHuashengCallbackPath(rawPath)) {
+        if (AccessLogSanitizeUtils.isSupplierCallbackPath(rawPath)) {
             log.error("[defaultExceptionHandler][safeUri({}/{}) 发生异常: {}]",
-                    AccessLogSanitizeUtils.safeHuashengCallbackUrl(rawPath),
+                    AccessLogSanitizeUtils.safeSupplierCallbackUrl(rawPath),
                     request.getMethod(), ex.getClass().getSimpleName());
             return CommonResult.error(INTERNAL_SERVER_ERROR.getCode(), INTERNAL_SERVER_ERROR.getMsg());
         }

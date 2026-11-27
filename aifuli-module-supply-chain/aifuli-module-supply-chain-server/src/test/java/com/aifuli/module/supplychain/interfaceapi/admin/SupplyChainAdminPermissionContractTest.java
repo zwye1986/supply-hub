@@ -210,6 +210,8 @@ class SupplyChainAdminPermissionContractTest {
     void routingRuleMethodsUseTheirDeclaredActions() {
         assertMethodPermissions(RoutingRuleAdminController.class, Map.of(
                 "page", ROUTING_RULE_QUERY_EXPRESSION,
+                "productOptions", ROUTING_RULE_QUERY_EXPRESSION,
+                "products", ROUTING_RULE_QUERY_EXPRESSION,
                 "get", ROUTING_RULE_QUERY_EXPRESSION,
                 "create", ROUTING_RULE_CREATE_EXPRESSION,
                 "update", ROUTING_RULE_UPDATE_EXPRESSION,

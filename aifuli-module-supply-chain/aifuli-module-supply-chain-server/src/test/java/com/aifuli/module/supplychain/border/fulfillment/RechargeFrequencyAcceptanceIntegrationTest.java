@@ -58,7 +58,15 @@ class RechargeFrequencyAcceptanceIntegrationTest {
             cloneRow(jdbc, "sc_buyer_account", jdbc.queryForObject("SELECT id FROM sc_buyer_account WHERE buyer_id=?", Long.class, seed.buyerId()), Map.of("buyer_id", buyer2, "account_no", "ACT_FREQ_2", "frozen", 0L, "version", 0L));
             long listingId = jdbc.queryForObject("SELECT id FROM sc_buyer_listing WHERE listing_no=?", Long.class, seed.listingNo());
             cloneListing(jdbc, listingId, "LST_FREQ_BUYER2", "WS-FREQ-2", buyer2, null);
-            jdbc.update("UPDATE sc_std_routing_rule SET distributor_mode='ALL' WHERE route_mode='FIXED'");
+            // 固定路由保留四维显式范围，为隔离夹具补齐新增分销商、项目与 SKU。
+            jdbc.update("""
+                    INSERT INTO sc_std_routing_rule_scope (rule_id, scope_kind, scope_code, created_at)
+                    SELECT id, 'DISTRIBUTOR', 'BYR_FREQ_2', NOW(3) FROM sc_std_routing_rule WHERE rule_code='WS_TELCO'
+                    UNION ALL
+                    SELECT id, 'PROJECT', 'PRJ_FREQ_2', NOW(3) FROM sc_std_routing_rule WHERE rule_code='WS_TELCO'
+                    UNION ALL
+                    SELECT id, 'PLATFORM_SKU', 'SKU_FREQ_2', NOW(3) FROM sc_std_routing_rule WHERE rule_code='WS_TELCO'
+                    """);
             var otherBuyer = FulfillmentAcceptanceIntegrationTest.request("FREQ-BUYER2");
             otherBuyer.setExternalTenantId("tenant-frequency-2"); otherBuyer.setProjectCode("PRJ_FREQ_2"); otherBuyer.setBuyerSkuCode("WS-FREQ-2");
             assertAccepted(facade, otherBuyer);

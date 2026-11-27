@@ -112,7 +112,7 @@ class RoutingSkuMigrationIntegrationTest {
                 .containsExactly("ALL");
         migrate(schema, null);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class))
-                .isEqualTo(CHANGESETS_THROUGH_071 + 5);
+                .isEqualTo(CHANGESETS_THROUGH_071 + 9);
     }
 
     private static void assertSeed(JdbcTemplate jdbc) {

@@ -73,6 +73,7 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_std_routing_rule", "sc_std_routing_rule_scope", "sc_std_routing_candidate",
                         "sc_supplier_sku_daily_quota", "sc_recharge_frequency_queue",
                         "sc_recharge_frequency_entry", "sc_recharge_frequency_action_audit",
+                        "sc_order_no_sequence", "sc_order_no_segment", "sc_fulfillment_case_action",
                         "sc_movie_pricing_template", "sc_movie_pricing_template_version",
                         "sc_movie_pricing_expression_rule", "sc_movie_project_pricing",
                         "sc_movie_project_pricing_version")
@@ -182,6 +183,14 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_supply_chain_order.remark",
                         "sc_supply_chain_order.standard_project_key",
                         "sc_supply_chain_order.legacy_buyer_key",
+                        "sc_order_no_sequence.last_reserved_value",
+                        "sc_order_no_segment.owner_id",
+                        "sc_b_order.terminal_reason_code",
+                        "sc_fulfillment_call_log.evidence_ciphertext",
+                        "sc_fulfillment_operation.side_effect_free",
+                        "sc_fulfillment_case_action.request_fingerprint",
+                        "sc_buyer_project.settlement_buyer_id",
+                        "sc_fulfillment_request.settlement_buyer_id",
                         "sc_fulfillment_case_action.target_b_order_id",
                         "sc_fulfillment_case_action.target_operation_no",
                         "sc_fulfillment_case_action.target_routing_round_id",
@@ -199,8 +208,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 完整 changelog 包含两个完整 ID 不同的 074 changeSet。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(78L);
+        // 按完整 ID 统计 dev 迁移及四项额度分支迁移。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(82L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -224,6 +233,8 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_fulfillment_acceptance_receipt.uk_sc_fulfillment_receipt_legacy",
                         "sc_supply_chain_order.uk_sc_order_project_key",
                         "sc_supply_chain_order.uk_sc_order_legacy_key",
+                        "sc_supplier_merchant_quota.uk_sc_merchant_quota_identity",
+                        "sc_supplier_merchant_call_lease.uk_sc_merchant_call_operation",
                         "sc_movie_pricing_template.uk_sc_movie_pricing_template_code",
                         "sc_movie_pricing_template.uk_sc_movie_pricing_template_scope",
                         "sc_movie_pricing_template_version.uk_sc_movie_pricing_version_no",
@@ -275,20 +286,30 @@ class SupplyChainLiquibaseIntegrationTest {
                 assertThat(queryLong(connection,
                         "SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), CURRENT_TIMESTAMP())"))
                         .isEqualTo(28_800L);
+                // 先列出缺少时区语义的具体字段，避免总数断言掩盖新增列的契约缺失。
+                assertThat(queryStrings(connection, """
+                        SELECT CONCAT(TABLE_NAME, '.', COLUMN_NAME)
+                        FROM information_schema.COLUMNS
+                        WHERE TABLE_SCHEMA = DATABASE()
+                          AND TABLE_NAME LIKE 'sc\\_%'
+                          AND DATA_TYPE = 'datetime'
+                          AND COLUMN_COMMENT NOT LIKE '%Asia/Shanghai%'
+                        ORDER BY TABLE_NAME, ORDINAL_POSITION
+                        """)).isEmpty();
                 assertThat(queryLong(connection, """
                         SELECT COUNT(DISTINCT TABLE_NAME)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(141L);
-                // 含央视频景区票务新增的 24 列及人工处置的 completed_at。
+                        """)).isEqualTo(145L);
+                // 包括 dev 的票务、人工处置和商户额度的 9 个时间列。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(348L);
+                        """)).isEqualTo(357L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
@@ -304,14 +325,6 @@ class SupplyChainLiquibaseIntegrationTest {
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
                           AND UPPER(COLUMN_COMMENT) LIKE '%UTC%'
-                        """)).isZero();
-                assertThat(queryLong(connection, """
-                        SELECT COUNT(*)
-                        FROM information_schema.COLUMNS
-                        WHERE TABLE_SCHEMA = DATABASE()
-                          AND TABLE_NAME LIKE 'sc\\_%'
-                          AND DATA_TYPE = 'datetime'
-                          AND COLUMN_COMMENT NOT LIKE '%Asia/Shanghai%'
                         """)).isZero();
             }
         }

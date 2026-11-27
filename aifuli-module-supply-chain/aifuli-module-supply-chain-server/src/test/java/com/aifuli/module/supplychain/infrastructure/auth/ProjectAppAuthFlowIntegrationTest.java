@@ -46,6 +46,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.INSTORE_CREDENTIAL_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.INSTORE_PAYMENT_FLOW_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.INSTORE_SUPPLIER_CHANNEL_BINDING_NOT_FOUND;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLY_CHAIN_ORDER_NOT_FOUND;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -434,8 +435,12 @@ class ProjectAppAuthFlowIntegrationTest {
         }
     }
 
+    /**
+     * 已开通再停用只保留历史摘要查询；合法正文穿透到查单业务，禁止用参数错误证明放行。
+     * 设计见 docs/superpowers/specs/2026-10-12-project-standard-product-capability-design.md#1-已确认范围。
+     */
     @Test
-    void disabledCapabilityAllowsOnlyHistoryQueryForSuspendedProject() {
+    void suspendedStandardCapabilityAllowsOnlySummaryQueries() {
         jdbc.update("""
                 INSERT INTO sc_project_capability(
                     id, project_id, capability_code, status, version, created_at, updated_at)
@@ -444,22 +449,16 @@ class ProjectAppAuthFlowIntegrationTest {
                 ProjectAuthStatus.SUSPENDED.code());
         try {
             jdbc.update("UPDATE sc_buyer_project SET status = ? WHERE id = ?", ProjectAuthStatus.SUSPENDED.code(), PROJECT_ID);
-            // 10-12能力设计§3保留历史摘要；合法请求须进入真实业务层，不以400证明通过鉴权。
-            String nonce = unique("nonce-disabled-capability-history");
-            CommonResult<?> query = postSigned(ProjectAuthOperations.STANDARD_ORDERS_PATH + "/query",
-                    json(Map.of("buyerOrderNo", "MISSING-HISTORY-ORDER")), projectCredentials(CURRENT_KEY_VERSION),
-                    System.currentTimeMillis(), nonce);
-            assertThat(query.getCode()).isEqualTo(
-                    com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLY_CHAIN_ORDER_NOT_FOUND.getCode());
-            assertNonceRows(nonce, 1L);
-            for (var operation : standardOperations().filter(op ->
-                    !ProjectAuthOperations.STANDARD_ORDER_QUERY.equals(op.operationCode())
-                    && !ProjectAuthOperations.STANDARD_ORDER_QUERY_V2.equals(op.operationCode())).toList()) {
-                String rejectedNonce = unique("nonce-disabled-capability-write");
-                CommonResult<?> rejected = postSigned(operation.path(), "{}".getBytes(StandardCharsets.UTF_8),
-                        projectCredentials(CURRENT_KEY_VERSION), System.currentTimeMillis(), rejectedNonce);
-                assertThat(rejected.getCode()).isEqualTo(BUYER_AUTH_INVALID.getCode());
-                assertNonceRows(rejectedNonce, 0L);
+            byte[] body = "{\"buyerOrderNo\":\"AUTH-SUSPENDED-HISTORY\"}".getBytes(StandardCharsets.UTF_8);
+            for (ProjectAuthOperations.Operation operation : standardOperations().toList()) {
+                boolean summaryQuery = ProjectAuthOperations.STANDARD_ORDER_QUERY.equals(operation.operationCode())
+                        || ProjectAuthOperations.STANDARD_ORDER_QUERY_V2.equals(operation.operationCode());
+                String nonce = unique("nonce-disabled-capability");
+                CommonResult<?> result = postSigned(operation.path(), body,
+                        projectCredentials(CURRENT_KEY_VERSION), System.currentTimeMillis(), nonce);
+                assertThat(result.getCode()).as(operation.operationCode()).isEqualTo(summaryQuery
+                        ? SUPPLY_CHAIN_ORDER_NOT_FOUND.getCode() : BUYER_AUTH_INVALID.getCode());
+                assertNonceRows(nonce, summaryQuery ? 1L : 0L);
             }
         } finally {
             jdbc.update("UPDATE sc_buyer_project SET status = ? WHERE id = ?", ProjectAuthStatus.ENABLED.code(), PROJECT_ID);

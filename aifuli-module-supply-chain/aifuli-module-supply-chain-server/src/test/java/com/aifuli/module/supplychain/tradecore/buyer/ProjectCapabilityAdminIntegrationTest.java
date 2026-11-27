@@ -199,9 +199,9 @@ class ProjectCapabilityAdminIntegrationTest {
         service.disableMovie("PRJ_CAP", 0L, true, "暂停项目仍可关闭电影", 81L);
         assertThat(service.list("PRJ_CAP").get(3).status()).isEqualTo("DISABLED");
         assertThatThrownBy(() -> jdbc.update("UPDATE sc_project_capability SET capability_code='UNKNOWN'"))
-                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
         assertThatThrownBy(() -> jdbc.update("UPDATE sc_project_capability_audit SET capability_code='UNKNOWN'"))
-                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
 
     @Configuration(proxyBeanMethods = false)

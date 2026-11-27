@@ -80,6 +80,7 @@ class CardshopAssetIntegrationTest {
                         new BusinessNoGenerator(new UlidGenerator()),
                         null,
                         json,
+                        null,
                         null);
     }
 

@@ -309,17 +309,18 @@ public interface SupplyChainErrorCodeConstants {
     /** 当日永久预留容量不足；次日或容量问题处理后使用原幂等键重试。 */
     ErrorCode ORDER_NO_CAPACITY_EXHAUSTED = error(1_050_001_181, "当日订单编号可预留容量不足");
 
+    /** 商户额度管理拒绝；不将审计数据库故障误报为版本冲突。 */
+    ErrorCode MERCHANT_QUOTA_NOT_FOUND = error(1_050_001_203, "商户额度不存在");
+    ErrorCode MERCHANT_QUOTA_VERSION_CONFLICT = error(1_050_001_204, "商户额度已存在或版本已变化，请刷新后重新确认");
+    ErrorCode MERCHANT_QUOTA_PARAMETER_INVALID = error(1_050_001_205, "商户额度管理参数不正确");
+
     /**
      * 电影定价模板、基础公式与规则错误，设计见
      * {@code docs/superpowers/specs/2026-11-17-movie-optional-pricing-qlexpress-design.md#42-核心封闭枚举与错误码目录}。
      * 原 182/184/185/186 与历史业务重号，趁开发期按方案 A 重编号至 199..202。
      */
     ErrorCode MOVIE_PRICING_TEMPLATE_NOT_FOUND = error(1_050_001_199, "电影定价模板不存在");
-    /**
-     * @deprecated 采购商强制前置已取消，待 T08 随旧选品强校验一并物理删除；删除时严禁移除 RETRY_DIRECTIVES 中归属 SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT 的 1_050_001_183。
-     */
-    @Deprecated(forRemoval = true)
-    ErrorCode MOVIE_PRICING_PARENT_REQUIRED = error(1_050_001_183, "所属采购商必须有同电影SPU的可用定价模板");
+    ErrorCode MOVIE_PRICING_PARENT_REQUIRED = error(1_050_001_206, "所属采购商必须有同电影SPU的可用定价模板");
     ErrorCode MOVIE_PRICING_SCOPE_INVALID = error(1_050_001_200, "电影定价模板归属或服务商品不匹配");
     ErrorCode MOVIE_PRICING_VERSION_CONFLICT = error(1_050_001_201, "电影定价模板已变化，请刷新后重试");
     ErrorCode MOVIE_PRICING_RULE_INVALID = error(1_050_001_202, "电影定价规则不合法：{}");
@@ -344,6 +345,10 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode ROUTING_POLICY_WEIGHT_SNAPSHOT_MISSING = error(1_050_001_194, "路由策略版本缺少完整权重快照，请先修复配置");
 
     Map<Integer, RetryDirective> RETRY_DIRECTIVES = Map.ofEntries(
+            entry(MERCHANT_QUOTA_NOT_FOUND, RetryDirective.DO_NOT_RETRY),
+            entry(MERCHANT_QUOTA_VERSION_CONFLICT, RetryDirective.DO_NOT_RETRY),
+            entry(MERCHANT_QUOTA_PARAMETER_INVALID, RetryDirective.DO_NOT_RETRY),
+            entry(MOVIE_PRICING_PARENT_REQUIRED, RetryDirective.DO_NOT_RETRY),
             entry(ROUTING_RULE_PRODUCTS_REQUIRED, RetryDirective.DO_NOT_RETRY),
             entry(ROUTING_RULE_PRODUCT_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(ROUTING_RULE_DEFAULT_INVALID, RetryDirective.DO_NOT_RETRY),

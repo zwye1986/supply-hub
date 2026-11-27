@@ -41,3 +41,20 @@ bash script/deploy/supplyhub-test/install-nginx-pro197.sh
 5. 回退配置用 `2026-10-26-oss-internal-endpoint-rollback.sql` 并重启infra；如需回退制品，应先恢复公网配置。原生适配器每次操作只有一次网络尝试，失败会上抛，不启用SDK透明重试。
 
 上述脚本不会因代码合入而自动执行。此次本地修改未部署或改变共享数据库配置，实际切换与验收结果写入 `docs/集成测试.md`。
+
+
+## 仁跃回调本机验收
+
+设计：`docs/superpowers/specs/2026-10-23-renyue-independent-callback-routing-design.md`。
+模板限定 `/callbacks/suppliers/renyue/<正整数版本ID>` POST，非法路径 404、其它方法 405；回执认证仍由供应链完成。
+本地修改模板不代表 pro197 已更新，不可用静态兜底 HTTP 200 当业务 ACK。
+
+在仓库根目录使用已有或临时编译的 Nginx 程序执行：
+
+```bash
+NGINX_BINARY=/path/to/nginx python3 script/test/test_renyue_callback_nginx.py
+```
+
+测试只用临时合成证书、回环上游和随机本机端口，先校验完整根配置，再验证透传及拒绝；退出后清理本机进程。
+可指定 `NGINX_TEST_ARTIFACT_DIR` 保存无密钥的测试根配置。`--static-only` 仅静态合同，不代替真实 Nginx 验收。
+pro197 的实际 Nginx 版本、根配置、证书和上游须另获部署授权后验证；此处不提供自动远端执行步骤。

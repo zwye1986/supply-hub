@@ -32,7 +32,8 @@ class CardshopHttpContractTest {
     @Test void sendsExactOriginalIdentityAndSignedFieldsAndReadsAllIndependentEncryptedStates() throws Exception {
         try (var server = new MockWebServer(); var input = getClass().getResourceAsStream("/cardshop/coupon-v1-vectors.json")) {
             var executor = new CardshopOperationExecutor(CardshopHttpClientTest.localClient(server),tokens(),new CardshopProtocol());
-            for (var vector : json.readTree(input).get("orders")) {
+            var orders = json.readTree(input).get("orders");
+            for (var vector : orders) {
                 byte[] plaintext = json.writeValueAsBytes(vector.get("response"));
                 server.enqueue(new MockResponse().setBody(json.createObjectNode().put("code",200)
                         .put("data",Base64.getEncoder().encodeToString(cipher(Cipher.ENCRYPT_MODE).doFinal(plaintext))).toString()));
@@ -57,7 +58,7 @@ class CardshopHttpContractTest {
                     assertThat(body.path("expected_total_price_fen").textValue()).isEqualTo("10300");
                 }
             }
-            assertThat(server.getRequestCount()).isEqualTo(8);
+            assertThat(server.getRequestCount()).isEqualTo(orders.size());
         }
     }
 

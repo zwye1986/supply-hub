@@ -25,6 +25,19 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class SupplyChainErrorMappingTest {
 
+    /** dev既有商品/分类错误码保持原值，额度新合同不得覆盖。
+     * 设计：docs/superpowers/specs/2026-10-31-dev-merge-compatibility-design.md#5-自动合并后的错误码冲突。
+     */
+    @org.junit.jupiter.api.Test
+    void merchantQuotaCodesDoNotShadowDevProductContracts() {
+        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_NOT_FOUND, 1_050_001_203,
+                "商户额度不存在", RetryDirective.DO_NOT_RETRY);
+        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_VERSION_CONFLICT, 1_050_001_204,
+                "商户额度已存在或版本已变化，请刷新后重新确认", RetryDirective.DO_NOT_RETRY);
+        assertErrorContract(SupplyChainErrorCodeConstants.MERCHANT_QUOTA_PARAMETER_INVALID, 1_050_001_205,
+                "商户额度管理参数不正确", RetryDirective.DO_NOT_RETRY);
+    }
+
     @Test
     void productTypeDisableRejectionHasExplicitFrontendMessageAndConditionalRetry() {
         assertErrorContract(SupplyChainErrorCodeConstants.PRODUCT_TYPE_DISABLE_FORBIDDEN_HAS_PRODUCTS,

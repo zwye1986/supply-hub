@@ -14,6 +14,20 @@ public interface AdapterMetadata {
     /** 旧单槽适配器兼容默认；集模式必须显式声明，不能推断或混用主键。 */
     default CredentialBindingMode credentialBindingMode() { return CredentialBindingMode.SINGLE_SLOT; }
 
+    /**
+     * 新单步骤冻结路径的显式选择；默认不启用，不按无fulfillmentSteps推断或改变旧QNM/华昇。
+     * 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#31-单步骤检查点v1。
+     */
+    default com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint.RecoveryContract singleStepRecoveryContract() {
+        return null;
+    }
+
+    /** 单步商户额度平台由代码映射；非单步旧协议不会调用，隔离测试可显式选择。
+     * 设计：docs/superpowers/specs/2026-10-18-single-step-merchant-quota-design.md#41-额度域。 */
+    default com.aifuli.module.supplychain.tradecore.supply.domain.MerchantQuotaPlatform merchantQuotaPlatform() {
+        return com.aifuli.module.supplychain.tradecore.supply.domain.MerchantQuotaPlatform.forAdapter(adapterType());
+    }
+
     /** 非秘密扩展参数的封闭 Schema，默认沿用连接器 Schema。 */
     default String extraConfigSchemaResource() { return connectorSchemaResource(); }
 
@@ -62,6 +76,13 @@ public interface AdapterMetadata {
     MappingTemplates mappingTemplates();
 
     /**
+     * 核对映射的协议内容，由配置验证、发布及已发布解析入口共同调用；不执行资金或重路由动作。
+     * 封闭适配器覆盖此方法，生命周期仍由入口校验；默认不增加约束，保留既有可扩展适配器行为。
+     * 设计见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#22-发布合同。
+     */
+    default void validateMappings(List<StatusMappingDefinitionDO> statuses, List<SupplierErrorCodeMapDO> errors) {}
+
+    /**
      * 是否允许在草稿上逐条追加状态映射；可扩展适配器默认允许，封闭模板必须显式关闭。
      * 这里只声明协议约束，版本生命周期与 HTTP 权限由各自入口负责。
      * 设计见 docs/superpowers/specs/2026-10-12-huasheng-fulfillment-hardening-design.md#31-后端元数据与查询。
@@ -76,9 +97,6 @@ public interface AdapterMetadata {
      * 设计见 docs/superpowers/specs/2026-09-16-movie-supply-schedule-design.md#84-lx-配置适配器与管理契约2026-11-04。
      */
     default boolean requiresOrderMappings() { return true; }
-
-    /** 同一协议约束在验证、发布和运行时重复检查；默认沿用通用映射校验。 */
-    default void validateMappings(List<StatusMappingDefinitionDO> statuses, List<SupplierErrorCodeMapDO> errors) {}
 
     /**
      * 适配器对凭据项提供方与业务秘密版本的附加约束；只检查身份，不接触秘密材料。

@@ -176,7 +176,7 @@ class MovieLxConnectorLifecycleTest {
         when(connectorMapper.selectById(3L)).thenReturn(connector(lx));
         var resolver = new PublishedConnectorConfigurationResolver(versionMapper, connectorMapper, capabilityMapper,
                 statusMappingMapper, errorCodeMapMapper, metadataRegistry, new ClosedJsonSchemaValidator(json),
-                json, credentialBindingValidator);
+                json, credentialBindingValidator, null, null, null);
         assertThat(resolver.resolve(3L).capabilities()).isEmpty();
         when(capabilityMapper.selectByConnectorVersionId(3L)).thenReturn(List.of(
                 SupplierConnectorCapabilityDO.builder().capabilityCode(Capability.QUERY_ORDER.name()).enabled((short) 1).build()));

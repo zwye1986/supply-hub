@@ -93,19 +93,13 @@ class MoviePricingAdminContractTest extends MoviePricingMySqlTestSupport {
 
     /** 采购商全国定价落为模板，项目继承时专属引用明确为空。 */
     @Test
-    void buyerNationalPublicationExposesNullProjectBindingAndBuyerSource() throws Exception {
+    void legacyNationalPublicationRejectsUseTemplate() throws Exception {
         Fixture fixture = fixture();
         mvc.perform(put(buyerPath(fixture)).contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(new MoviePricingAdminController.NationalRequest(null, config("120")))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
-        String response = mvc.perform(get(projectPath(fixture)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
-                .andExpect(jsonPath("$.data.template.scope").value("BUYER"))
-                .andExpect(jsonPath("$.data.nationalConfig.distributionRule.percentage").value(120))
-                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
-        JsonNode resolved = mapper.readTree(response).path("data");
-        assertThat(resolved.has("projectTemplateId")).isTrue();
-        assertThat(resolved.path("projectTemplateId").isNull()).isTrue();
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(MOVIE_PRICING_USE_TEMPLATE.getCode()));
+        mvc.perform(get(projectPath(fixture))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(MOVIE_PRICING_PARENT_REQUIRED.getCode()));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_template WHERE project_id=?",
                 Long.class, fixture.projectId())).isZero();
     }
@@ -138,27 +132,12 @@ class MoviePricingAdminContractTest extends MoviePricingMySqlTestSupport {
     @Test
     void exclusiveNationalEditCopiesCityAndRemainsIndependentFromLaterBuyerPublication() throws Exception {
         Fixture fixture = fixture();
-        TemplateDetail buyer = publishBuyer(fixture, List.of(new RegionRule(RegionType.NATIONAL, null, config("120")),
+        publishBuyer(fixture, List.of(new RegionRule(RegionType.NATIONAL, null, config("120")),
                 new RegionRule(RegionType.CITY, "110100", config("130"))));
         mvc.perform(put(projectPath(fixture) + "/national").contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(new MoviePricingAdminController.NationalRequest(null, config("140")))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
-        TemplateDetail changed = service.saveDraft(new DraftCommand(Scope.BUYER, fixture.buyerId(), null,
-                fixture.spuId(), null, buyer.template().version(), null,
-                List.of(new RegionRule(RegionType.NATIONAL, null, config("170")),
-                        new RegionRule(RegionType.CITY, "110100", config("190")))), OPERATOR);
-        service.publish(new PublishCommand(changed.template().id(), changed.drafts().get(0).id(),
-                changed.template().version()), OPERATOR);
-        var request = new MoviePricingAdminController.PreviewRequest(Scope.PROJECT, fixture.buyerId(),
-                fixture.projectId(), fixture.spuId(), null, "110100", 10000L, null, 8000L, 2L);
-        mvc.perform(post(ROOT + "/preview").contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(request)))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
-                .andExpect(jsonPath("$.data.resolved.template.scope").value("PROJECT"))
-                .andExpect(jsonPath("$.data.matchedRegionType").value("CITY"))
-                .andExpect(jsonPath("$.data.unitPricing.distributionPriceCents").value(13000))
-                .andExpect(jsonPath("$.data.distributionSubtotalCents").value(26000))
-                .andExpect(jsonPath("$.data.serviceFeeCents").value(200));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(MOVIE_PRICING_USE_TEMPLATE.getCode()));
+        assertThat(service.getDetail(Scope.PROJECT, fixture.buyerId(), fixture.projectId(), fixture.spuId())).isNull();
     }
 
     /** 只读权限不能修改模板，拒绝后当前发布版本和乐观锁都保持原样。 */
@@ -213,7 +192,7 @@ class MoviePricingAdminContractTest extends MoviePricingMySqlTestSupport {
         mvc.perform(put(buyerPath(fixture)).contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(new MoviePricingAdminController.NationalRequest(
                                 first.template().version(), config("140")))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(MOVIE_PRICING_VERSION_CONFLICT.getCode()));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(MOVIE_PRICING_USE_TEMPLATE.getCode()));
         assertThat(service.findBuyerPricing(fixture.buyerId(), fixture.spuId()).nationalConfig()
                 .distributionRule().percentage()).isEqualByComparingTo("130");
     }
@@ -245,7 +224,7 @@ class MoviePricingAdminContractTest extends MoviePricingMySqlTestSupport {
     private List<Long> rowCounts() {
         return List.of(jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_template", Long.class),
                 jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_template_version", Long.class),
-                jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_rule", Long.class));
+                jdbc.queryForObject("SELECT COUNT(*) FROM sc_movie_pricing_expression_rule", Long.class));
     }
 
     /** 构造稳定的采购商及项目业务编码路径。 */

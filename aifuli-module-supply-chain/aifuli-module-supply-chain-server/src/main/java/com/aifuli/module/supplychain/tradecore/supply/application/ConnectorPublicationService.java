@@ -95,7 +95,8 @@ public class ConnectorPublicationService {
         if (!java.util.Objects.equals(setId, version.getCredentialSetId())) {
             throw new IllegalStateException("Connector credential association changed during publication");
         }
-        credentialBindingValidator.verify(metadataRegistry.require(connector.getAdapterType()), connector.getSupplierId(), version, true);
+        var metadata = metadataRegistry.require(connector.getAdapterType());
+        credentialBindingValidator.verify(metadata, connector.getSupplierId(), version, true);
         LocalDateTime now = now();
         if (connector.getVersion() != command.expectedConnectorVersion()
                 || version.getStatus() != ConnectorVersionStatus.VALIDATED.getCode()
@@ -103,7 +104,6 @@ public class ConnectorPublicationService {
                 || !version.getValidationExpiresAt().isAfter(now)) {
             throw new IllegalStateException("Connector version is not valid for publication");
         }
-        var metadata = metadataRegistry.require(connector.getAdapterType());
         List<StatusMappingDefinitionDO> statuses = statusMappingMapper.selectByConnectorVersionId(version.getId());
         if ((metadata.requiresOrderMappings() && statuses.isEmpty())
                 || statuses.stream().anyMatch(mapping -> mapping.getStatus() != 0)) {

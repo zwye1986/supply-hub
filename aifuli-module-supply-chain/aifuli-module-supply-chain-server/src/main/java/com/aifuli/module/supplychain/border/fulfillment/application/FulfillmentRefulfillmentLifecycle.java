@@ -183,7 +183,8 @@ public class FulfillmentRefulfillmentLifecycle {
             var next = preparation.createBOrder(ctx.order(), ctx.request(), selected, now, billno, attemptNumbers.bOrderNo(), attemptNo);
             bOrders.insert(next);
             target = next;
-            var operation = sourceParameters == null ? preparation.createOperation(next, sku, ctx.order().getFulfillmentAccountValue(), traceId, now)
+            var operation = sourceParameters == null ? preparation.createOperation(next, ctx.request(), sku, ctx.order().getFulfillmentAccountType(),
+                            ctx.order().getFulfillmentAccountValue(), traceId, now)
                     : preparation.createHuashengPreparedOperation(next, new HuashengCheckpoint.PlaceParameters(billno, sourceParameters.couponId(),
                     sourceParameters.num(), sourceParameters.expireTime(), sourceParameters.outMobile(), sourceParameters.notifyUrl()), traceId, now);
             operations.insert(operation);
@@ -206,7 +207,7 @@ public class FulfillmentRefulfillmentLifecycle {
             statusLogs.insert(OrderStatusLogDO.builder().orderId(order.getId()).detailVersion(order.getDetailVersion()).fromOrderStatus(fromStatus).toOrderStatus(order.getOrderStatus())
                     .fromAftersaleStatus(order.getAftersaleStatus()).toAftersaleStatus(order.getAftersaleStatus()).businessStage(order.getBusinessStage())
                     .sourceEventType(type).sourceEventNo(command.actionNo()).reasonCode(MANUAL_CONFIRMED_FAILURE).traceId(traceId).createdAt(now).build());
-            preparation.scheduleHuashengPreparationWatchdogIfApplicable(operation, traceId, now);
+            preparation.schedulePreparationWatchdogIfApplicable(operation, traceId, now);
             outbox.appendLocal(FulfillmentOutboxCodes.AGGREGATE_B_ORDER, next.getBOrderNo(), 0,
                     FulfillmentOutboxCodes.EVENT_FULFILLMENT_OPERATION_READY, FulfillmentOutboxCodes.TARGET_FULFILLMENT_OPERATION_WORKER,
                     Map.of("operationNo", operation.getOperationNo(), "bOrderNo", next.getBOrderNo()), traceId, order.getOrderNo(), command.actionNo(), now);
@@ -217,7 +218,8 @@ public class FulfillmentRefulfillmentLifecycle {
             action.setTargetBOrderId(next.getId()); action.setTargetOperationNo(operation.getOperationNo());
             action.setCompletionSummary("新采购尝试已提交，继续占用原冻结资金；不代表供应商已履约成功");
             snapshot.put("targetBOrderId", next.getId()); snapshot.put("targetOperationNo", operation.getOperationNo());
-            if (operation.getCheckpointCiphertext() != null) {
+            if (AdapterStepCode.PLACE_ORDER.name().equals(operation.getAdapterStepCode())
+                    && operation.getCheckpointCiphertext() != null) {
                 var checkpoint = checkpointCodec.decrypt(new HuashengCheckpointCodec.Stored(operation.getCheckpointSchemaVersion(),
                         operation.getCheckpointKeyVersion(), operation.getCheckpointCiphertext()), new HuashengCheckpoint.Binding(next.getId(),
                         next.getBOrderNo(), operation.getOperationNo(), operation.getSequenceNo(), AdapterStepCode.valueOf(operation.getAdapterStepCode()),

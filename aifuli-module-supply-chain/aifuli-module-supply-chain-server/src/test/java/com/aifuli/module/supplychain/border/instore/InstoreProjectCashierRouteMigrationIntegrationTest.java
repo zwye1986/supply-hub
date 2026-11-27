@@ -93,7 +93,7 @@ class InstoreProjectCashierRouteMigrationIntegrationTest {
         // 完整清单包含两个 074 changeSet，再次执行不重复迁移。
         long changeSetCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class);
-        assertThat(changeSetCount).isEqualTo(78L);
+        assertThat(changeSetCount).isEqualTo(82L);
         updateRemaining(dataSource);
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(changeSetCount);

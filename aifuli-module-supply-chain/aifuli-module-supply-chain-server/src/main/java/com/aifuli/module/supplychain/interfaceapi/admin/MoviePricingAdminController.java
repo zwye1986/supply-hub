@@ -5,8 +5,11 @@ import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingModels.
 import com.aifuli.module.supplychain.tradecore.catalog.movie.MoviePricingService;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PriceDependencies;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCalculator.PricingConfig;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE;
 import io.swagger.v3.oas.annotations.Operation;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE;
 import io.swagger.v3.oas.annotations.media.Schema;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.MOVIE_PRICING_USE_TEMPLATE;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
@@ -81,6 +84,8 @@ public class MoviePricingAdminController {
                 getLoginUserId()));
     }
 
+    /** 新版已废止；保留路径仅返回明确业务拒绝，不再写区域规则表。 */
+    @Deprecated(forRemoval = true)
     /** 采购商快捷入口只替换全国规则，已有城市例外保留在新发布版本中。 */
     @PutMapping("/buyers/{buyerCode}/spus/{spuId}/national")
     @PreAuthorize(MOVIE_PRICING_UPDATE_EXPRESSION)
@@ -88,10 +93,11 @@ public class MoviePricingAdminController {
     public CommonResult<TemplateDetail> saveBuyerNational(@PathVariable String buyerCode,
                                                           @PathVariable @Positive Long spuId,
                                                           @Valid @RequestBody NationalRequest request) {
-        return success(service.publishBuyerNational(buyerCode, spuId, request.expectedVersion(), request.config(),
-                getLoginUserId()));
+        throw com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception(MOVIE_PRICING_USE_TEMPLATE);
     }
 
+    /** 新版已废止；保留路径仅返回明确业务拒绝，不再写区域规则表。 */
+    @Deprecated(forRemoval = true)
     /** 项目首次专属价复制上级完整模板；之后只修改项目自己的全国规则。 */
     @PutMapping("/projects/{projectCode}/spus/{spuId}/national")
     @PreAuthorize(MOVIE_PRICING_UPDATE_EXPRESSION)
@@ -99,8 +105,7 @@ public class MoviePricingAdminController {
     public CommonResult<TemplateDetail> saveProjectNational(@PathVariable String projectCode,
                                                             @PathVariable @Positive Long spuId,
                                                             @Valid @RequestBody NationalRequest request) {
-        return success(service.publishProjectNational(projectCode, spuId, request.expectedVersion(), request.config(),
-                getLoginUserId()));
+        throw com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception(MOVIE_PRICING_USE_TEMPLATE);
     }
 
     /** 专属引用为空时仍返回实际生效的采购商模板，两个含义不能混为同一字段。 */

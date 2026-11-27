@@ -81,7 +81,7 @@ class CardshopConnectorBoundaryTest {
         when(binding.extraParameters(any(), any())).thenReturn(Map.of());
         when(binding.frozenItems(version)).thenReturn(List.of());
         var resolver = new PublishedConnectorConfigurationResolver(versions, connectors, caps, statuses, errors,
-                registry, new ClosedJsonSchemaValidator(json), json, binding);
+                registry, new ClosedJsonSchemaValidator(json), json, binding, null, null, null);
         when(caps.selectByConnectorVersionId(2L)).thenReturn(capabilities("ISSUE_ASSET", "QUERY_ORDER"));
         assertThat(resolver.resolve(2L).capabilities()).isEqualTo(Set.of(Capability.ISSUE_ASSET, Capability.QUERY_ORDER));
         for (String[] codes : List.of(new String[]{"ISSUE_ASSET"}, new String[]{"ISSUE_ASSET", "QUERY_ORDER", "RECEIVE_CALLBACK"})) {
@@ -105,7 +105,7 @@ class CardshopConnectorBoundaryTest {
         when(binding.extraParameters(any(), any())).thenReturn(Map.of());
         when(binding.frozenItems(version)).thenReturn(List.of());
         var resolver = new PublishedConnectorConfigurationResolver(versions, connectors, caps, statuses, errors,
-                registry, new ClosedJsonSchemaValidator(json), json, binding);
+                registry, new ClosedJsonSchemaValidator(json), json, binding, null, null, null);
         when(caps.selectByConnectorVersionId(2L)).thenReturn(capabilities("ISSUE_ASSET", "QUERY_ORDER"));
         assertThatThrownBy(() -> resolver.resolve(2L)).isInstanceOf(IllegalStateException.class);
         var frozen = resolver.resolveFrozenSnapshot(2L);
@@ -133,7 +133,7 @@ class CardshopConnectorBoundaryTest {
         var caps = mock(SupplierConnectorCapabilityMapper.class);
         when(caps.selectByConnectorVersionId(2L)).thenReturn(capabilities("ISSUE_ASSET", "QUERY_ORDER"));
         var resolver = new PublishedConnectorConfigurationResolver(versions, connectors, caps, statuses, errors,
-                registry, new ClosedJsonSchemaValidator(json), json, realBinding);
+                registry, new ClosedJsonSchemaValidator(json), json, realBinding, null, null, null);
         var frozen = resolver.resolveFrozenSnapshot(2L);
         assertThat(frozen.connectorVersionId()).isEqualTo(2L);
         assertThat(frozen.frozenCredentialItems()).hasSize(2);

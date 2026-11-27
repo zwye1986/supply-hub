@@ -80,13 +80,13 @@ class MoviePricingServiceIntegrationTest extends MoviePricingMySqlTestSupport {
         assertThat(own.currentVersion().rules().stream().filter(r -> r.regionType() == RegionType.CITY).findFirst().orElseThrow()
                 .config().distributionRule().percentage()).isEqualByComparingTo("80");
         assertThat(service.resolveProjectPricing(f.projectId(), f.spuId()).projectTemplateId()).isEqualTo(own.template().id());
-        String oldRules = jdbc.queryForObject("SELECT pricing_config_json FROM sc_movie_pricing_rule WHERE template_version_id=? AND region_type='NATIONAL'",
+        String oldRules = jdbc.queryForObject("SELECT ancillary_config_json FROM sc_movie_pricing_expression_rule WHERE template_version_id=? AND rule_code='REGION_1'",
                 String.class, own.currentVersion().id());
         service.publishBuyerNational(f.buyerCode(), f.spuId(), buyer.template().version(), config("95"), 7L);
         assertThat(service.resolveProjectPricing(f.projectId(), f.spuId()).nationalConfig().distributionRule().percentage()).isEqualByComparingTo("75");
         TemplateDetail next = service.publishProjectNational(f.projectCode(), f.spuId(), own.template().version(), config("70"), 7L);
         assertThat(next.currentVersion().rules()).hasSize(2);
-        assertThat(jdbc.queryForObject("SELECT pricing_config_json FROM sc_movie_pricing_rule WHERE template_version_id=? AND region_type='NATIONAL'",
+        assertThat(jdbc.queryForObject("SELECT ancillary_config_json FROM sc_movie_pricing_expression_rule WHERE template_version_id=? AND rule_code='REGION_1'",
                 String.class, own.currentVersion().id())).isEqualTo(oldRules);
         service.onProjectProductSelected(f.projectId(), f.sku(), null, 7L);
         service.onProjectProductSelected(f.projectId(), f.sku(), ProjectOverrides.allInherited(), 7L);
@@ -197,14 +197,14 @@ class MoviePricingServiceIntegrationTest extends MoviePricingMySqlTestSupport {
         TemplateDetail published = publish(saveBuyerDraft(f, List.of(new RegionRule(RegionType.NATIONAL, null, config("90")))));
         service.onBuyerProductSelected(other.buyerId(), other.sku(), overrides(config("80")), 7L);
         Long id = published.currentVersion().id();
-        String original = jdbc.queryForObject("SELECT pricing_config_json FROM sc_movie_pricing_rule WHERE template_version_id=?", String.class, id);
-        for (String expression : List.of("JSON_SET(pricing_config_json, '$.unknownField', 1)",
-                "JSON_REMOVE(pricing_config_json, '$.serviceFeeRule.hideCopy')",
-                "JSON_SET(pricing_config_json, '$.distributionRule.mode', 'UNKNOWN')")) {
-            jdbc.update("UPDATE sc_movie_pricing_rule SET pricing_config_json=" + expression + " WHERE template_version_id=?", id);
+        String original = jdbc.queryForObject("SELECT ancillary_config_json FROM sc_movie_pricing_expression_rule WHERE template_version_id=?", String.class, id);
+        for (String expression : List.of("JSON_SET(ancillary_config_json, '$.unknownField', 1)",
+                "JSON_REMOVE(ancillary_config_json, '$.serviceFeeRule.hideCopy')",
+                "JSON_SET(ancillary_config_json, '$.distributionRule.mode', 'UNKNOWN')")) {
+            jdbc.update("UPDATE sc_movie_pricing_expression_rule SET ancillary_config_json=" + expression + " WHERE template_version_id=?", id);
             assertThatThrownBy(() -> service.findBuyerPricing(f.buyerId(), f.spuId())).isInstanceOfSatisfying(ServiceException.class,
                     ex -> assertThat(ex.getCode()).isEqualTo(MOVIE_PRICING_RULE_INVALID.getCode()));
-            jdbc.update("UPDATE sc_movie_pricing_rule SET pricing_config_json=? WHERE template_version_id=?", original, id);
+            jdbc.update("UPDATE sc_movie_pricing_expression_rule SET ancillary_config_json=? WHERE template_version_id=?", original, id);
         }
         assertThatThrownBy(() -> service.preview(new PreviewCommand(Scope.BUYER, other.buyerId(), null, other.spuId(), id, null,
                 new PriceDependencies(100L, null, 80L), 1))).isInstanceOfSatisfying(ServiceException.class,
