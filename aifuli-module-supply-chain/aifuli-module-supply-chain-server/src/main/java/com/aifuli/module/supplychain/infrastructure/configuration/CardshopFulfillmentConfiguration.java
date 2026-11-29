@@ -1,6 +1,8 @@
 package com.aifuli.module.supplychain.infrastructure.configuration;
 
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
+import org.springframework.beans.factory.ObjectProvider;
 import com.aifuli.module.supplychain.infrastructure.token.cardshop.CardshopTokenManager;
 import com.aifuli.module.supplychain.supplieradapter.cardshop.*;
 import com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata;
@@ -24,7 +26,8 @@ public class CardshopFulfillmentConfiguration {
     @Bean public CardshopTokenManager cardshopTokenManager(StringRedisTemplate redis, RedissonClient redisson, CardshopHttpClient http) {
         return new CardshopTokenManager(redis,redisson,http);
     }
-    @Bean public CardshopOperationExecutor cardshopOperationExecutor(CardshopHttpClient http, CardshopTokenManager tokens, CardshopProtocol protocol) {
-        return new CardshopOperationExecutor(http,tokens,protocol);
+    @Bean public CardshopOperationExecutor cardshopOperationExecutor(CardshopHttpClient http, CardshopTokenManager tokens,
+            CardshopProtocol protocol, ObjectProvider<SupplierCallEvidenceService> audit) {
+        return new CardshopOperationExecutor(http, tokens, protocol, audit.getIfAvailable());
     }
 }

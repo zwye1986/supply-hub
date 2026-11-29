@@ -579,6 +579,38 @@ public class HuashengHttpContractTest {
     }
 
     @Test
+    void businessHttpErrorsReadOnlyUpToTheDecodedLimitWithoutRetry() {
+        for (int size : new int[]{19, 1_048_576, 1_048_577, 1_048_600}) {
+            server.enqueue(new MockResponse().setResponseCode(500).setBody("x".repeat(size)));
+            HuashengCallContext context = createCallContext(serverBaseUrl);
+            var query = com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengQueryRequest.byOutOrderSn("OP_20261007_001");
+            var wire = buildWire(HuashengEndpoint.QUERY, query, context, Optional.of("BEARER_TOKEN_01"));
+            var diag = safeDiagnosticsOf(executor.exchange(wire,
+                    HuashengTransportContext.from(context, System.nanoTime() + 10_000_000_000L, 1)));
+            assertEquals(HuashengFailureKind.HTTP_ERROR, diag.failureKind());
+            assertEquals(500, diag.evidence().get().httpStatus().getAsInt());
+            assertEquals(Math.min(size, 1_048_577), diag.evidence().get().responseBytes());
+        }
+        assertEquals(4, server.getRequestCount());
+    }
+
+    @Test
+    void businessHttpErrorKeepsStatusWhenBodyExceedsSharedDeadline() {
+        server.enqueue(new MockResponse().setResponseCode(503).setBody("delayed")
+                .setBodyDelay(5, java.util.concurrent.TimeUnit.SECONDS));
+        HuashengCallContext context = createCallContext(serverBaseUrl);
+        var query = com.aifuli.module.supplychain.supplieradapter.huasheng.protocol.HuashengQueryRequest.byOutOrderSn("OP_20261007_001");
+        var wire = buildWire(HuashengEndpoint.QUERY, query, context, Optional.of("BEARER_TOKEN_01"));
+        var diag = safeDiagnosticsOf(executor.exchange(wire,
+                HuashengTransportContext.from(context, System.nanoTime() + 2_000_000_000L, 1)));
+        assertEquals(HuashengFailureKind.HTTP_ERROR, diag.failureKind());
+        assertEquals(503, diag.evidence().get().httpStatus().getAsInt());
+        assertEquals(0, diag.evidence().get().responseBytes());
+        assertTrue(diag.evidence().get().durationMs() < 4_000);
+        assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
     @DisplayName("HTTPS-HTTP408/§17.4: 408 响应归 HTTP_ERROR，不发生隐式重试")
     void httpsHttp408NoImplicitRetry() {
         server.enqueue(new MockResponse().setResponseCode(408));

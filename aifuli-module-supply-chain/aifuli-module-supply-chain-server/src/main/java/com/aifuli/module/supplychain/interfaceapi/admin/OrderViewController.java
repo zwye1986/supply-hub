@@ -129,6 +129,18 @@ public class OrderViewController {
         return success(queryService.routeRecord(orderNo));
     }
 
+    @GetMapping("/{orderNo}/route-record/calls/{callId}/payload")
+    @PreAuthorize("!T(com.aifuli.framework.security.core.util.SecurityFrameworkUtils).skipPermissionCheck() and ("
+            + ORDER_QUERY_EXPRESSION + ") and @ss.hasPermission('supply-chain:order-route-payload:query')")
+    @com.aifuli.framework.apilog.core.annotation.ApiAccessLog(requestEnable = false, responseEnable = false)
+    @Operation(summary = "授权查看供应商单次外呼原文")
+    public CommonResult<List<com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService.PayloadView>> getRouteCallPayload(
+            @Size(max = 32) @PathVariable String orderNo, @Size(max = 64) @PathVariable String callId,
+            HttpServletResponse response) {
+        response.setHeader("Cache-Control", "no-store");
+        return success(queryService.routeCallPayload(orderNo, callId, getLoginUserId()));
+    }
+
     @GetMapping("/export")
     @PreAuthorize(ORDER_EXPORT_EXPRESSION)
     @Operation(summary = "导出订单Excel(前端契约)",

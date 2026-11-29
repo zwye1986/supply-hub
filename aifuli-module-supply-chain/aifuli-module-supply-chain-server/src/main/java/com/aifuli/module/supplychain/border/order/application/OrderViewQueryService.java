@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.border.order.application;
 
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
+
 import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus;
@@ -121,6 +123,8 @@ public class OrderViewQueryService {
                     + " AND (spu.product_type IS NULL OR spu.product_type NOT IN ('MOVIE', 'DINING'))";
 
     private final SupplyChainOrderMapper orderMapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SupplierCallEvidenceService callEvidence;
     private final BOrderMapper bOrderMapper;
     private final SupplierMapper supplierMapper;
     private final FulfillmentRequestMapper fulfillmentRequestMapper;
@@ -229,6 +233,9 @@ public class OrderViewQueryService {
                 .orderByAsc(BOrderDO::getId));
         Map<Long, SupplierDO> suppliers = loadSuppliers(attempts);
         Map<Long, FulfillmentOperationDO> lastOperations = loadLastOperations(attempts);
+        Map<String, List<SupplierCallEvidenceService.CallSummary>> callsByAttempt = callEvidence == null ? Map.of()
+                : callEvidence.listForOrder(order.getId()).stream().collect(
+                        java.util.stream.Collectors.groupingBy(SupplierCallEvidenceService.CallSummary::attemptRef));
         List<RouteStep> steps = new ArrayList<>();
         int failCount = 0;
         BOrderDO active = null;
@@ -244,7 +251,8 @@ public class OrderViewQueryService {
             if (Boolean.TRUE.equals(attempt.getActiveFlag())) {
                 active = attempt;
             }
-            steps.add(toStep(attempt, suppliers, lastOperations, succeeded));
+            steps.add(toStep(attempt, suppliers, lastOperations, succeeded,
+                    callsByAttempt.getOrDefault(attempt.getBOrderNo(), List.of())));
         }
         BOrderDO finalAttempt = active != null ? active : lastSucceeded;
         SupplierDO finalSupplier = finalAttempt == null || finalAttempt.getSupplierId() == null
@@ -471,12 +479,12 @@ public class OrderViewQueryService {
     }
 
     private RouteStep toStep(BOrderDO attempt, Map<Long, SupplierDO> suppliers,
-                             Map<Long, FulfillmentOperationDO> lastOperations, boolean succeeded) {
+                             Map<Long, FulfillmentOperationDO> lastOperations, boolean succeeded,
+                             List<SupplierCallEvidenceService.CallSummary> calls) {
         SupplierDO supplier = attempt.getSupplierId() == null ? null : suppliers.get(attempt.getSupplierId());
         FulfillmentOperationDO lastOperation = lastOperations.get(attempt.getId());
         String resultClass = lastOperation == null ? null : lastOperation.getResultClass();
-        // TODO(设计§3.4)：sc_fulfillment_call_log 仅存请求/响应摘要（digest），无可读报文，
-        // request/response 本期返回空；原始报文回放待调用审计能力扩展后补充
+        // 请求响应原文按调用独立授权读取，路由摘要仅返回可用状态。
         return new RouteStep(
                 attempt.getAttemptNo(),
                 supplier == null ? null : supplier.getSupplierName(),
@@ -487,7 +495,8 @@ public class OrderViewQueryService {
                 succeeded ? null : OrderViewMappings.routeFailReason(resultClass),
                 resultClass,
                 null,
-                null);
+                null,
+                calls);
     }
 
     // ------------------------------------------------------------------ 资产明文（含审计）
@@ -897,6 +906,31 @@ public class OrderViewQueryService {
         return order;
     }
 
+    /** 订单可见性与明文权限由管理入口校验，成功读取须先写敏感访问审计。 */
+    public List<SupplierCallEvidenceService.PayloadView> routeCallPayload(String orderNo, String callId, Long userId) {
+        SupplyChainOrderDO order = requireOrderByNo(orderNo);
+        var payload = callEvidence.readPayload(order.getId(), callId);
+        if (payload.isEmpty()) {
+            throw exception(SUPPLY_CHAIN_ORDER_NOT_FOUND);
+        }
+        auditMapper.insert(SensitiveAccessAuditDO.builder()
+                .auditNo(businessNoGenerator.next(BusinessNoPrefixes.AUD))
+                .accessType("SUPPLIER_CALL_PAYLOAD_VIEW")
+                .principalType(PRINCIPAL_TYPE_ADMIN_USER)
+                .principalId(String.valueOf(userId))
+                .buyerId(order.getBuyerId())
+                .orderNo(orderNo)
+                .resourceType("SUPPLIER_CALL_PAYLOAD")
+                .resourceId(order.getId())
+                .scopeCode("ADMIN_ORDER_ROUTE_PAYLOAD")
+                .resultStatus(SensitiveAccessAuditResultStatus.SUCCESS.getCode())
+                .reasonCode("ADMIN_PLAINTEXT_VIEW")
+                .traceId(callId)
+                .accessedAt(databaseClock.now())
+                .build());
+        return payload;
+    }
+
     private Long resolveOrderIdBySupplierOrderNo(String supplierOrderNo) {
         if (!StringUtils.hasText(supplierOrderNo)) {
             return null;
@@ -1092,8 +1126,9 @@ public class OrderViewQueryService {
             @Schema(description = "分配数量") Long assignQty,
             @Schema(description = "失败原因：API_TIMEOUT/SUPPLIER_REJECT/API_ERROR") String failReason,
             @Schema(description = "原始结果分类码") String remark,
-            @Schema(description = "请求报文；调用审计仅存摘要，本期为空") String request,
-            @Schema(description = "响应报文；调用审计仅存摘要，本期为空") String response) {
+            @Schema(description = "旧请求字段，保留兼容") String request,
+            @Schema(description = "旧响应字段，保留兼容") String response,
+            @Schema(description = "实际外呼及原文可用状态") List<SupplierCallEvidenceService.CallSummary> calls) {
     }
 
     /** 内部资产聚合，避免列表路径触碰资产。 */
