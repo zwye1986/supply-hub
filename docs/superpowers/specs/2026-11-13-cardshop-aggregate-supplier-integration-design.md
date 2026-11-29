@@ -281,6 +281,8 @@ request_digest对业务字段的规范化JSON做SHA-256：机构身份、协议�
 
 新增适配器类型拟为 `CARDSHOP_ORDER_V1`。使用已有Supplier、Connector、版本发布、凭据集和SupplierOffer，不新建供应商管理体系。
 
+合作报价保存的供货上限保留在 `sc_supplier_offer.draft_max_quantity`。卡管执行快照的 `sc_supplier_offer_version.max_quantity` 表示单次履约上限，固定为 1。自动物化、技术发布和当前版本资格校验共用这一映射，最低起购量仍须兼容单张履约。其他适配器继续使用现有数量映射。存量未物化报价可在部署后通过既有物化恢复入口生成执行快照，保留商业修订和原供货上限。
+
 | 配置项 | 首期值/约束 |
 | --- | --- |
 | 供给模式 | REMOTE_ON_DEMAND |
