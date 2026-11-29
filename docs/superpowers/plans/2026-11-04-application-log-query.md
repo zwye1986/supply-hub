@@ -89,12 +89,12 @@ pnpm build:test
 
 **依据：** 设计 §1、§10～§14。**文件：** 只读根/infra POM、现有启动与 RPC/安全配置、前端 manifest；后续证据写入 `docs/集成测试.md` 的 ELK 验收段，不创建第二份权威设计。
 
-- [ ] 记录前后端 HEAD、状态、适用 AGENTS 与已存在服务；确认集成测试文档冲突由所属任务解决，ELK 原有 13 项 NOT_RUN 记录未丢失。
-- [ ] 用 `mvn -pl aifuli-module-infra/aifuli-module-infra-server help:effective-pom` 和 `mvn -pl aifuli-module-infra/aifuli-module-infra-server dependency:tree` 确认最终 Spring/HTTP 客户端/Redis 与测试插件版本；核对 RestClient 底层 request factory，不能凭类名推定可取消能力。
-- [ ] 阅读 `aifuli-framework/aifuli-spring-boot-starter-security/src/main/java/com/aifuli/framework/security/core/filter/TokenAuthenticationFilter.java`、同模块 `core/service/SecurityFrameworkServiceImpl.java`、`aifuli-framework/aifuli-spring-boot-starter-rpc/src/main/java/com/aifuli/framework/rpc/config/AifuliRpcAutoConfiguration.java`，追到实际 OAuth2/权限 RPC 客户端和缓存调用，列出每个阻塞点。
+- [x] 记录前后端 HEAD、状态、适用 AGENTS 与已存在服务；确认集成测试文档冲突由所属任务解决，ELK 原有 13 项 NOT_RUN 记录未丢失。
+- [x] 用 `mvn -pl aifuli-module-infra/aifuli-module-infra-server help:effective-pom` 和 `mvn -pl aifuli-module-infra/aifuli-module-infra-server dependency:tree` 确认最终 Spring/HTTP 客户端/Redis 与测试插件版本；核对 RestClient 底层 request factory，不能凭类名推定可取消能力。
+- [x] 阅读 `aifuli-framework/aifuli-spring-boot-starter-security/src/main/java/com/aifuli/framework/security/core/filter/TokenAuthenticationFilter.java`、同模块 `core/service/SecurityFrameworkServiceImpl.java`、`aifuli-framework/aifuli-spring-boot-starter-rpc/src/main/java/com/aifuli/framework/rpc/config/AifuliRpcAutoConfiguration.java`，追到实际 OAuth2/权限 RPC 客户端和缓存调用，列出每个阻塞点。
 - [ ] 核对 `W/web/config/AifuliWebAutoConfiguration.java`、`C/enums/WebFilterOrderEnum.java`、Gateway 转发配置与 Servlet connector，记录 trace、限读、缓存、解密、认证的实际顺序及外层整次超时。
 - [ ] 向部署负责人收集已批准的隔离 ES8.17/Redis、内部身份对、网络端点、TLS/最小权限及容量观测身份；缺少资源时标记 BLOCKED，不连接未获准环境，不猜租户/用户编号。
-- [ ] 在不涉及秘密的基线记录中区分“本地依赖事实、历史五应用采集证据、尚未核实目标环境”；既有 653 条快照不得记成本次验收。
+- [x] 在不涉及秘密的基线记录中区分“本地依赖事实、历史五应用采集证据、尚未核实目标环境”；既有 653 条快照不得记成本次验收。
 
 **出口：** 版本/调用链清单可重现，工作区无本任务需要编辑的冲突。若命令失败，记录实际原因，不升级依赖来取得绿灯。
 
@@ -110,6 +110,8 @@ pnpm build:test
 - [ ] 核对浏览器30秒、Gateway**整次转发**25秒、infra20秒加最多1秒清理；若既有配置无法仅对该路径实现，先在详细设计补充适配位置、影响进程、验证和回退，再继续 T3/T5，不擅改共享 RPC 默认值。
 
 **出口：** 每项标 PASS/FAIL/BLOCKED 并有命令、版本和时间证据；NONE 模式不等于最小权限通过。前置失败可以继续独立的路径保护设计/测试，但不得交付“可启用后端”。
+
+**2026-11-04 P0执行状态：未通过。** 用户另行授权仅执行P0，未授权实施T2及之后功能。实际在本仓既有worktree `/Users/mac/codespace/supply-hub-dev-1104-elk` 执行；完整命令、版本、耗时、阻塞点与证据见 [集成测试记录](../../集成测试.md#2026-11-04-p0-前置验证执行记录)。T0的Filter顺序与仓库配置已审阅，但目标connector及外层最终配置未核实，故该整项仍未勾选；批准的隔离资源与身份未提供，记BLOCKED。T1已完成本地HC5回环的慢分块、底层取消、gzip解压限读、共享剩余预算、TLS握手停滞及端点关闭探针；仅8秒readTimeout的对照运行10.338秒，不能满足整次截止。显式底层取消约8.007秒结束，但真实ES/PIT、最小权限、Servlet/RPC/Redis、连接黑洞及冷却回收未完成，T1各整项不勾选。不得以本地部分PASS替代启用门禁；继续T3/T5前仍需补足路径专用deadline适配设计与批准的隔离验证，不默改共享配置。
 
 ## 4. P1：先保护日志，再接查询
 
@@ -286,6 +288,8 @@ mvn -pl aifuli-gateway,aifuli-framework/aifuli-spring-boot-starter-web -am \
 - [ ] 保留用户可观察行为回归；临时探针已清理，证据按仓库约定保存；新增依赖或共享适配已先获批准并更新设计。
 - [ ] 文档、实际实现与验收版本一致；区分“本地完成、已提交、已推送、测试部署、生产上线”，仅报告实际发生的状态。
 
-## 9. 本轮计划交付状态
+## 9. 计划制定时的交付状态
 
 本轮仅新增本Markdown实施计划，所有实施步骤未执行，未修改Java/Vue、POM、SQL或运行配置，未新增依赖、执行测试/部署、提交或推送。设计原参数和验收NOT_RUN状态不变。优先启动P0：先验证底层IO截止与真实ES协议，再决定是否需要补充适配设计，避免后续实现建立在未证实的超时假设上。
+
+上段保留计划制定时的历史范围；2026-11-04后续P0执行结果见T1后的执行状态及集成测试记录。本次仅更新这两份文档，P0尚未通过，没有业务实现、提交、推送或部署。
