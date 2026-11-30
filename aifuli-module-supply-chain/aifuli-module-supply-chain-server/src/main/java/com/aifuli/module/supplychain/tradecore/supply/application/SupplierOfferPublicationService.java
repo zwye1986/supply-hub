@@ -213,7 +213,8 @@ public class SupplierOfferPublicationService {
         if (!Objects.equals(terms.unitPriceCents(), command.supplierSettlementUnitPrice())
                 || !Objects.equals(terms.externalSkuCode(), command.externalSkuCode())
                 || !Objects.equals(terms.minQuantity(), command.minQuantity())
-                || !Objects.equals(terms.maxQuantity(), command.maxQuantity())
+                || !Objects.equals(SupplierOfferEligibilityService.executionMaxQuantity(
+                        terms.maxQuantity(), locked.connector().getAdapterType()), command.maxQuantity())
                 || !Objects.equals(terms.quantityStep(), command.quantityStep())
                 || (offer.getCommercialRevision() == null && (!Objects.equals(current.getValidFrom(), command.validFrom())
                 || !Objects.equals(current.getValidTo(), command.validTo())))) {
@@ -388,7 +389,7 @@ public class SupplierOfferPublicationService {
         }
         String sourceNo = ensureActiveRemoteInventory(offer, operatorId);
         InventorySourceDO source = inventorySourceMapper.selectByNoForUpdate(sourceNo);
-        if (current != null && SupplierOfferEligibilityService.matchesCurrentCommercial(offer, current)
+        if (current != null && SupplierOfferEligibilityService.matchesCurrentCommercial(offer, current, locked.connector().getAdapterType())
                 && Objects.equals(current.getConnectorVersionId(), locked.version().getId())
                 && Objects.equals(current.getInventorySourceId(), source.getId())
                 && Objects.equals(current.getPrimaryCapabilityCode(), capability.name())
@@ -404,7 +405,9 @@ public class SupplierOfferPublicationService {
         String traceId = com.aifuli.framework.common.util.monitor.TracerUtils.getTraceId();
         if (traceId == null || traceId.isBlank()) traceId = "admin-" + java.util.UUID.randomUUID();
         publishLocked(new PublishOfferCommand(offer.getOfferNo(), offer.getVersion(), terms.externalSkuCode(), terms.unitPriceCents(),
-                locked.version().getId(), sourceNo, terms.minQuantity(), terms.maxQuantity(), terms.quantityStep(), capability.name(),
+                locked.version().getId(), sourceNo, terms.minQuantity(),
+                SupplierOfferEligibilityService.executionMaxQuantity(terms.maxQuantity(), locked.connector().getAdapterType()),
+                terms.quantityStep(), capability.name(),
                 profile.completionMode().code(), profile.createIdempotencyMode().code(), profile.unknownResultPolicy().code(),
                 profile.partialDeliveryMode().code(), profile.resultMultiplicity().code(), profile.fulfillmentConfigJson(),
                 now(), null, AUTO_MATERIALIZATION_REASON, operatorId, traceId, null, null), offer, supplier, sku, locked, source);

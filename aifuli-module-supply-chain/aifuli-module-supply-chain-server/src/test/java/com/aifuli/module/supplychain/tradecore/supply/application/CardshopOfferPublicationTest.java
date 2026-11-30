@@ -88,8 +88,35 @@ class CardshopOfferPublicationTest {
     }
 
     @Test void validSingleAssetQueryProfilePublishes() {
+        offer.setDraftMaxQuantity(9_999_999L);
         service.publish(command(1, 1, 1, "ISSUE_ASSET", "QUERY", "DEDUP_ONLY", "QUERY_ORDER", "FORBIDDEN", "SINGLE"));
-        verify(versions).insert(any(SupplierOfferVersionDO.class));
+        var snapshot = org.mockito.ArgumentCaptor.forClass(SupplierOfferVersionDO.class);
+        verify(versions).insert(snapshot.capture());
+        assertThat(snapshot.getValue().getMaxQuantity()).isEqualTo(1L);
+        assertThat(offer.getDraftMaxQuantity()).isEqualTo(9_999_999L);
+    }
+
+    @Test void materializationPreservesSupplyLimitAndReusesSingleAssetSnapshot() {
+        offer.setDraftMaxQuantity(9_999_999L);
+        var connector = connectors.selectById(3L);
+        when(connectors.selectPublishedBySupplier(7L)).thenReturn(connector);
+        when(inventories.selectActiveBySupplierSkuAndTypeForUpdate(7L, 9L, "REMOTE_ON_DEMAND"))
+                .thenReturn(InventorySourceDO.builder().sourceNo("source").build());
+
+        service.materializeOffer(7L, "offer", 1L);
+
+        var snapshot = org.mockito.ArgumentCaptor.forClass(SupplierOfferVersionDO.class);
+        verify(versions).insert(snapshot.capture());
+        var frozen = snapshot.getValue();
+        assertThat(offer.getDraftMaxQuantity()).isEqualTo(9_999_999L);
+        assertThat(SupplierOfferEligibilityService.isQuantityEligible(frozen, 1)).isTrue();
+        assertThat(SupplierOfferEligibilityService.isQuantityEligible(frozen, 2)).isFalse();
+
+        frozen.setId(8L);
+        offer.setCurrentVersionId(8L);
+        when(versions.selectById(8L)).thenReturn(frozen);
+        service.materializeOffer(7L, "offer", 1L);
+        verify(versions, times(1)).insert(any(SupplierOfferVersionDO.class));
     }
 
     @Test void manualProfilesCannotOverrideClosedDefaults() {
@@ -108,10 +135,10 @@ class CardshopOfferPublicationTest {
     @Test void nonSingleCommercialQuantityCannotPublish() {
         offer.setDraftMaxQuantity(2L);
         assertThatThrownBy(() -> service.publish(command(1, 2, 1, "ISSUE_ASSET", "QUERY", "DEDUP_ONLY", "QUERY_ORDER", "FORBIDDEN", "SINGLE")))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("卡管");
+                .isInstanceOf(IllegalArgumentException.class);
         offer.setDraftMinQuantity(2L);
         assertThatThrownBy(() -> service.publish(command(2, 2, 1, "ISSUE_ASSET", "QUERY", "DEDUP_ONLY", "QUERY_ORDER", "FORBIDDEN", "SINGLE")))
-                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("卡管");
+                .isInstanceOf(IllegalArgumentException.class);
         verify(versions, never()).insert(any(SupplierOfferVersionDO.class));
     }
 

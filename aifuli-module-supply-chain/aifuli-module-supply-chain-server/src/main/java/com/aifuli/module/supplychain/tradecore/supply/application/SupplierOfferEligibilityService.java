@@ -93,15 +93,23 @@ public class SupplierOfferEligibilityService {
                 version.getMinQuantity(), version.getMaxQuantity(), version.getQuantityStep());
     }
 
-    /** 新执行必须匹配修订及全部商业冻结字段；历史NULL继续保留原版本权威。 */
-    public static boolean matchesCurrentCommercial(SupplierOfferDO offer, SupplierOfferVersionDO version) {
+    /** 卡管供货上限保留在商业报价，执行快照冻结单张上限，见 2026-11-13 卡管接入设计 §6.1。 */
+    static Long executionMaxQuantity(Long supplyMaxQuantity, String adapterType) {
+        if (CardshopOrderV1Metadata.TYPE.equals(adapterType)) {
+            return 1L;
+        }
+        return supplyMaxQuantity;
+    }
+
+    /** 新执行必须匹配修订及映射后的商业冻结字段；历史NULL继续保留原版本权威。 */
+    static boolean matchesCurrentCommercial(SupplierOfferDO offer, SupplierOfferVersionDO version, String adapterType) {
         if (offer == null || version == null) return false;
         return offer.getCommercialRevision() == null || (OfferPriceMode.FIXED.name().equals(offer.getPriceMode())
                 && Objects.equals(offer.getCommercialRevision(), version.getCommercialRevision())
                 && Objects.equals(offer.getDraftUnitPrice(), version.getSupplierSettlementUnitPrice())
                 && Objects.equals(offer.getExternalSkuCode(), version.getExternalSkuCode())
                 && Objects.equals(offer.getDraftMinQuantity(), version.getMinQuantity())
-                && Objects.equals(offer.getDraftMaxQuantity(), version.getMaxQuantity())
+                && Objects.equals(executionMaxQuantity(offer.getDraftMaxQuantity(), adapterType), version.getMaxQuantity())
                 && Objects.equals(version.getQuantityStep(), 1L)
                 && Money.CURRENCY_CNY.equals(version.getCurrency()));
     }
@@ -227,8 +235,7 @@ public class SupplierOfferEligibilityService {
         }
         if (version == null || offer.getCurrentVersionId() == null
                 || !Objects.equals(offer.getCurrentVersionId(), version.getId())
-                || !Objects.equals(offer.getId(), version.getOfferId())
-                || !matchesCurrentCommercial(offer, version)) {
+                || !Objects.equals(offer.getId(), version.getOfferId())) {
             return false;
         }
         if (version.getValidFrom() == null || at == null
@@ -244,6 +251,9 @@ public class SupplierOfferEligibilityService {
         }
         if (connector == null || connector.getStatus() == null || connector.getStatus() != CONNECTOR_ACTIVE
                 || !Objects.equals(connector.getSupplierId(), supplier.getId())) {
+            return false;
+        }
+        if (!matchesCurrentCommercial(offer, version, connector.getAdapterType())) {
             return false;
         }
         if (connectorVersion == null || connectorVersion.getStatus() == null
