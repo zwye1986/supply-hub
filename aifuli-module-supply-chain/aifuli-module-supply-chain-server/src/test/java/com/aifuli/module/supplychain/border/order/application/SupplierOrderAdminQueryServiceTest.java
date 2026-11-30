@@ -164,6 +164,20 @@ class SupplierOrderAdminQueryServiceTest {
     }
 
     @Test
+    void detailReturnsCurrentSkuMainImage() {
+        var card = order(1L, "SC_CARD");
+        card.setPlatformSkuId(101L);
+        when(bOrderMapper.selectOne(any(Wrapper.class))).thenReturn(attempt(1L, "BO_1", 1L, 11L, 1, true));
+        when(orderMapper.selectById(1L)).thenReturn(card);
+        when(skus.selectBatchIds(any())).thenReturn(List.of(PlatformSkuDO.builder().id(101L)
+                .mainImageUrl("https://example.com/sku-main.png").build()));
+
+        var view = service.get("BO_1");
+
+        assertThat(view.mainImageUrl()).isEqualTo("https://example.com/sku-main.png");
+    }
+
+    @Test
     void listAndDetailDistinguishCardAndRechargeAndFollowSelectedOfferCurrentMode() {
         var card = order(1L, "SC_CARD");
         card.setPlatformSkuId(101L);
@@ -212,6 +226,8 @@ class SupplierOrderAdminQueryServiceTest {
         assertThat(result.path("bizType").isNull()).isTrue();
         assertThat(result.has("supplyMode")).isTrue();
         assertThat(result.path("supplyMode").isNull()).isTrue();
+        assertThat(result.has("mainImageUrl")).isTrue();
+        assertThat(result.path("mainImageUrl").isNull()).isTrue();
     }
 
     private static SupplierOrderPageQuery query() {
