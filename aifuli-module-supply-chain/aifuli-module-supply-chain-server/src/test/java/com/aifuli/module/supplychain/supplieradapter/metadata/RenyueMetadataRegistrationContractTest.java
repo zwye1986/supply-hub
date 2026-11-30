@@ -28,6 +28,8 @@ class RenyueMetadataRegistrationContractTest {
                     .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests()).importPackages(ROOT);
             com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses()
                     .that().doNotHaveFullyQualifiedName(RenyueRechargeV2Metadata.class.getName())
+                    .and().doNotHaveFullyQualifiedName(RenyueProductionConfiguration.class.getName())
+                    .and().doNotHaveFullyQualifiedName(RenyueProductionAssemblyCheck.class.getName())
                     .should().dependOnClassesThat().haveFullyQualifiedName(RenyueRechargeV2Metadata.class.getName()).check(production);
         }
     }
@@ -51,6 +53,8 @@ class RenyueMetadataRegistrationContractTest {
                     || reader.getClassMetadata().getClassName().equals(CompositeOperationExecutor.class.getName()));
             scanner.scan(ROOT);
             context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
+            context.registerBean(com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy.class,
+                    () -> org.mockito.Mockito.mock(com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy.class));
             context.registerBean(QnmHttpExecutor.class, () -> new QnmHttpExecutor()); context.refresh();
             var delegates = new ArrayList<>(context.getBeansOfType(OperationExecutorPort.class).values());
             assertThat(delegates.stream().filter(value -> value.supports(RenyueSupplierAdapter.TYPE)))

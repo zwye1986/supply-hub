@@ -17,9 +17,8 @@ public final class RenyueCallbackUrl {
 
     /** 校验受控 origin 和当前版本路径，在受理事务内拒绝错误配置，异常不回显输入。 */
     public static String generate(String base, String callbackPath, Long connectorVersionId) {
-        if (connectorVersionId == null || connectorVersionId <= 0 || base == null || base.isEmpty()) throw invalid();
-        String path = PATH_PREFIX + connectorVersionId;
-        if (!PATH_TEMPLATE.equals(callbackPath) && !path.equals(callbackPath)) throw invalid();
+        String path = resolvePath(callbackPath, connectorVersionId);
+        if (base == null || base.isEmpty()) throw invalid();
         // URI本身允许部分非ASCII字符，必须先排除空白/控制/反斜线和非ASCII输入。
         if (base.chars().anyMatch(c -> c <= 32 || c >= 127 || c == '\\')) throw invalid();
         try {
@@ -36,6 +35,14 @@ public final class RenyueCallbackUrl {
             // 不串接URI异常cause，避免上游日志通过其原始消息输出配置内容。
             throw invalid();
         }
+    }
+
+    /** 发布与受理共用版本绑定校验；返回当前版本实际接收回调的路径。 */
+    public static String resolvePath(String callbackPath, Long connectorVersionId) {
+        if (connectorVersionId == null || connectorVersionId <= 0) throw invalid();
+        String path = PATH_PREFIX + connectorVersionId;
+        if (!PATH_TEMPLATE.equals(callbackPath) && !path.equals(callbackPath)) throw invalid();
+        return path;
     }
 
     private static IllegalStateException invalid() { return new IllegalStateException(CONFIGURATION_ERROR); }

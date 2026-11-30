@@ -110,6 +110,27 @@ class RenyueMetadataIntegrationTest {
         assertThatThrownBy(() -> publish(fixture.draft())).isInstanceOf(IllegalStateException.class);
         assertUnpublished(fixture);
     }
+    @Test void invalidCallbackPathCannotValidateOrPublish() {
+        var fixture = draft();
+        long version = fixture.draft().connectorVersionId();
+        for (String path : Arrays.asList("/callbacks/suppliers/renyue/" + (version + 1),
+                "/api/renyue/recharge/callback", "/callbacks/suppliers/renyue/{connectorVersionId}/extra", "", null)) {
+            jdbc.update("UPDATE sc_supplier_connector_version SET callback_path=? WHERE id=?", path, version);
+            assertThatThrownBy(() -> validate(fixture.draft())).isInstanceOf(IllegalStateException.class);
+            assertThat(jdbc.queryForObject("SELECT status FROM sc_supplier_connector_version WHERE id=?", Short.class, version)).isZero();
+            assertThatThrownBy(() -> publish(fixture.draft())).isInstanceOf(IllegalStateException.class);
+            assertUnpublished(fixture);
+        }
+    }
+
+    @Test void concretePathMatchingOwnVersionValidates() {
+        var fixture = draft();
+        long version = fixture.draft().connectorVersionId();
+        jdbc.update("UPDATE sc_supplier_connector_version SET callback_path=? WHERE id=?",
+                "/callbacks/suppliers/renyue/" + version, version);
+        validate(fixture.draft());
+    }
+
     private static Identity credentials(Set<String> keys) {
         var configuration = context.getBean(SupplierConfigurationCommandService.class);
         String supplier = configuration.createSupplier(new SupplierConfigurationCommandService.CreateSupplierCommand(null, "仁跃隔离元数据", "仁跃", "STANDARD_SUPPLIER", null, 1L));

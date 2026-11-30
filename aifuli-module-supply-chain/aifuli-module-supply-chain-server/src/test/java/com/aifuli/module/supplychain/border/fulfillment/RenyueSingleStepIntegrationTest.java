@@ -681,7 +681,7 @@ class RenyueSingleStepIntegrationTest {
         @Bean @Primary SupplierEndpointPolicy loopbackTestOnly() { return new SupplierEndpointPolicy(new MockEnvironment()) {
             @Override public void validate(String raw) { assertThat(URI.create(raw).getHost()).isIn("localhost", "qnm.invalid"); }
         }; }
-        @Bean @Primary OperationExecutorPort renyueExecutor() { return new RenyueSupplierAdapter(); }
+        @Bean @Primary OperationExecutorPort renyueExecutor(SupplierEndpointPolicy policy) { return new RenyueSupplierAdapter(policy); }
         @Bean CredentialItemResolver syntheticKeys() { return new CredentialItemResolver() {
             public boolean supports(String type) { return "ENV".equals(type); }
             public char[] resolve(CredentialItemDO item) { return (item.getItemKey().equals("merchantKey") ? KEY : Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded())).toCharArray(); }

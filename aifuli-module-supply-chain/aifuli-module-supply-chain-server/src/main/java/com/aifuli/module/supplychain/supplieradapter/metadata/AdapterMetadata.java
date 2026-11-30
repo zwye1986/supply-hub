@@ -58,6 +58,9 @@ public interface AdapterMetadata {
     /** 有限Schema以外的显式范围约束，不能假设Schema支持minimum/maxLength；见华昇生产闭环设计§3.2。 */
     default void validateExtraConfig(JsonNode config) {}
 
+    /** 发布验证时检查当前版本的回调路径；有固定路径合同的适配器覆写。 */
+    default void validateCallbackPath(Long connectorVersionId, String callbackPath) {}
+
     /**
      * 该适配器默认的封闭执行画像，服务端在上架发布时注入 offer 版本，前端只读（d2）。
      * 返回组合须自洽并通过 {@code requireExecutionCapabilities}（所需能力落在 {@link #capabilities()} 内）。
