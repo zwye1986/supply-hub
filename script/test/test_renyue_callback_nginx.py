@@ -43,6 +43,17 @@ def port():
 
 
 class TemplateContractTest(unittest.TestCase):
+    def test_sz_card_uses_independent_post_route(self):
+        text = TEMPLATE.read_text()
+        root = '/callbacks/suppliers/sz-card'
+        pattern = '^' + root + '/[1-9][0-9]{0,18}$'
+        match = re.search(r'location ~ "' + re.escape(pattern) + r'" \{(.*?)\n    \}', text, re.S)
+        self.assertIsNotNone(match)
+        for value in ('if ($request_method != POST) { return 405; }', 'client_max_body_size 1m;',
+                      'proxy_pass http://172.19.64.105:59080;', 'proxy_intercept_errors off;', 'access_log off;'):
+            self.assertIn(value, match.group(1))
+        self.assertRegex(text, r'location ' + root + r'\s*\{\s*access_log off;\s*return 404;\s*\}')
+
     def test_exact_post_route_preserves_upstream_uri(self):
         text = TEMPLATE.read_text()
         # 引号保护花括号，真实语法验证另由 nginx -t 执行。

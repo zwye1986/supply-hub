@@ -51,8 +51,11 @@ class RenyueMetadataRegistrationContractTest {
                     || reader.getClassMetadata().getClassName().equals(CompositeOperationExecutor.class.getName()));
             scanner.scan(ROOT);
             context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
+            var audit = com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService.class;
+            context.registerBean(audit, () -> org.mockito.Mockito.mock(audit));
             context.registerBean(QnmHttpExecutor.class, () -> new QnmHttpExecutor()); context.refresh();
             var delegates = new ArrayList<>(context.getBeansOfType(OperationExecutorPort.class).values());
+            assertThat(delegates.stream().filter(value -> value.supports(SzCardEquityV1Metadata.TYPE))).hasSize(1);
             assertThat(delegates.stream().filter(value -> value.supports(RenyueSupplierAdapter.TYPE)))
                     .singleElement().isInstanceOf(RenyueSupplierAdapter.class);
             assertThat(new CompositeOperationExecutor(delegates).supports(RenyueSupplierAdapter.TYPE)).isTrue();
