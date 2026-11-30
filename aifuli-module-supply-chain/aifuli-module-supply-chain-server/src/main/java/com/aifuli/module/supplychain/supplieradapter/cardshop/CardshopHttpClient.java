@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.supplieradapter.cardshop;
 
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
 import com.aifuli.module.supplychain.border.fulfillment.domain.CallDigestFact;
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 import com.fasterxml.jackson.core.JsonFactory;
@@ -79,6 +80,11 @@ public final class CardshopHttpClient {
      */
     public Exchange post(String baseUrl, String path, JsonNode body, String bearerToken, String traceId,
                          int connectTimeoutMs, int readTimeoutMs) throws IOException {
+        return post(baseUrl, path, body, bearerToken, traceId, connectTimeoutMs, readTimeoutMs, null, null);
+    }
+
+    Exchange post(String baseUrl, String path, JsonNode body, String bearerToken, String traceId,
+            int connectTimeoutMs, int readTimeoutMs, SupplierCallEvidenceService audit, String operationNo) throws IOException {
         policy.validate(baseUrl);
         if (connectTimeoutMs <= 0 || readTimeoutMs <= 0) {
             throw new IllegalArgumentException("Cardshop timeouts must be positive milliseconds");
@@ -102,18 +108,30 @@ public final class CardshopHttpClient {
         if (bearerToken != null) request.header("Authorization", "Bearer " + bearerToken);
         var callClient = client.newBuilder().connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).writeTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build();
-        String callId = UUID.randomUUID().toString();
+        SupplierCallEvidenceService.Call evidence;
+        try {
+            evidence = audit == null ? null : audit.prepareOperation(operationNo, path, traceId,
+                    new SupplierCallEvidenceService.Body(requestBytes, "application/json", "UTF-8"));
+        } catch (RuntimeException failure) {
+            throw new IOException("Cardshop call audit preparation failed before sending", failure);
+        }
+        String callId = evidence == null ? UUID.randomUUID().toString() : evidence.id();
         long startNanos = System.nanoTime();
         Integer status = null;
         boolean completed = false;
+        byte[] responseBytes = null;
+        String unavailable = null;
         LOG.info("[cardshopRequest][卡管HTTP请求] remoteSystem=CARDSHOP, remoteAction=POST, callId={}, attempt=1", callId);
         try (Response response = callClient.newCall(request.build()).execute()) {
             status = response.code();
             if (response.body() == null) throw new IOException("Cardshop response body is missing");
             var source = response.body().source();
             source.request(MAX_RESPONSE_BYTES + 1L);
-            if (source.getBuffer().size() > MAX_RESPONSE_BYTES) throw new IOException("Cardshop response exceeds size limit");
-            byte[] responseBytes = source.readByteArray();
+            if (source.getBuffer().size() > MAX_RESPONSE_BYTES) {
+                unavailable = "OVER_LIMIT";
+                throw new IOException("Cardshop response exceeds size limit");
+            }
+            responseBytes = source.readByteArray();
             JsonNode responseBody;
             try {
                 responseBody = JSON.readTree(responseBytes);
@@ -130,6 +148,15 @@ public final class CardshopHttpClient {
             if (failure.getMessage() != null && failure.getMessage().startsWith("Cardshop response")) throw failure;
             throw new IOException("Cardshop HTTP transport failed", failure);
         } finally {
+            if (evidence != null) {
+                try {
+                    audit.complete(evidence, elapsedMs(startNanos), status,
+                            completed ? "HTTP_RESPONSE" : responseBytes == null ? "TRANSPORT_FAILURE" : "INVALID_RESPONSE",
+                            new SupplierCallEvidenceService.Body(responseBytes, "application/json", "UTF-8", unavailable));
+                } catch (RuntimeException failure) {
+                    LOG.error("[供应商外呼审计][终态保存失败] callId={}, errorType={}", callId, failure.getClass().getSimpleName());
+                }
+            }
             if (completed) {
                 var terminalLog = status >= 400 ? LOG.atWarn() : LOG.atInfo();
                 terminalLog.log("[cardshopResponse][卡管HTTP响应] remoteSystem=CARDSHOP, remoteAction=POST, callId={}, attempt=1, httpStatus={}, outcome=HTTP_RESPONSE, elapsedMs={}",

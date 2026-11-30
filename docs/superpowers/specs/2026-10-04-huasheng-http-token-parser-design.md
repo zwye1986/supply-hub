@@ -704,9 +704,9 @@ public final class HuashengHttpExchange implements AutoCloseable {
 }
 ```
 
-包构造唯一生产 caller=Executor，有参调用及构造器引用由新增 ArchUnit 规则与负控制封闭，不把包可见称语言级唯一 caller。防御复制原字节。仅 2xx、非空且完整有限响应产 Parsed<HttpExchange>，不代表业务成功。3xx/4xx/5xx 不读正文、不交 parser；空 2xx（包括 204/205）为 ENVELOPE_INVALID；防御 null body 以实际固定 ProtocolException 归 TRANSPORT_FAILURE，mock null 不能替代真实零字节 socket 测试。
+包构造唯一生产 caller=Executor，有参调用及构造器引用由新增 ArchUnit 规则与负控制封闭，不把包可见称语言级唯一 caller。防御复制原字节。仅 2xx、非空且完整有限响应产 Parsed<HttpExchange>，不代表业务成功。3xx/4xx/5xx 保持 HTTP_ERROR，不交业务 parser，不触发刷新或重发。业务端点允许在既有共享截止时间和解码字节上限内采集完整错误正文，专用于[加密外呼审计](2026-11-29-supplier-route-call-evidence-design.md)。TOKEN 非 2xx 仍不读正文。空 2xx（包括 204/205）为 ENVELOPE_INVALID；防御 null body 以实际固定 ProtocolException 归 TRANSPORT_FAILURE，mock null 不能替代真实零字节 socket 测试。
 
-response/body try-with-resources；不调用 body.string()/bytes()/无界 readAllBytes。每次 read 的长度不超过探测剩余额度，应用最多收到 `1048577` 解码字节；成功正文最多 `1048576` 字节。发现第 1MiB+1 即 cancel-before-close、丢弃及擦除所有部分正文、RESPONSE_TOO_LARGE，不把 prefix 交 parser。失败保留真实已读字节计量。非 2xx 不保存正文/错误报文，宜 cancel-before-close 避免无关 drain。保留透明 gzip，预算和 responseBytes 均按解码后应用交付量计；不承诺底层 Okio 预取、TLS/socket 或压缩 wire 总读取的同一硬上限。测试 gzip 膨胀及巨大 chunked 流。
+response/body try-with-resources；不调用 body.string()/bytes()/无界 readAllBytes。每次 read 的长度不超过探测剩余额度，应用最多收到 `1048577` 解码字节；完整正文最多 `1048576` 字节。发现第 1MiB+1 即 cancel-before-close、丢弃及擦除所有部分正文。2xx 超限仍归 RESPONSE_TOO_LARGE。非 2xx 超限、读取失败或超过截止时间均保留 HTTP_ERROR 及原状态码，审计区分正文不可用原因，禁止保存前缀当作原文。认证端点、诊断及日志均不保存错误正文。保留透明 gzip，预算和 responseBytes 均按解码后应用交付量计；不承诺底层 Okio 预取、TLS/socket 或压缩 wire 总读取的同一硬上限。测试 gzip 膨胀及巨大 chunked 流。
 
 parse 在 http 正向桥接，使用 UTF-8 CharsetDecoder 的 REPORT（malformed/unmappable），禁止替换坏编码后成功；坏 UTF-8 capture 原 CharacterCodingException 为 ENVELOPE_INVALID，附 exchange 的真实 evidence。之后调用 A2 实际静态 String parser，不改其接口或恒空失败 evidence，parser Failed 直接透传原 ProtectedFailure，不反取/复制原 cause；A5 另持 exchange evidence 聚合。parse 方法与 evidence.endpoint 绑定：TOKEN 只 parseToken，TAKE 只 parseTake，parseOrder 的 stage 必须等于实际 PLACE/CONFIRM/QUERY；类型/阶段不匹配固定 PREFLIGHT，不发生新发送或篡改 A2 接受集合。
 
@@ -718,7 +718,7 @@ parse 至多一次，所有 parse 路径 finally close 擦除 owned 数组；clo
 
 计量定案（ExchangeEvidence 八字段/构造/serializer 不变）：
 - requestBytes：execute 前 0；紧邻 execute 开始前变为该次 **计划编码正文长度**（bodyHex UTF-8 字节，非空），即使 DNS/TLS 失败保持；不是实际写出/到达供应商字节数。
-- responseBytes：实际交给应用读取路径的解码字节；最多 1MiB+1，HTTP_ERROR 不读正文为 0。durationMs 为整个 exchange 单调耗时的非负整数毫秒。rawBusinessCode 在传输层恒空。
+- responseBytes：实际交给应用读取路径的解码字节；最多 1MiB+1。TOKEN 的 HTTP_ERROR 及传输库未交付正文时为 0。durationMs 为整个 exchange 单调耗时的非负整数毫秒。rawBusinessCode 在传输层恒空。
 - 业务 execute 前 physicalSendCount=0、wasBusinessCallStarted=false；开始后 1/true，保守计尝试，不证明供应商未执行。TOKEN 这两字段始终 0/false，TOKEN execute 由 endpoint=TOKEN 且 requestBytes>0 区分；A5 每条 tokenAttemptCount 采用该明确规则聚合，不覆盖先前业务事实。序号不是预算，A4 不负责 61 刷新或计数重置。
 
 | 场景 | failureKind / 返回 | 证据与因果 |
