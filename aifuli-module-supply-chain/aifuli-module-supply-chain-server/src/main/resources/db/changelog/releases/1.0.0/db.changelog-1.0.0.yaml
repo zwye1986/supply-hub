@@ -1012,3 +1012,23 @@ databaseChangeLog:
             encoding: UTF-8
             splitStatements: true
             stripComments: false
+  - changeSet:
+      id: 076-buyer-project-type
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 076-buyer-project-type.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+  - changeSet:
+      id: 076-backfill-buyer-project-type
+      author: supply-chain
+      changes:
+        - sql:
+            sql: |
+              INSERT INTO sc_buyer_project_type (project_id, project_type, `position`)
+              SELECT id, project_type, 0
+              FROM sc_buyer_project
+              WHERE project_type IS NOT NULL;

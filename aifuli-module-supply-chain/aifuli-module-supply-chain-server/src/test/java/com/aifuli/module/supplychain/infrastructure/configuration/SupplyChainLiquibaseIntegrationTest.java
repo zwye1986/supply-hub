@@ -208,8 +208,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 按完整 ID 统计 dev 迁移及四项额度分支迁移。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(82L);
+        // 按完整 ID 统计，包含项目类型表及存量回填两个变更集。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(85L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",

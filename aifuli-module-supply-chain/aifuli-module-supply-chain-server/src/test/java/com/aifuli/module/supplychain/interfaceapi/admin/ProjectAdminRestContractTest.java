@@ -1,6 +1,10 @@
 package com.aifuli.module.supplychain.interfaceapi.admin;
 
+import com.aifuli.framework.web.core.handler.GlobalExceptionHandler;
+import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminCommandService;
+import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService;
 import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService.ProjectDetail;
+import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService.ProjectDetailV2;
 import com.aifuli.module.supplychain.tradecore.buyer.application.ProjectAdminQueryService.ProjectListItem;
 import com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.ProjectProductsPageResponse;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingQueryService.ProjectListingListItem;
@@ -17,6 +21,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import io.swagger.v3.oas.models.media.Schema;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -34,6 +40,11 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ENUM_NOT_OPEN;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -42,6 +53,14 @@ import static org.mockito.Mockito.verify;
  * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#71-档案}。
  */
 class ProjectAdminRestContractTest {
+
+    @Test
+    void oldArchiveWritesAreDeprecated() throws Exception {
+        assertThat(ProjectAdminController.class.getMethod("create", ProjectAdminController.ProjectSaveReqVO.class)
+                .getAnnotation(Operation.class).deprecated()).isTrue();
+        assertThat(ProjectAdminController.class.getMethod("update", String.class,
+                ProjectAdminController.ProjectSaveReqVO.class).getAnnotation(Operation.class).deprecated()).isTrue();
+    }
 
     /** 项目商品的类型筛选必须由服务端分页接口接收，不能只过滤当前页。 */
     @Test
@@ -123,6 +142,42 @@ class ProjectAdminRestContractTest {
         assertThat(json).doesNotContain("appKey", "appId");
         assertThat(json).contains("projectCode").contains("skuCount").contains("projectPriceSkuCount");
         assertThat(json).doesNotContain("invoice").doesNotContain("\"create\"").doesNotContain("\"page\"");
+    }
+
+    @Test
+    void v2DetailSerializesOnlyTheArrayType() throws Exception {
+        ObjectMapper mapper = new ObjectMapper().enable(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        ProjectDetail detail = new ProjectDetail(1L, "PRJ_1", "多选项目", "ACTIVE", "BYR_A", "一级",
+                "POINTS_REDEMPTION", null, null, "DISTRIBUTOR", null, "MANAGED", 0, 0, List.of(), "BYR_A", "一级");
+        var types = List.of("POINTS_REDEMPTION", "HOLIDAY_BENEFIT");
+        var json = mapper.readTree(mapper.writeValueAsString(new ProjectDetailV2(detail, types)));
+        assertThat(json.path("projectCode").asText()).isEqualTo("PRJ_1");
+        assertThat(json.path("projectType")).isEqualTo(mapper.<com.fasterxml.jackson.databind.JsonNode>valueToTree(types));
+    }
+
+    @Test
+    void v2RequestDistinguishesOmissionFromClearing() throws Exception {
+        var reader = new ObjectMapper().readerFor(ProjectArchiveV2Controller.SaveRequest.class);
+        ProjectArchiveV2Controller.SaveRequest omitted = reader.readValue("{}");
+        ProjectArchiveV2Controller.SaveRequest cleared = reader.readValue("{\"projectType\":[]}");
+        assertThat(omitted.getProjectType()).isNull();
+        assertThat(cleared.getProjectType()).isEmpty();
+    }
+
+    @Test
+    void v2WritesReturnEnumErrorForMalformedProjectTypes() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(new ProjectArchiveV2Controller(
+                        mock(ProjectAdminCommandService.class), mock(ProjectAdminQueryService.class)))
+                .setControllerAdvice(new GlobalExceptionHandler("supply-chain-server", null)).build();
+        for (String invalid : List.of("null", "\"OTHER\"", "[1]", "[null]")) {
+            String body = """
+                    {"projectName":"福利项目","buyerCode":"BYR_A","projectType":%s}
+                    """.formatted(invalid);
+            for (var request : List.of(post("/supply-chain/v2/projects"), put("/supply-chain/v2/projects/PRJ_A"))) {
+                mvc.perform(request.contentType(MediaType.APPLICATION_JSON).content(body))
+                        .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ENUM_NOT_OPEN.getCode()));
+            }
+        }
     }
 
     @Test

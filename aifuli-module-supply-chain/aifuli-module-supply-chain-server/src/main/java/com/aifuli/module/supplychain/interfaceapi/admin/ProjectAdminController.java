@@ -171,11 +171,11 @@ public class ProjectAdminController {
 
     @GetMapping
     @PreAuthorize(PROJECT_QUERY_EXPRESSION)
-    @Operation(summary = "分页查询项目",
+    @Operation(summary = "分页查询项目", deprecated = true,
             description = "筛选用 projectName/projectCode/status[]/buyerCode/projectType[]/periodFrom/periodTo。"
                     + "分页行含只读 skuCount/projectPriceSkuCount；view=simple 返回 {projectCode,projectName}[]，"
                     + "支持 projectName/projectCode/buyerCode 过滤，忽略其余筛选与分页。"
-                    + "不要走 GET /buyers/{code}/projects。")
+                    + "普通分页请迁移到 v2，view=simple 继续使用此入口。")
     public CommonResult<?> page(
             @Parameter(description = "采购项目名称，模糊") @RequestParam(required = false) String projectName,
             @Parameter(description = "采购项目全局永久编码") @RequestParam(required = false) String projectCode,
@@ -199,7 +199,7 @@ public class ProjectAdminController {
 
     @GetMapping("/{projectCode}")
     @PreAuthorize(PROJECT_QUERY_EXPRESSION)
-    @Operation(summary = "项目详情",
+    @Operation(summary = "项目详情", deprecated = true,
             description = "身份用 projectCode。含内部主键、只读 skuCount/projectPriceSkuCount；不返回 appId/appKey。")
     public CommonResult<ProjectDetail> get(@PathVariable String projectCode) {
         return success(queryService.get(projectCode));
@@ -207,7 +207,7 @@ public class ProjectAdminController {
 
     @PostMapping
     @PreAuthorize(PROJECT_CREATE_EXPRESSION)
-    @Operation(summary = "新增项目",
+    @Operation(summary = "新增项目", deprecated = true,
             description = "系统生成 PRJ_ 编码。catalogMode 恒 MANAGED。创建允许 DRAFT 或 ACTIVE。")
     public CommonResult<String> create(@Valid @RequestBody ProjectSaveReqVO request) {
         SystemAssignedBusinessCodeGuard.rejectSubmitted(ScopedBusinessCodeService.Kind.PRJ,
@@ -217,7 +217,7 @@ public class ProjectAdminController {
 
     @PutMapping("/{projectCode}")
     @PreAuthorize(PROJECT_UPDATE_EXPRESSION)
-    @Operation(summary = "整档替换项目档案",
+    @Operation(summary = "整档替换项目档案", deprecated = true,
             description = "身份用 projectCode。可选传 status 变更状态；未传保持原状态。非草稿改 buyerCode 拒绝。")
     public CommonResult<Boolean> update(@PathVariable String projectCode,
                                         @Valid @RequestBody ProjectSaveReqVO request) {
@@ -357,7 +357,7 @@ public class ProjectAdminController {
      * 项目状态不是档案封闭枚举，未知值包装为 ENUM_NOT_OPEN。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#42-其它封闭枚举}。
      */
-    private static BuyerProjectStatus parseProjectStatus(String raw) {
+    static BuyerProjectStatus parseProjectStatus(String raw) {
         if (raw == null || raw.isBlank()) {
             throw exception(ENUM_NOT_OPEN);
         }
@@ -370,7 +370,7 @@ public class ProjectAdminController {
         }
     }
 
-    private static List<String> parseProjectTypes(List<String> raw) {
+    static List<String> parseProjectTypes(List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
@@ -396,7 +396,13 @@ public class ProjectAdminController {
 
     @Data
     @Schema(description = "项目档案保存")
-    public static class ProjectSaveReqVO {
+    public static class ProjectSaveReqVO extends ProjectArchiveFields {
+        @Schema(description = "项目类型封闭枚举")
+        private String projectType;
+    }
+
+    @Data
+    public static class ProjectArchiveFields {
         @JsonIgnore
         @Schema(hidden = true)
         private boolean projectCodeSubmitted;
@@ -415,8 +421,6 @@ public class ProjectAdminController {
         @NotBlank
         @Schema(description = "采购商永久业务编码")
         private String buyerCode;
-        @Schema(description = "项目类型封闭枚举")
-        private String projectType;
         @Schema(description = "项目开始日")
         private LocalDate startDate;
         @Schema(description = "项目结束日")

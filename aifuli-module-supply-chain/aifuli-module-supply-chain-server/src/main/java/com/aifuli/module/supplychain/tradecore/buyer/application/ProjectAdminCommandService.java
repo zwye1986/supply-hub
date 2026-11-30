@@ -8,13 +8,16 @@ import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoPrefixes;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectTypeDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectTypeMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerStatus;
 import com.aifuli.module.supplychain.tradecore.profile.domain.ClosedEnums;
 import com.aifuli.module.supplychain.tradecore.profile.domain.ProjectType;
 import com.aifuli.module.supplychain.tradecore.profile.domain.SettlementPartyType;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -22,6 +25,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.LinkedHashSet;
+import java.util.List;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PROFILE_NOT_FOUND;
@@ -32,6 +37,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_PERIOD_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_PLATFORM_SETTLEMENT_NOT_ENABLED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_STATUS_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_TYPE_REQUIRES_V2;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PROJECT_SETTLEMENT_BUYER_IMMUTABLE;
 
 /**
@@ -54,14 +60,24 @@ public class ProjectAdminCommandService {
     private final BuyerMapper buyerMapper;
     private final BusinessNoGenerator businessNoGenerator;
     private final ScopedBusinessCodeService scopedBusinessCodeService;
+    private final BuyerProjectTypeMapper projectTypeMapper;
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public String create(CreateProjectCommand command) {
+        List<String> types = legacyTypes(command.projectType());
+        return createProject(command, types == null ? List.of() : types);
+    }
+
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
+    public String create(CreateProjectCommand command, List<String> types) {
+        return createProject(command, validateTypes(types, List.of()));
+    }
+
+    private String createProject(CreateProjectCommand command, List<String> types) {
         log.info("创建项目档案 projectName={} buyerCode={} status={} operatorId={}",
                 command.projectName(), command.buyerCode(), command.status(), command.operatorId());
         validatePeriod(command.startDate(), command.endDate());
         String settlementParty = resolveSettlementParty(command.settlementPartyType());
-        ProjectType projectType = ClosedEnums.parse(ProjectType.class, command.projectType());
         BuyerDO buyer = requireActiveBuyer(command.buyerCode());
         BuyerDO settlementBuyer = command.settlementBuyerCode() == null
                 ? buyer : requireActiveBuyer(command.settlementBuyerCode());
@@ -74,7 +90,7 @@ public class ProjectAdminCommandService {
                 .projectName(command.projectName())
                 .buyerId(buyer.getId())
                 .catalogMode(CATALOG_MODE_MANAGED)
-                .projectType(projectType == null ? null : projectType.name())
+                .projectType(types.isEmpty() ? null : types.getFirst())
                 .startDate(command.startDate())
                 .endDate(command.endDate())
                 .settlementPartyType(settlementParty)
@@ -88,15 +104,37 @@ public class ProjectAdminCommandService {
                 .updatedAt(now)
                 .build();
         projectMapper.insert(project);
+        insertTypes(project.getId(), types);
         return projectCode;
     }
 
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
     public void update(UpdateProjectCommand command) {
+        updateProject(command, legacyTypes(command.projectType()), true);
+    }
+
+    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class)
+    public void update(UpdateProjectCommand command, List<String> types) {
+        updateProject(command, types, false);
+    }
+
+    private void updateProject(UpdateProjectCommand command, List<String> requestedTypes, boolean legacy) {
         validatePeriod(command.startDate(), command.endDate());
         String settlementParty = resolveSettlementParty(command.settlementPartyType());
-        ProjectType projectType = ClosedEnums.parse(ProjectType.class, command.projectType());
         BuyerProjectDO project = requireForUpdate(command.projectCode());
+        List<String> types = requestedTypes;
+        if (types != null) {
+            List<String> currentTypes = projectTypeMapper.selectOrdered(List.of(project.getId())).stream()
+                    .map(BuyerProjectTypeDO::getProjectType).toList();
+            if (legacy && currentTypes.size() > 1) {
+                if (!types.getFirst().equals(project.getProjectType())) {
+                    throw exception(PROJECT_TYPE_REQUIRES_V2);
+                }
+                types = null;
+            } else if (!legacy) {
+                types = validateTypes(types, currentTypes);
+            }
+        }
         BuyerProjectStatus currentStatus = BuyerProjectStatus.fromCode(project.getStatus());
         BuyerProjectStatus targetStatus = resolveUpdateStatus(command.status(), currentStatus);
         log.info("更新项目档案 projectName={} buyerCode={} status={} operatorId={}",
@@ -115,7 +153,9 @@ public class ProjectAdminCommandService {
         LocalDateTime now = databaseClock.now();
         project.setSettlementBuyerId(settlementBuyerId);
         project.setProjectName(command.projectName());
-        project.setProjectType(projectType == null ? null : projectType.name());
+        if (types != null) {
+            project.setProjectType(types.isEmpty() ? null : types.getFirst());
+        }
         project.setStartDate(command.startDate());
         project.setEndDate(command.endDate());
         project.setSettlementPartyType(settlementParty);
@@ -125,6 +165,41 @@ public class ProjectAdminCommandService {
         project.setUpdatedAt(now);
         if (projectMapper.updateById(project) != 1) {
             throw exception(PROJECT_NOT_FOUND);
+        }
+        if (types != null) {
+            projectTypeMapper.delete(new LambdaQueryWrapper<BuyerProjectTypeDO>()
+                    .eq(BuyerProjectTypeDO::getProjectId, project.getId()));
+            insertTypes(project.getId(), types);
+        }
+    }
+
+    private static List<String> legacyTypes(String raw) {
+        ProjectType type = ClosedEnums.parse(ProjectType.class, raw);
+        return type == null ? null : List.of(type.name());
+    }
+
+    private static List<String> validateTypes(List<String> raw, List<String> current) {
+        if (raw == null) {
+            return List.of();
+        }
+        var types = new LinkedHashSet<String>();
+        for (String value : raw) {
+            ProjectType type = ClosedEnums.parse(ProjectType.class, value);
+            if (type == null || !type.name().equals(value)
+                    || (type.isHistorical() && !current.contains(value)) || !types.add(value)) {
+                throw exception(ENUM_NOT_OPEN);
+            }
+        }
+        return List.copyOf(types);
+    }
+
+    private void insertTypes(Long projectId, List<String> types) {
+        for (int position = 0; position < types.size(); position++) {
+            BuyerProjectTypeDO row = new BuyerProjectTypeDO();
+            row.setProjectId(projectId);
+            row.setProjectType(types.get(position));
+            row.setPosition(position);
+            projectTypeMapper.insert(row);
         }
     }
 
