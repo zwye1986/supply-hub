@@ -37,7 +37,7 @@ class DevMergeMigrationIntegrationTest {
             mysql.start();
             migrate(mysql, fromDev ? BRANCH_ADDITIONS : DEV_ADDITIONS);
             var jdbc = new JdbcTemplate(new DriverManagerDataSource(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword()));
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(fromDev ? 78L : 77L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(fromDev ? 82L : 81L);
             Map<String, String> oldChecksums = checksums(jdbc);
             LocalDateTime originalTime = LocalDateTime.of(2026, 10, 20, 12, 34, 56, 123_000_000);
             jdbc.update("""
@@ -52,7 +52,7 @@ class DevMergeMigrationIntegrationTest {
                     SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
                       AND TABLE_NAME='sc_fulfillment_case_action' AND COLUMN_NAME='fresh_until'
                     """, String.class)).isEqualTo("核实结果可用于失败确认或原单取卡的截止时间，Asia/Shanghai");
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(82L);
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(86L);
             assertThat(checksums(jdbc)).containsAllEntriesOf(oldChecksums);
             assertThat(jdbc.queryForObject("SELECT fresh_until FROM sc_fulfillment_case_action WHERE action_no='merge-old-action'", LocalDateTime.class))
                     .isEqualTo(originalTime);

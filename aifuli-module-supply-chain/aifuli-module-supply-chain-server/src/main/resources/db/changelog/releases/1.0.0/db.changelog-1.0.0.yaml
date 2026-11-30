@@ -1032,3 +1032,13 @@ databaseChangeLog:
               SELECT id, project_type, 0
               FROM sc_buyer_project
               WHERE project_type IS NOT NULL;
+  - changeSet:
+      id: 077-supplier-call-table-metadata
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 077-supplier-call-table-metadata.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
