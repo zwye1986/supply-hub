@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.supplieradapter.cardshop;
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.*;
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
 import com.aifuli.module.supplychain.infrastructure.token.cardshop.CardshopTokenManager;
 import com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata;
 import org.slf4j.Logger;
@@ -19,9 +20,15 @@ public final class CardshopOperationExecutor implements OperationExecutorPort {
     private final CardshopHttpClient http;
     private final CardshopTokenManager tokens;
     private final CardshopProtocol protocol;
+    private final SupplierCallEvidenceService audit;
 
     public CardshopOperationExecutor(CardshopHttpClient http, CardshopTokenManager tokens, CardshopProtocol protocol) {
-        this.http = http; this.tokens = tokens; this.protocol = protocol;
+        this(http, tokens, protocol, null);
+    }
+
+    public CardshopOperationExecutor(CardshopHttpClient http, CardshopTokenManager tokens, CardshopProtocol protocol,
+            SupplierCallEvidenceService audit) {
+        this.http = http; this.tokens = tokens; this.protocol = protocol; this.audit = audit;
     }
 
     @Override public boolean supports(String adapterType) { return CardshopOrderV1Metadata.TYPE.equals(adapterType); }
@@ -37,8 +44,11 @@ public final class CardshopOperationExecutor implements OperationExecutorPort {
                     ticket.traceId(),ticket.connectTimeoutMs(),ticket.readTimeoutMs());
             boolean query = ticket.operationKind()==FulfillmentOperationKind.QUERY_ORDER;
             var body = protocol.request(ticket,query,Instant.now().getEpochSecond(),UUID.randomUUID().toString().replace("-",""));
-            var exchange = http.post(ticket.baseUrl(),query ? CardshopProtocol.QUERY_PATH : CardshopProtocol.CREATE_PATH,
-                    body,token,ticket.traceId(),ticket.connectTimeoutMs(),ticket.readTimeoutMs());
+            String path = query ? CardshopProtocol.QUERY_PATH : CardshopProtocol.CREATE_PATH;
+            var exchange = audit == null
+                    ? http.post(ticket.baseUrl(), path, body, token, ticket.traceId(), ticket.connectTimeoutMs(), ticket.readTimeoutMs())
+                    : http.post(ticket.baseUrl(), path, body, token, ticket.traceId(), ticket.connectTimeoutMs(), ticket.readTimeoutMs(),
+                            audit, ticket.operationNo());
             var code = exchange.body().path("code");
             boolean authenticationRejected = exchange.httpStatus()==CardshopProtocol.AUTH_REJECTED
                     || (code.isIntegralNumber() && code.canConvertToInt() && code.intValue()==CardshopProtocol.AUTH_REJECTED);

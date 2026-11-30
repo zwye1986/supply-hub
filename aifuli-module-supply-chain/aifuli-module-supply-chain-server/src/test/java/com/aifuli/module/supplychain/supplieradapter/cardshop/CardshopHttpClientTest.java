@@ -5,6 +5,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import okhttp3.OkHttpClient;
 import okhttp3.mockwebserver.MockResponse;
@@ -21,6 +22,35 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 public class CardshopHttpClientTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test void auditFailuresBeforeAndAfterSendingDoNotCreateExtraRequests() throws Exception {
+        try (var server = new MockWebServer()) {
+            var client = localClient(server);
+            var audit = org.mockito.Mockito.mock(SupplierCallEvidenceService.class);
+            var call = new SupplierCallEvidenceService.Call("call", "order:17", 17, "B1", "OP1", 1L, 2L,
+                    "CREATE", "trace", java.time.LocalDateTime.now());
+            String path = CardshopProtocol.CREATE_PATH;
+            org.mockito.Mockito.when(audit.prepareOperation(org.mockito.ArgumentMatchers.eq("OP1"),
+                    org.mockito.ArgumentMatchers.eq(path), org.mockito.ArgumentMatchers.eq("trace"),
+                    org.mockito.ArgumentMatchers.any())).thenThrow(new IllegalStateException()).thenReturn(call);
+            assertThatThrownBy(() -> client.post("https://cardshop.example", path, JSON.createObjectNode(),
+                    "bearer", "trace", 1000, 1000, audit, "OP1")).isInstanceOf(IOException.class);
+            assertThat(server.getRequestCount()).isZero();
+
+            server.enqueue(new MockResponse().setBody("{\"code\":0}"));
+            org.mockito.Mockito.doThrow(new IllegalStateException()).when(audit).complete(
+                    org.mockito.ArgumentMatchers.eq(call), org.mockito.ArgumentMatchers.anyLong(),
+                    org.mockito.ArgumentMatchers.eq(200), org.mockito.ArgumentMatchers.eq("HTTP_RESPONSE"),
+                    org.mockito.ArgumentMatchers.argThat(body -> java.util.Arrays.equals(body.bytes(),
+                            "{\"code\":0}".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+            assertThat(client.post("https://cardshop.example", path, JSON.createObjectNode(),
+                    "bearer", "trace", 1000, 1000, audit, "OP1").httpStatus()).isEqualTo(200);
+            assertThat(server.getRequestCount()).isEqualTo(1);
+            org.mockito.Mockito.verify(audit).complete(org.mockito.ArgumentMatchers.eq(call),
+                    org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq(200),
+                    org.mockito.ArgumentMatchers.eq("HTTP_RESPONSE"), org.mockito.ArgumentMatchers.any());
+        }
+    }
 
     /** 只在测试反射注入本机路由；生产构造器不提供关闭策略/TLS的入口。 */
     public static CardshopHttpClient localClient(MockWebServer server) throws Exception {

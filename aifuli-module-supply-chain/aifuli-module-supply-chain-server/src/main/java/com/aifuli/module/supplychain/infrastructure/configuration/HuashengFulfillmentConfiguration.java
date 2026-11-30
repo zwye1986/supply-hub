@@ -55,8 +55,10 @@ public class HuashengFulfillmentConfiguration {
     }
 
     @Bean
-    public HuashengHttpTransportPort huashengHttpTransportPort(SupplierEndpointPolicy endpointPolicy) {
-        return new HuashengHttpExecutor(endpointPolicy);
+    public HuashengHttpTransportPort huashengHttpTransportPort(SupplierEndpointPolicy endpointPolicy,
+            org.springframework.beans.factory.ObjectProvider<com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService> evidence) {
+        var audit = evidence.getIfAvailable();
+        return audit == null ? new HuashengHttpExecutor(endpointPolicy) : HuashengHttpExecutor.audited(endpointPolicy, audit);
     }
 
     @Bean

@@ -299,6 +299,17 @@ SET name = '订单导出', type = 3, sort = 1, parent_id = @sc_order_page_id,
 WHERE BINARY application_code = BINARY @sc_app
   AND BINARY permission = BINARY 'supply-chain:order:export' AND deleted = b'0';
 
+-- 外呼原文需单独授权，部署脚本仅创建权限项。
+INSERT INTO system_menu
+    (application_code, name, permission, type, sort, parent_id, path, icon, component, component_name,
+     status, visible, keep_alive, always_show, creator, create_time, updater, update_time, deleted)
+SELECT @sc_app, '查看供应商外呼原文', 'supply-chain:order-route-payload:query', 3, 2, @sc_order_page_id,
+       '', '', '', NULL, 0, b'1', b'1', b'1', @sc_creator, NOW(), @sc_creator, NOW(), b'0'
+WHERE NOT EXISTS (
+    SELECT 1 FROM system_menu existing WHERE BINARY existing.application_code = BINARY @sc_app
+      AND BINARY existing.permission = BINARY 'supply-chain:order-route-payload:query' AND existing.deleted = b'0'
+);
+
 -- 订单智能路由中间目录。
 INSERT INTO system_menu
     (application_code, name, permission, type, sort, parent_id, path, icon, component, component_name,

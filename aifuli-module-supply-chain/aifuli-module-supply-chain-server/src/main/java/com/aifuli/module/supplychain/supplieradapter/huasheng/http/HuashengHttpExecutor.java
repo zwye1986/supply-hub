@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.supplieradapter.huasheng.http;
 
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengDiagnosticProjector;
 import com.aifuli.module.supplychain.supplieradapter.huasheng.failure.HuashengFailureDiagnostics.HuashengFailureKind;
@@ -78,6 +79,14 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
     private final SupplierEndpointPolicy endpointPolicy;
     private final HuashengHttpSafeLog safeLog;
     private final OkHttpClient rootClient;
+    private SupplierCallEvidenceService callEvidence;
+
+    /** 由生产装配在发布传输端口前绑定外呼审计。 */
+    public static HuashengHttpExecutor audited(SupplierEndpointPolicy policy, SupplierCallEvidenceService evidence) {
+        HuashengHttpExecutor executor = new HuashengHttpExecutor(policy);
+        executor.callEvidence = Objects.requireNonNull(evidence);
+        return executor;
+    }
 
     /**
      * 生产公开构造函数。
@@ -293,6 +302,21 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
         int physicalSendCount = (endpoint != HuashengEndpoint.TOKEN) ? 1 : 0;
         boolean wasBusinessCallStarted = (endpoint != HuashengEndpoint.TOKEN);
 
+        SupplierCallEvidenceService.Call audit = null;
+        if (wasBusinessCallStarted && callEvidence != null) {
+            try {
+                audit = callEvidence.prepareOperation(transportContext.operationNo(), endpoint.name(),
+                        transportContext.traceId(), new SupplierCallEvidenceService.Body(bodyBytes, "text/plain", "UTF-8"));
+            } catch (RuntimeException failure) {
+                call.cancel();
+                Arrays.fill(bodyBytes, (byte) 0);
+                var evidence = new HuashengExchangeEvidence(endpoint, OptionalInt.empty(), OptionalInt.empty(),
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), 0, 0, 0, false);
+                return HuashengInternalAttempt.failed(HuashengProtectedFailure.capture(
+                        HuashengFailureKind.PREFLIGHT, failure, Optional.of(evidence)));
+            }
+        }
+
         Response response = null;
         try {
             response = call.execute();
@@ -304,6 +328,7 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
             long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             Integer observedStatus = networkInterceptor.observedStatus();
             OptionalInt statusOpt = observedStatus != null ? OptionalInt.of(observedStatus) : OptionalInt.empty();
+            completeAudit(audit, startNanos, observedStatus, observedStatus == null ? "TRANSPORT_FAILURE" : "HTTP_ERROR", null);
 
             // 观察器已捕获非 2xx 状态（如 503 超大 Retry-After 触发的 NumberFormatException）保持 HTTP_ERROR
             if (observedStatus != null && (observedStatus < 200 || observedStatus >= 300)) {
@@ -336,11 +361,38 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
             long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             OptionalInt statusOpt = OptionalInt.of(statusCode);
 
-            // 非 2xx 响应：不读正文，cancel-before-close，HTTP_ERROR
             if (statusCode < 200 || statusCode >= 300) {
-                call.cancel();
+                byte[] errorBytes = null;
+                int bytesRead = 0;
+                String unavailable = null;
+                ResponseBody errorBody = finalResponse.body();
+                try {
+                    if (endpoint != HuashengEndpoint.TOKEN && errorBody != null) {
+                        errorBytes = new byte[MAX_READABLE_BYTES];
+                        InputStream stream = errorBody.byteStream();
+                        while (bytesRead < MAX_READABLE_BYTES && System.nanoTime() < transportContext.deadlineNanos()) {
+                            int read = stream.read(errorBytes, bytesRead, MAX_READABLE_BYTES - bytesRead);
+                            if (read == -1) break;
+                            bytesRead += read;
+                        }
+                        if (bytesRead > MAX_SUCCESS_BYTES) unavailable = "OVER_LIMIT";
+                        else if (System.nanoTime() >= transportContext.deadlineNanos()) unavailable = "DEADLINE";
+                    }
+                } catch (IOException exception) {
+                    unavailable = System.nanoTime() >= transportContext.deadlineNanos() ? "DEADLINE" : "READ_FAILED";
+                } finally {
+                    call.cancel();
+                    byte[] captured = audit != null && unavailable == null && errorBytes != null
+                            ? Arrays.copyOf(errorBytes, bytesRead) : null;
+                    completeAudit(audit, startNanos, statusCode, "HTTP_ERROR", new SupplierCallEvidenceService.Body(
+                            captured, errorBody == null || errorBody.contentType() == null ? null : errorBody.contentType().toString(),
+                            null, unavailable));
+                    if (captured != null) Arrays.fill(captured, (byte) 0);
+                    if (errorBytes != null) Arrays.fill(errorBytes, (byte) 0);
+                }
                 HuashengExchangeEvidence evidence = new HuashengExchangeEvidence(
-                        endpoint, statusOpt, OptionalInt.empty(), durationMs, plannedRequestBytes, 0L, physicalSendCount, wasBusinessCallStarted);
+                        endpoint, statusOpt, OptionalInt.empty(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos),
+                        plannedRequestBytes, bytesRead, physicalSendCount, wasBusinessCallStarted);
                 HuashengProtectedFailure failure = HuashengProtectedFailure.capture(
                         HuashengFailureKind.HTTP_ERROR,
                         new ProtocolException("HTTP响应状态非2xx: " + statusCode),
@@ -351,6 +403,7 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
 
             ResponseBody body = response.body();
             if (body == null) {
+                completeAudit(audit, startNanos, statusCode, "TRANSPORT_FAILURE", null);
                 HuashengExchangeEvidence evidence = new HuashengExchangeEvidence(
                         endpoint, statusOpt, OptionalInt.empty(), durationMs, plannedRequestBytes, 0L, physicalSendCount, wasBusinessCallStarted);
                 HuashengProtectedFailure failure = HuashengProtectedFailure.capture(
@@ -374,6 +427,8 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
                 }
             } catch (IOException e) {
                 call.cancel();
+                completeAudit(audit, startNanos, statusCode, "TRANSPORT_FAILURE",
+                        new SupplierCallEvidenceService.Body(null, null, null, "READ_FAILED"));
                 Arrays.fill(readBuffer, (byte) 0);
                 if (Thread.currentThread().isInterrupted()) {
                     Thread.currentThread().interrupt();
@@ -389,6 +444,8 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
             // 校验是否超过 1MiB 上限（第 1MiB+1 字节触发）
             if (totalRead >= MAX_READABLE_BYTES) {
                 call.cancel();
+                completeAudit(audit, startNanos, statusCode, "RESPONSE_TOO_LARGE",
+                        new SupplierCallEvidenceService.Body(null, null, null, "OVER_LIMIT"));
                 Arrays.fill(readBuffer, (byte) 0);
                 HuashengExchangeEvidence evidence = new HuashengExchangeEvidence(
                         endpoint, statusOpt, OptionalInt.empty(), durationMs, plannedRequestBytes, totalRead, physicalSendCount, wasBusinessCallStarted);
@@ -402,6 +459,8 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
 
             // 空 2xx 响应（包含 204/205）：归 ENVELOPE_INVALID
             if (totalRead == 0) {
+                completeAudit(audit, startNanos, statusCode, "ENVELOPE_INVALID",
+                        new SupplierCallEvidenceService.Body(new byte[0], null, null));
                 HuashengExchangeEvidence evidence = new HuashengExchangeEvidence(
                         endpoint, statusOpt, OptionalInt.empty(), durationMs, plannedRequestBytes, 0L, physicalSendCount, wasBusinessCallStarted);
                 HuashengProtectedFailure failure = HuashengProtectedFailure.capture(
@@ -415,6 +474,8 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
             // 返回前复核截止时间
             if (System.nanoTime() > transportContext.deadlineNanos()) {
                 call.cancel();
+                completeAudit(audit, startNanos, statusCode, "TRANSPORT_FAILURE",
+                        new SupplierCallEvidenceService.Body(null, null, null, "DEADLINE"));
                 Arrays.fill(readBuffer, (byte) 0);
                 HuashengExchangeEvidence evidence = new HuashengExchangeEvidence(
                         endpoint, statusOpt, OptionalInt.empty(), durationMs, plannedRequestBytes, totalRead, physicalSendCount, wasBusinessCallStarted);
@@ -428,12 +489,25 @@ public final class HuashengHttpExecutor implements HuashengHttpTransportPort {
 
             byte[] exactPayload = Arrays.copyOf(readBuffer, totalRead);
             Arrays.fill(readBuffer, (byte) 0);
+            completeAudit(audit, startNanos, statusCode, "RECEIVED", new SupplierCallEvidenceService.Body(
+                    exactPayload, body.contentType() == null ? null : body.contentType().toString(), "UTF-8"));
 
             HuashengExchangeEvidence evidence = new HuashengExchangeEvidence(
                     endpoint, statusOpt, OptionalInt.empty(), durationMs, plannedRequestBytes, totalRead, physicalSendCount, wasBusinessCallStarted);
             safeLog.recordResult(transportContext, evidence);
 
             return HuashengInternalAttempt.parsed(new HuashengHttpExchange(exactPayload, evidence));
+        }
+    }
+
+    private void completeAudit(SupplierCallEvidenceService.Call audit, long startNanos, Integer status,
+            String result, SupplierCallEvidenceService.Body response) {
+        if (audit == null) return;
+        try {
+            callEvidence.complete(audit, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos), status, result, response);
+        } catch (RuntimeException failure) {
+            org.slf4j.LoggerFactory.getLogger(HuashengHttpExecutor.class).error(
+                    "[供应商外呼审计][终态保存失败] callId={}, errorType={}", audit.id(), failure.getClass().getSimpleName());
         }
     }
 

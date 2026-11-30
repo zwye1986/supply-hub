@@ -136,6 +136,14 @@
 
 查询线程不访问账户/账本 DAL，不调用 `SupplierRoutingEngine` 或 Adapter。Mapper 只增 Lambda 查询，不新增注解 SQL，不新增变更集。
 
+## 4.1 详情商品主图（2026-11-30，已确认）
+
+禅道 Bug 252：`GET /supply-chain/supplier-orders/{bOrderNo}` 缺少商品主图，本节覆盖 §3.2、§3.3 的详情字段缺口。用户已确认仅修改后端，使用 `mainImageUrl`，不修改前端。
+
+- 详情 `SupplierOrderView` 在 `skuName` 后追加可空 `mainImageUrl`，Swagger 描述为“SKU主图地址；取当前平台SKU商品资料，未配置或SKU档案缺失时为空”。沿 `sc_b_order.order_id` 关联总单，再以总单 `platform_sku_id` 读取 `sc_platform_sku.main_image_url`；不是订单冻结快照，SKU 名称等既有快照语义不变。
+- 复用 §8.1 已存在的 SKU 批量装配，不新增 SQL、Liquibase、历史回填、文件上传或主图兜底。SKU 档案缺失、主图为 NULL 时仍返回该字段且值为 NULL，不影响原订单及失败处置查询。
+- 保留详情与列表同一 `SupplierOrderView` 映射的既有契约；本次不调整列表查询、分页、权限、日志或其它订单端点。Swagger/OpenAPI 由 `@Schema` 与详情 `@Operation` 自动生成，不维护重复手写文档。
+
 ## 5. 日志
 
 入口记录操作人、`bOrderNo` / 非敏感筛选、页码。禁止打印响应对象、`idempotencyKey`、卡密或原始报文。

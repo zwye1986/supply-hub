@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.supplieradapter.renyue;
 
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
+
 import com.aifuli.module.supplychain.border.fulfillment.domain.*;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint;
 import com.aifuli.module.supplychain.supplieradapter.singlestep.SingleStepHttpCallFactory;
@@ -30,6 +32,8 @@ public class RenyueSupplierAdapter implements OperationExecutorPort {
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(16).maxStringLength(1024 * 1024).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private final SingleStepHttpCallFactory calls = new SingleStepHttpCallFactory();
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private SupplierCallEvidenceService audit;
     @Override public boolean supports(String type) { return TYPE.equals(type); }
     @Override public OperationOutcome execute(OperationTicket ticket) { throw new IllegalStateException("必须提供单步执行截止"); }
 
@@ -51,11 +55,25 @@ public class RenyueSupplierAdapter implements OperationExecutorPort {
         var body = new FormBody.Builder(StandardCharsets.UTF_8); form.forEach(body::add);
         var url = Objects.requireNonNull(HttpUrl.parse(ticket.baseUrl())).newBuilder()
                 .encodedPath(create ? "/api/v2/getOrderRechargeInfo" : "/api/v2/getCardInquiryInfo").build();
-        var request = new Request.Builder().url(url).post(body.build()).build();
-        String callId = UUID.randomUUID().toString(); long started = System.nanoTime();
+        FormBody formBody = body.build();
+        var request = new Request.Builder().url(url).post(formBody).build();
+        SupplierCallEvidenceService.Call evidence = null;
+        if (audit != null) {
+            try (var encoded = new okio.Buffer()) {
+                formBody.writeTo(encoded);
+                evidence = audit.prepareOperation(ticket.operationNo(), create ? "CREATE" : "QUERY", ticket.traceId(),
+                        new SupplierCallEvidenceService.Body(encoded.readByteArray(), "application/x-www-form-urlencoded", "UTF-8"));
+            } catch (IOException | RuntimeException failure) {
+                throw new IllegalStateException("仁跃外呼审计准备失败，请求未发送", failure);
+            }
+        }
+        String callId = evidence == null ? UUID.randomUUID().toString() : evidence.id();
+        long started = System.nanoTime();
         log.info("[renyueRequest][仁跃外呼开始] callId={}, operationNo={}, remoteAction={}, attempt={}", callId, ticket.operationNo(), create ? Source.CREATE : Source.QUERY, 1);
         byte[] bytes = null;
+        Integer status = null;
         try (var response = calls.newCall(request, frozen.recoveryContract().timeouts(), deadlineNanos).execute()) {
+            status = response.code();
             bytes = response.body() == null ? new byte[0] : response.body().byteStream().readNBytes(RenyueCallbackParser.MAX_BODY_BYTES + 1);
             var fact = parse(response.isSuccessful(), bytes, form, ticket, frozen, create);
             log.info("[renyueResponse][仁跃外呼结束] callId={}, httpStatus={}, outcome={}, verification={}, elapsedMs={}",
@@ -69,7 +87,15 @@ public class RenyueSupplierAdapter implements OperationExecutorPort {
         } catch (IOException failure) {
             log.warn("[renyueFailure][仁跃外呼结果未知] callId={}, errorCode={}, elapsedMs={}", callId, "TRANSPORT_UNKNOWN", (System.nanoTime() - started) / 1_000_000);
             throw new IllegalStateException("仁跃网络调用未完成", failure);
-        } finally { if (bytes != null) Arrays.fill(bytes, (byte) 0); }
+        } finally {
+            if (evidence != null) {
+                boolean overLimit = bytes != null && bytes.length > RenyueCallbackParser.MAX_BODY_BYTES;
+                audit.recordTerminal(evidence, started, status, bytes == null ? "TRANSPORT_FAILURE" : "HTTP_RESPONSE",
+                        new SupplierCallEvidenceService.Body(overLimit ? null : bytes, null, null,
+                                overLimit ? "OVER_LIMIT" : null));
+            }
+            if (bytes != null) Arrays.fill(bytes, (byte) 0);
+        }
     }
 
     private SingleStepSupplierFact parse(boolean httpOk, byte[] bytes, Map<String, String> form,

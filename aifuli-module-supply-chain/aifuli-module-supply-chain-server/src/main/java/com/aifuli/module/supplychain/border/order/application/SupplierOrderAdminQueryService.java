@@ -136,7 +136,9 @@ public class SupplierOrderAdminQueryService {
     }
 
     /**
-     * 当页批量补齐商品业务类型与所选 Offer 的当前供货模式，不使用供应商范围的首项模式。
+     * 当页批量补齐商品业务类型、详情主图与所选 Offer 的当前供货模式，不使用供应商范围的首项模式。
+     * 主图取当前 SKU 商品资料，不是订单冻结快照；详情语义见
+     * docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#41-详情商品主图2026-11-30已确认。
      * 该模式不是订单冻结事实；缺少关联时保持未知，不影响订单及资金状态。
      * 设计：docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#81-当前合作商品供货模式与业务类型。
      */
@@ -168,7 +170,8 @@ public class SupplierOrderAdminQueryService {
                             sku == null ? null : sku.getFulfillmentType(),
                             spu == null ? null : spu.getProductType());
             return toView(attempt, orders, suppliers, detail ? failureViews.read(attempt) : null,
-                    bizType, offer == null ? null : offer.getOfferSupplyMode());
+                    bizType, offer == null ? null : offer.getOfferSupplyMode(),
+                    detail && sku != null ? sku.getMainImageUrl() : null);
         }).toList();
     }
 
@@ -226,7 +229,7 @@ public class SupplierOrderAdminQueryService {
 
     private static SupplierOrderView toView(BOrderDO attempt, Map<Long, SupplyChainOrderDO> orders,
                                             Map<Long, SupplierDO> suppliers, OrderFailureViewQuery.View failureClosure,
-                                            String bizType, String supplyMode) {
+                                            String bizType, String supplyMode, String mainImageUrl) {
         SupplyChainOrderDO order = attempt.getOrderId() == null ? null : orders.get(attempt.getOrderId());
         if (order == null) {
             throw new IllegalStateException("Supplier attempt is missing its platform order: " + attempt.getBOrderNo());
@@ -245,6 +248,7 @@ public class SupplierOrderAdminQueryService {
                 supplier == null ? null : supplier.getSupplierName(),
                 order.getSkuCodeSnapshot(),
                 order.getSkuNameSnapshot(),
+                mainImageUrl,
                 attempt.getBillno(),
                 attempt.getExternalOrderNo(),
                 attempt.getRequestedQuantity(),
@@ -291,6 +295,7 @@ public class SupplierOrderAdminQueryService {
             @Schema(description = "实际尝试供应商名称") String supplierName,
             @Schema(description = "CARD场景平台SKU编码快照") String skuCode,
             @Schema(description = "CARD场景平台SKU名称快照") String skuName,
+            @Schema(description = "SKU主图地址；取当前平台SKU商品资料，未配置或SKU档案缺失时为空") String mainImageUrl,
             @Schema(description = "发给供应商的稳定业务单号") String billno,
             @Schema(description = "供应商返回的外部订单号") String externalOrderNo,
             @Schema(description = "本次整单请求履约数量") Long requestedQuantity,
