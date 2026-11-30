@@ -83,7 +83,8 @@ public class SupplierOrderAdminController {
     @GetMapping("/{bOrderNo}")
     @PreAuthorize(ORDER_QUERY_EXPRESSION)
     @Operation(summary = "查询供应商履约尝试详情",
-            description = "与列表同一映射；不返回卡密、幂等键或供应商原始报文。")
+            description = "与列表同一映射；不返回卡密、幂等键或供应商原始报文。"
+                    + "mainImageUrl 为当前 SKU 主图地址，未配置时为空。")
     public CommonResult<SupplierOrderView> get(
             @Parameter(description = "B端履约尝试稳定业务编号")
             @Size(max = 32) @PathVariable String bOrderNo) {
