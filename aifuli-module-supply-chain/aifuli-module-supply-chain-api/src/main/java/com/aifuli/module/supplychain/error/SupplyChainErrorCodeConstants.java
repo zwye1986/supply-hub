@@ -153,6 +153,8 @@ public interface SupplyChainErrorCodeConstants {
             error(1_050_001_106, "品牌旧接口已废弃，请使用 POST /supply-chain/brands");
     ErrorCode PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID =
             error(1_050_001_107, "SKU限购配置不合法");
+    ErrorCode PRODUCT_ORDER_LIMIT_QUANTITY_NOT_SUPPORTED =
+            error(1_050_001_208, "当前未开放一个订单购买多个商品");
     ErrorCode USER_PURCHASE_LIMIT_EXCEEDED =
             error(1_050_001_108, "当前项目下该用户购买数量已达到SKU周期限购上限");
     ErrorCode ORDER_PURCHASE_LIMIT_EXCEEDED =
@@ -428,6 +430,7 @@ public interface SupplyChainErrorCodeConstants {
             entry(INSTORE_ENTRY_URL_UNAVAILABLE, RetryDirective.RETRY_SAME_KEY),
             entry(INSTORE_REFUND_AMOUNT_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID, RetryDirective.DO_NOT_RETRY),
+            entry(PRODUCT_ORDER_LIMIT_QUANTITY_NOT_SUPPORTED, RetryDirective.DO_NOT_RETRY),
             entry(USER_PURCHASE_LIMIT_EXCEEDED, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),
             entry(ORDER_PURCHASE_LIMIT_EXCEEDED, RetryDirective.DO_NOT_RETRY),
             entry(PHONE_BIND_PURCHASE_LIMIT_EXCEEDED, RetryDirective.RETRY_SAME_KEY_AFTER_CONDITION_CHANGE),

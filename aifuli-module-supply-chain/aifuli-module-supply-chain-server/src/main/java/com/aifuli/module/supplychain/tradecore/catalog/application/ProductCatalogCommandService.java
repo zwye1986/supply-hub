@@ -81,6 +81,7 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CANNOT_DELETE_HAS_SUPPLIER_OFFER;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CONCURRENT_UPDATE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_CURRENCY_INVALID;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_ORDER_LIMIT_QUANTITY_NOT_SUPPORTED;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_QUANTITY_RANGE_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.PRODUCT_SCHEMA_INVALID;
@@ -110,6 +111,8 @@ public class ProductCatalogCommandService {
     private static final long DEFAULT_MIN_QUANTITY = 1L;
     /** 与 {@code sc_platform_spu/sku.max_quantity} DDL DEFAULT 对齐的默认限购量。 */
     private static final long DEFAULT_MAX_QUANTITY = 9_999_999L;
+    /** 一期标准履约只允许一单一件，也是开启每单限购时的缺省上限。 */
+    private static final long SUPPORTED_ORDER_LIMIT_QUANTITY = 1L;
     /** 与 {@code market_price/suggested_sale_price} DDL DEFAULT 对齐的默认价格（单位：分）。 */
     private static final long DEFAULT_PRICE_FEN = 0L;
     /** 单次批量更新 SKU 税务元数据的上限，避免超大事务。 */
@@ -864,13 +867,15 @@ public class ProductCatalogCommandService {
                 throw exception(PRODUCT_SKU_FIELD_INVALID);
             }
             SaveSkuLine inheritedLine = line.withFulfillmentType(spu.getFulfillmentType());
-            SchemaDefinition schema = validateSkuLine(inheritedLine, skuStatus == CatalogEntityStatus.ACTIVE);
+            long maxQuantity = resolveSkuMaxQuantity(inheritedLine, sku);
+            SchemaDefinition schema = validateSkuLine(inheritedLine, maxQuantity, skuStatus == CatalogEntityStatus.ACTIVE);
             if (sku == null) {
                 if (line.skuCode() != null && !line.skuCode().isEmpty()) {
                     scopedBusinessCodeService.allocateChild(ScopedBusinessCodeService.Kind.SKU,
                             spu.getId(), spu.getCodeScopeNo(), code, command.operatorId());
                 }
-                PlatformSkuDO inserted = insertValidatedSku(spu, code, inheritedLine, skuStatus, schema, command.operatorId(), now);
+                PlatformSkuDO inserted = insertValidatedSku(spu, code, inheritedLine, maxQuantity,
+                        skuStatus, schema, command.operatorId(), now);
                 defaultPricingInitializationSkuCodes.add(code);
                 defaultPricingInitializationSkuIds.add(inserted.getId());
             } else {
@@ -878,7 +883,7 @@ public class ProductCatalogCommandService {
                 Long previousMarketPrice = sku.getMarketPrice();
                 Long previousSuggestedSalePrice = sku.getSuggestedSalePrice();
                 SuggestedSalePriceRule previousSuggestedRule = sku.getSuggestedSalePriceRuleJson();
-                applySku(sku, inheritedLine, skuStatus, schema, command.operatorId(), now);
+                applySku(sku, inheritedLine, maxQuantity, skuStatus, schema, command.operatorId(), now);
                 requireUpdated(skuMapper.updateById(sku));
                 PlatformSkuPricingDO pricing = platformSkuPricingMapper.selectById(sku.getId());
                 if (pricing == null || pricing.getCurrentVersionId() == null) {
@@ -981,11 +986,12 @@ public class ProductCatalogCommandService {
             throw exception(PRODUCT_STATUS_INVALID);
         }
         CatalogEntityStatus status = CatalogEntityStatus.DRAFT;
-        SchemaDefinition schema = validateSkuLine(line, false);
-        return insertValidatedSku(spu, skuCode, line, status, schema, operatorId, now);
+        long maxQuantity = resolveSkuMaxQuantity(line, null);
+        SchemaDefinition schema = validateSkuLine(line, maxQuantity, false);
+        return insertValidatedSku(spu, skuCode, line, maxQuantity, status, schema, operatorId, now);
     }
 
-    private PlatformSkuDO insertValidatedSku(PlatformSpuDO spu, String skuCode, SaveSkuLine line,
+    private PlatformSkuDO insertValidatedSku(PlatformSpuDO spu, String skuCode, SaveSkuLine line, long maxQuantity,
                                              CatalogEntityStatus status, SchemaDefinition schema,
                                              Long operatorId, LocalDateTime now) {
         long marketPrice = defaultLong(line.marketPrice(), DEFAULT_PRICE_FEN);
@@ -999,7 +1005,7 @@ public class ProductCatalogCommandService {
                 .suggestedSalePriceRuleJson(suggestedPrice.normalizedRule())
                 .taxIncluded(Boolean.TRUE.equals(line.taxIncluded())).taxRate(line.taxRate())
                 .minQuantity(defaultLong(line.minQuantity(), DEFAULT_MIN_QUANTITY))
-                .maxQuantity(defaultLong(line.maxQuantity(), DEFAULT_MAX_QUANTITY))
+                .maxQuantity(maxQuantity)
                 .userLimitEnabled(false).userLimitPeriod(null).userLimitQuantity(null)
                 .orderLimitEnabled(Boolean.TRUE.equals(line.orderLimitEnabled()))
                 .phoneBindLimitEnabled(false).phoneBindLimitPeriod(null).phoneBindLimitQuantity(null)
@@ -1022,8 +1028,8 @@ public class ProductCatalogCommandService {
         return sku;
     }
 
-    private void applySku(PlatformSkuDO sku, SaveSkuLine line, CatalogEntityStatus status, SchemaDefinition schema,
-                          Long operatorId, LocalDateTime now) {
+    private void applySku(PlatformSkuDO sku, SaveSkuLine line, long maxQuantity, CatalogEntityStatus status,
+                          SchemaDefinition schema, Long operatorId, LocalDateTime now) {
         long marketPrice = defaultLong(line.marketPrice(), DEFAULT_PRICE_FEN);
         SuggestedSalePriceCalculator.Calculation suggestedPrice = resolveSuggestedSalePrice(line, marketPrice, sku);
         sku.setSkuName(line.skuName().trim());
@@ -1048,7 +1054,7 @@ public class ProductCatalogCommandService {
             sku.setSkuInventory(line.skuInventory());
         }
         sku.setMinQuantity(defaultLong(line.minQuantity(), DEFAULT_MIN_QUANTITY));
-        sku.setMaxQuantity(defaultLong(line.maxQuantity(), DEFAULT_MAX_QUANTITY));
+        sku.setMaxQuantity(maxQuantity);
         applyUserLimit(sku, line, true);
         applyPhoneBindLimit(sku, line, true);
         if (line.orderLimitEnabled() != null) {
@@ -1064,7 +1070,7 @@ public class ProductCatalogCommandService {
         sku.setUpdatedAt(now);
     }
 
-    private SchemaDefinition validateSkuLine(SaveSkuLine line, boolean active) {
+    private SchemaDefinition validateSkuLine(SaveSkuLine line, long maxQuantity, boolean active) {
         if (line == null || !hasText(line.skuName()) || !hasText(line.fulfillmentType())
                 || line.faceValue() == null || line.faceValue() < 0
                 || defaultLong(line.marketPrice(), DEFAULT_PRICE_FEN) < 0
@@ -1075,7 +1081,7 @@ public class ProductCatalogCommandService {
         validateSkuDisplayContent(line);
         validateTaxMetadata(Boolean.TRUE.equals(line.taxIncluded()), line.taxRate());
         FulfillmentType fulfillmentType = FulfillmentType.fromCode(line.fulfillmentType());
-        validateQuantity(line.minQuantity(), line.maxQuantity());
+        validateQuantity(line.minQuantity(), maxQuantity);
         validatePurchaseLimitInput(line);
         boolean explicitSchemaPresent = hasText(line.targetSchemaCode()) || line.targetSchemaVersion() != null
                 || hasText(line.resultSchemaCode()) || line.resultSchemaVersion() != null;
@@ -1256,6 +1262,28 @@ public class ProductCatalogCommandService {
         List<Long> distinct = categoryIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
         for (Long categoryId : distinct) requireCategoryById(categoryId, activeRequired);
         return distinct;
+    }
+
+    /**
+     * 解析 SKU 的每单上限。开关省略时沿用存量；未重新提交上限的旧编辑请求不改历史规则。
+     * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#4113-sku-限购保存回显与标准履约校验}。
+     */
+    private static long resolveSkuMaxQuantity(SaveSkuLine line, PlatformSkuDO existingSku) {
+        Boolean requestedEnabled = line.orderLimitEnabled();
+        Long requestedMax = line.maxQuantity();
+        boolean preserveEnabled = requestedEnabled == null && existingSku != null
+                && Boolean.TRUE.equals(existingSku.getOrderLimitEnabled());
+        if (!Boolean.TRUE.equals(requestedEnabled) && !preserveEnabled) {
+            return defaultLong(requestedMax, DEFAULT_MAX_QUANTITY);
+        }
+        if (preserveEnabled && requestedMax == null) {
+            return defaultLong(existingSku.getMaxQuantity(), SUPPORTED_ORDER_LIMIT_QUANTITY);
+        }
+        long maxQuantity = defaultLong(requestedMax, SUPPORTED_ORDER_LIMIT_QUANTITY);
+        if (maxQuantity > SUPPORTED_ORDER_LIMIT_QUANTITY) {
+            throw exception(PRODUCT_ORDER_LIMIT_QUANTITY_NOT_SUPPORTED);
+        }
+        return maxQuantity;
     }
 
     private static void validateQuantity(Long minQuantity, Long maxQuantity) {

@@ -60,6 +60,8 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @RequiredArgsConstructor
 public class ProductAdminController {
 
+    private static final String ORDER_LIMIT_SAVE_DESCRIPTION =
+            "每订单限购开启时，SKU的maxQuantity默认1，大于1返回1050001208（当前未开放一个订单购买多个商品）。";
     private static final String SPU_SAVE_REQUEST_EXAMPLE = """
             {
               "spuCode": "SPU_DEMO_001",
@@ -116,7 +118,7 @@ public class ProductAdminController {
                   "taxIncluded": true,
                   "taxRate": 0.0600,
                   "minQuantity": 1,
-                  "maxQuantity": 10,
+                  "maxQuantity": 1,
                   "userLimitEnabled": true,
                   "userLimitPeriod": "MONTH",
                   "userLimitQuantity": 2,
@@ -297,7 +299,7 @@ public class ProductAdminController {
     @PreAuthorize(PRODUCT_CREATE_EXPRESSION)
     @Operation(summary = "复合创建 SPU 与 SKU",
             description = "在同一事务中创建一个 SPU 和至少一个 SKU；目标与结果 Schema 由服务端按履约方式生成；"
-                    + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。")
+                    + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。" + ORDER_LIMIT_SAVE_DESCRIPTION)
     public CommonResult<String> create(
             @Valid @RequestBody
             @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
@@ -314,7 +316,7 @@ public class ProductAdminController {
     @PreAuthorize(PRODUCT_UPDATE_EXPRESSION)
     @Operation(summary = "复合更新 SPU 与 SKU",
             description = "按 SKU 编码新增、更新；遗漏且无有效引用的 SKU 自动停用；目标与结果 Schema 由服务端按履约方式生成；"
-                    + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。")
+                    + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。" + ORDER_LIMIT_SAVE_DESCRIPTION)
     public CommonResult<Boolean> update(
             @Parameter(description = "平台SPU永久业务编码", example = "SPU_01ABC") @PathVariable String spuCode,
             @Valid @RequestBody
@@ -520,7 +522,7 @@ public class ProductAdminController {
         private Long phoneBindLimitQuantity;
         @Valid @NotEmpty
         @Schema(description = "至少一个 SKU",
-                example = "[{\"skuCode\":\"SKU_DEMO_001\",\"skuName\":\"爱奇艺黄金会员月卡\",\"mainImageUrl\":\"https://cdn.example.com/products/iqiyi-month-main.png\",\"detailImageUrls\":[\"https://cdn.example.com/products/iqiyi-month-detail-1.png\"],\"description\":\"爱奇艺黄金会员直充月卡\",\"fulfillmentType\":\"DIRECT_RECHARGE\",\"faceValue\":10000,\"marketPrice\":12000,\"suggestedSalePrice\":6100,\"suggestedSalePriceRule\":{\"mode\":\"CUSTOM\",\"base\":\"MARKET_PRICE\",\"percentage\":50,\"operator\":\"ADD\",\"operand\":1.00,\"fixedPriceCents\":6100},\"taxIncluded\":true,\"taxRate\":0.0600,\"minQuantity\":1,\"maxQuantity\":10,\"userLimitEnabled\":true,\"userLimitPeriod\":\"MONTH\",\"userLimitQuantity\":2,\"orderLimitEnabled\":true,\"phoneBindLimitEnabled\":true,\"phoneBindLimitPeriod\":\"DAY\",\"phoneBindLimitQuantity\":1,\"skuInventory\":1000,\"status\":\"10\"}]")
+                example = "[{\"skuCode\":\"SKU_DEMO_001\",\"skuName\":\"爱奇艺黄金会员月卡\",\"mainImageUrl\":\"https://cdn.example.com/products/iqiyi-month-main.png\",\"detailImageUrls\":[\"https://cdn.example.com/products/iqiyi-month-detail-1.png\"],\"description\":\"爱奇艺黄金会员直充月卡\",\"fulfillmentType\":\"DIRECT_RECHARGE\",\"faceValue\":10000,\"marketPrice\":12000,\"suggestedSalePrice\":6100,\"suggestedSalePriceRule\":{\"mode\":\"CUSTOM\",\"base\":\"MARKET_PRICE\",\"percentage\":50,\"operator\":\"ADD\",\"operand\":1.00,\"fixedPriceCents\":6100},\"taxIncluded\":true,\"taxRate\":0.0600,\"minQuantity\":1,\"maxQuantity\":1,\"userLimitEnabled\":true,\"userLimitPeriod\":\"MONTH\",\"userLimitQuantity\":2,\"orderLimitEnabled\":true,\"phoneBindLimitEnabled\":true,\"phoneBindLimitPeriod\":\"DAY\",\"phoneBindLimitQuantity\":1,\"skuInventory\":1000,\"status\":\"10\"}]")
         private List<SkuItemSaveReqVO> skus;
     }
 
@@ -561,7 +563,7 @@ public class ProductAdminController {
                 example = "0.0600")
         private BigDecimal taxRate;
         @Positive @Schema(description = "SKU单次最小起购数量", example = "1") private Long minQuantity;
-        @Positive @Schema(description = "SKU单次最大限购数量", example = "10") private Long maxQuantity;
+        @Positive @Schema(description = "SKU单次最大限购数量", example = "1") private Long maxQuantity;
         @Schema(description = "是否启用每人限购：1启用，0停用", example = "true")
         private Boolean userLimitEnabled;
         @Size(max = 16)
