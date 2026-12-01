@@ -58,7 +58,7 @@ class ProjectAdminCommandServiceTest {
     void setUp() {
         when(databaseClock.now()).thenReturn(LocalDateTime.of(2026, 9, 4, 11, 0));
         service = new ProjectAdminCommandService(databaseClock, projectMapper, buyerMapper, businessNoGenerator,
-                scopedBusinessCodeService);
+                scopedBusinessCodeService, mock(com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectTypeMapper.class));
         when(scopedBusinessCodeService.allocateChild(
                 com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService.Kind.PRJ,
                 1L, 1, null, 1L)).thenReturn(new com.aifuli.module.supplychain.infrastructure.identity.ScopedBusinessCodeService.Allocation(PROJECT_CODE, 1));

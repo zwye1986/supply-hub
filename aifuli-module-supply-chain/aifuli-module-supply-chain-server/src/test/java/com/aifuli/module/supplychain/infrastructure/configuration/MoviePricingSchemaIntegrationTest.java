@@ -67,7 +67,7 @@ class MoviePricingSchemaIntegrationTest {
     private static final int DUPLICATE_KEY = 1062;
     private static final int CHECK_VIOLATED = 3819;
     /** 完整主清单变更集数量，含两个独立的 074 changeSet。 */
-    private static final long EXPECTED_CHANGESET_COUNT = 82L;
+    private static final long EXPECTED_CHANGESET_COUNT = 86L;
     private static final String MASTER_CHANGELOG = "db/changelog/db.changelog-master.yaml";
     /** 必须启用 USE_BIG_DECIMAL_FOR_FLOATS，避免 readTree 把相差一分钱的超大浮点数判为相等。 */
     private static final ObjectMapper JSON = new ObjectMapper()

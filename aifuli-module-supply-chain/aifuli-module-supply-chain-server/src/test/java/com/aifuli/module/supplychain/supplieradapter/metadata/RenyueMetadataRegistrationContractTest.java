@@ -1,6 +1,8 @@
 package com.aifuli.module.supplychain.supplieradapter.metadata;
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort;
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
+import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 import com.aifuli.module.supplychain.supplieradapter.CompositeOperationExecutor;
 import com.aifuli.module.supplychain.supplieradapter.qnm.QnmHttpExecutor;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
@@ -53,10 +55,11 @@ class RenyueMetadataRegistrationContractTest {
                     || reader.getClassMetadata().getClassName().equals(CompositeOperationExecutor.class.getName()));
             scanner.scan(ROOT);
             context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
-            context.registerBean(com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy.class,
-                    () -> org.mockito.Mockito.mock(com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy.class));
+            context.registerBean(SupplierEndpointPolicy.class, () -> org.mockito.Mockito.mock(SupplierEndpointPolicy.class));
+            context.registerBean(SupplierCallEvidenceService.class, () -> org.mockito.Mockito.mock(SupplierCallEvidenceService.class));
             context.registerBean(QnmHttpExecutor.class, () -> new QnmHttpExecutor()); context.refresh();
             var delegates = new ArrayList<>(context.getBeansOfType(OperationExecutorPort.class).values());
+            assertThat(delegates.stream().filter(value -> value.supports(SzCardEquityV1Metadata.TYPE))).hasSize(1);
             assertThat(delegates.stream().filter(value -> value.supports(RenyueSupplierAdapter.TYPE)))
                     .singleElement().isInstanceOf(RenyueSupplierAdapter.class);
             assertThat(new CompositeOperationExecutor(delegates).supports(RenyueSupplierAdapter.TYPE)).isTrue();

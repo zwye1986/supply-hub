@@ -1,6 +1,8 @@
 package com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.Version;
@@ -37,7 +39,8 @@ public class BuyerProjectDO {
     private Long buyerId;
     /** 目录模式：MANAGED中台管理，INDEPENDENT项目独立。 */
     private String catalogMode;
-    /** 项目类型封闭枚举 */
+    /** 旧接口项目类型代表值，清空类型集合时同步写入 NULL。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String projectType;
     /** 项目开始日 */
     private LocalDate startDate;

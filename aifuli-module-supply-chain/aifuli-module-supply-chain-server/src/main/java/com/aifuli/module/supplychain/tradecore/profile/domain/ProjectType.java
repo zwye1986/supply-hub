@@ -28,5 +28,13 @@ public enum ProjectType {
     SUBSIDY,
     /** @deprecated 历史项目类型，仅兼容已有数据。 */
     @Deprecated
-    GROUP
+    GROUP;
+
+    /** 历史类型可保留在原项目中，不能作为新版新增选项。 */
+    public boolean isHistorical() {
+        return switch (this) {
+            case WELFARE, BENEFIT, CAMPAIGN, SUBSIDY, GROUP -> true;
+            default -> false;
+        };
+    }
 }

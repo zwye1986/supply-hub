@@ -583,6 +583,23 @@ Springdoc `components.schemas` 中冲突的通用简单类名。生成契约必�
 
 ### 7.1 档案
 
+#### 7.1.1 项目类型多选（禅道 #247）
+
+新增 `/supply-chain/v2/projects`，提供 POST、PUT `/{projectCode}`、GET `/{projectCode}` 和普通分页 GET。复用原项目权限、业务校验、创建编码和事务，返回包装与旧版一致。旧版这四项档案能力标记为弃用，原路径的 `view=simple`、状态操作和商品管理继续使用。
+
+| 场景 | 项目类型契约 |
+| --- | --- |
+| 新版写入 | `projectType` 为字符串数组，拒绝显式 `null`、非数组、非字符串元素、空白、未知值及重复值。新增省略或传 `[]` 表示无类型。更新省略表示保留，`[]` 表示清空，非空数组按提交顺序替换。新增仅接受当前六个选项，更新允许保留或移除本项目已有的历史类型。 |
+| 新版读取 | 详情和分页返回按保存顺序排列的 `projectType` 数组，无类型返回 `[]`。分页 `projectType[]` 命中任意类型即返回，每个项目只计一次。 |
+| 旧版读取 | 继续返回字符串，取数组首项作为代表值，无类型沿用原空值表现。旧版分页按代表值筛选。 |
+| 旧版写入 | 新增和单类型编辑保留字符串契约，编辑省略或传 `null` 保留类型。多类型项目编辑时省略、传 `null` 或原样传回代表值均保留完整集合，传入不同值则拒绝整笔更新并提示使用新版。 |
+
+新增 `sc_buyer_project_type`，以 `(project_id, project_type)` 为主键，`position` 记录顺序，`(project_type, project_id)` 支持筛选。项目 ID 为逻辑关联。保留原 `sc_buyer_project.project_type` 及其 CHECK 作为代表值列。Liquibase 将每个非空单值原样回填为首项，原空值不写入关联表。项目更新复用档案行锁，在同一事务更新类型集合和代表值。新版分页用 `EXISTS` 过滤并批量读取当页类型。
+
+发布时暂停档案写入，回填后核对非空旧值逐项目等于首项，替换所有旧实例后恢复。首次写入多类型前可保留新表回退应用。若回退期间允许旧二进制写入，重新上线前暂停写入并以旧列重新同步关联表，已执行的回填变更集不会自动再跑。已有多类型时优先下线新版入口并保留兼容后端，必须回退旧二进制时暂停档案写入，防止两处数据分叉。参见 `docs/集成测试.md` 的项目类型多选章节。
+
+#### 7.1.2 既有档案能力
+
 结算方身份、启动后不可变性、历史回填与资金链路以 [项目独立结算方设计](./2026-10-14-project-settlement-buyer-design.md) 为准；列表/详情返回 `settlementBuyerCode` 和 `settlementBuyerName`。
 
 `GET /supply-chain/projects` 筛选：`projectName`、`projectCode`、`status[]`、`buyerCode`、`projectType[]`、`periodFrom`/`periodTo`。
