@@ -25,13 +25,23 @@ public class SingleStepSupplierCallbackController {
     private final SingleStepCallbackApplicationService application;
     @PostMapping("/callbacks/suppliers/renyue/{connectorVersionId}")
     public ResponseEntity<String> callback(@PathVariable("connectorVersionId") String version, HttpServletRequest request) {
+        return receive(version, request, false);
+    }
+
+    @PostMapping("/callbacks/suppliers/sz-card/{connectorVersionId}")
+    public ResponseEntity<String> szCard(@PathVariable("connectorVersionId") String version, HttpServletRequest request) {
+        return receive(version, request, true);
+    }
+
+    private ResponseEntity<String> receive(String version, HttpServletRequest request, boolean szCard) {
+        String supplier = szCard ? "SZ_CARD" : "RENYUE";
         try {
             long versionId;
             try {
                 if (!version.matches("[0-9]{1,19}")) throw new IllegalArgumentException();
                 versionId = Long.parseLong(version);
                 var type = MediaType.parseMediaType(request.getContentType());
-                if (versionId <= 0 || !MediaType.APPLICATION_FORM_URLENCODED.isCompatibleWith(type)
+                if (versionId <= 0 || !(szCard ? MediaType.APPLICATION_JSON : MediaType.APPLICATION_FORM_URLENCODED).isCompatibleWith(type)
                         || !type.isConcrete()
                         || type.getCharset() != null && !StandardCharsets.UTF_8.equals(type.getCharset())
                         || request.getQueryString() != null) throw new IllegalArgumentException();
@@ -39,17 +49,18 @@ public class SingleStepSupplierCallbackController {
             // 复用入口已建立的平台编号；供应商未传Header时也不能把null写入审计。设计同§5.1.3及日志规范§5.1。
             String traceId = java.util.Objects.requireNonNullElse(org.slf4j.MDC.get(
                     com.aifuli.framework.common.util.monitor.TracerUtils.MDC_KEY_TRACE_ID), "");
-            application.handleRenyue(versionId, request.getInputStream(), traceId);
+            if (szCard) application.handleSzCard(versionId, request.getInputStream(), traceId);
+            else application.handleRenyue(versionId, request.getInputStream(), traceId);
             // 无外层事务；应用入口的两个独立事务均已返回，提交失败进入下方fail分支。
             return ResponseEntity.ok().contentType(MediaType.TEXT_PLAIN).cacheControl(org.springframework.http.CacheControl.noStore()).body("success");
         } catch (SingleStepCallbackException rejected) {
-            log.warn("[renyueCallbackRejected][仁跃回调未接管] errorCode={}", rejected.code());
+            log.warn("[supplierCallbackRejected][回调未接管] supplier={}, errorCode={}", supplier, rejected.code());
             return failure(rejected.code());
         } catch (com.aifuli.framework.common.exception.ServiceException rejected) {
-            log.warn("[renyueCallbackRejected][仁跃回调业务拒绝] errorCode={}, businessCode={}", CALLBACK_PROCESSING_FAILED, rejected.getCode());
+            log.warn("[supplierCallbackRejected][回调业务拒绝] supplier={}, errorCode={}, businessCode={}", supplier, CALLBACK_PROCESSING_FAILED, rejected.getCode());
             return failure(CALLBACK_PROCESSING_FAILED);
         } catch (Exception failure) {
-            log.error("[renyueCallbackFailed][仁跃回调处理失败] errorCode={}", CALLBACK_PROCESSING_FAILED, safeCause(failure));
+            log.error("[supplierCallbackFailed][回调处理失败] supplier={}, errorCode={}", supplier, CALLBACK_PROCESSING_FAILED, safeCause(failure));
             return failure(CALLBACK_PROCESSING_FAILED);
         }
     }
