@@ -6,10 +6,12 @@ import com.aifuli.module.supplychain.tradecore.buyer.application.BuyerAdminQuery
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerCategoryScopeDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectDO;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.BuyerProjectTypeDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.dataobject.ProjectListingDO;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerCategoryScopeMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
+import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectTypeMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.ProjectListingMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerScopeKind;
@@ -31,6 +33,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -42,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.BUYER_PROFILE_NOT_FOUND;
@@ -68,12 +72,39 @@ public class ProjectAdminQueryService {
     private final ProjectSkuPricingMapper projectPricingMapper;
     private final ProjectSkuPricingVersionMapper projectPricingVersionMapper;
     private final ObjectMapper objectMapper;
+    private final BuyerProjectTypeMapper projectTypeMapper;
 
     /**
      * 分页查询项目，按更新时间倒序。
      * 设计见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#71-档案}。
      */
     public PageResult<ProjectListItem> page(ProjectPageQuery query) {
+        return page(query, false);
+    }
+
+    @Transactional(transactionManager = "supplyChainTransactionManager", readOnly = true)
+    public PageResult<ProjectListItemV2> pageV2(ProjectPageQuery query) {
+        PageResult<ProjectListItem> page = page(query, true);
+        Map<Long, List<String>> types = projectTypes(page.getList().stream().map(ProjectListItem::id).toList());
+        return new PageResult<>(page.getList().stream()
+                .map(row -> new ProjectListItemV2(row, types.getOrDefault(row.id(), List.of()))).toList(), page.getTotal());
+    }
+
+    @Transactional(transactionManager = "supplyChainTransactionManager", readOnly = true)
+    public ProjectDetailV2 getV2(String projectCode) {
+        ProjectDetail detail = get(projectCode);
+        return new ProjectDetailV2(detail, projectTypes(List.of(detail.id())).getOrDefault(detail.id(), List.of()));
+    }
+
+    private Map<Long, List<String>> projectTypes(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return projectTypeMapper.selectOrdered(ids).stream().collect(Collectors.groupingBy(
+                BuyerProjectTypeDO::getProjectId, Collectors.mapping(BuyerProjectTypeDO::getProjectType, Collectors.toList())));
+    }
+
+    private PageResult<ProjectListItem> page(ProjectPageQuery query, boolean matchAnyType) {
         log.info("分页查询项目 projectName={} projectCode={} statuses={} buyerCode={} projectTypes={} "
                         + "periodFrom={} periodTo={} pageNo={} pageSize={}",
                 query.projectName(), query.projectCode(), query.statuses(), query.buyerCode(),
@@ -83,10 +114,16 @@ public class ProjectAdminQueryService {
                 .like(hasText(query.projectName()), BuyerProjectDO::getProjectName, query.projectName())
                 .eq(hasText(query.projectCode()), BuyerProjectDO::getProjectCode, query.projectCode())
                 .in(hasValues(query.statuses()), BuyerProjectDO::getStatus, toStatusCodes(query.statuses()))
-                .in(hasValues(query.projectTypes()), BuyerProjectDO::getProjectType, query.projectTypes())
+                .in(!matchAnyType && hasValues(query.projectTypes()), BuyerProjectDO::getProjectType, query.projectTypes())
                 .ge(query.periodFrom() != null, BuyerProjectDO::getStartDate, query.periodFrom())
                 .le(query.periodTo() != null, BuyerProjectDO::getEndDate, query.periodTo())
-                .orderByDesc(BuyerProjectDO::getUpdatedAt);
+                .orderByDesc(BuyerProjectDO::getUpdatedAt, BuyerProjectDO::getId);
+        if (matchAnyType && hasValues(query.projectTypes())) {
+            String parameters = IntStream.range(0, query.projectTypes().size())
+                    .mapToObj(index -> "{" + index + "}").collect(Collectors.joining(", "));
+            wrapper.exists("SELECT 1 FROM sc_buyer_project_type pt WHERE pt.project_id = sc_buyer_project.id"
+                    + " AND pt.project_type IN (" + parameters + ")", query.projectTypes().toArray());
+        }
         if (hasText(query.buyerCode())) {
             wrapper.eq(BuyerProjectDO::getBuyerId, requireBuyerIdByCode(query.buyerCode()));
         }
@@ -371,5 +408,19 @@ public class ProjectAdminQueryService {
             List<ProductTypeItem> productTypes,
             @Schema(description = "采购商永久业务编码（结算方）") String settlementBuyerCode,
             @Schema(description = "采购商标准名称（结算方）") String settlementBuyerName) {
+    }
+
+    /** 新版档案投影复用原有字段，项目类型按保存顺序完整返回。 */
+    public record ProjectListItemV2(
+            @com.fasterxml.jackson.annotation.JsonUnwrapped
+            @com.fasterxml.jackson.annotation.JsonIgnoreProperties("projectType") ProjectListItem archive,
+            List<String> projectType) {
+    }
+
+    /** 新版详情沿用档案详情字段及只读统计口径。 */
+    public record ProjectDetailV2(
+            @com.fasterxml.jackson.annotation.JsonUnwrapped
+            @com.fasterxml.jackson.annotation.JsonIgnoreProperties("projectType") ProjectDetail archive,
+            List<String> projectType) {
     }
 }

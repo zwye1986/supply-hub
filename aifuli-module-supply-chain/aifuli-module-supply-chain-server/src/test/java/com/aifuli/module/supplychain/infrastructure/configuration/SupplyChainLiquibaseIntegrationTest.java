@@ -208,8 +208,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 按完整 ID 统计 dev 迁移及四项额度分支迁移。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(82L);
+        // 按完整 ID 统计，包含项目类型表及存量回填两个变更集。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(86L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",
@@ -301,15 +301,15 @@ class SupplyChainLiquibaseIntegrationTest {
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
-                        """)).isEqualTo(145L);
-                // 包括 dev 的票务、人工处置和商户额度的 9 个时间列。
+                        """)).isEqualTo(148L);
+                // 075 两张外呼表增加三个时间列，076 项目类型关联表没有时间列。
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS
                         WHERE TABLE_SCHEMA = DATABASE()
                           AND TABLE_NAME LIKE 'sc\\_%'
                           AND DATA_TYPE = 'datetime'
-                        """)).isEqualTo(357L);
+                        """)).isEqualTo(360L);
                 assertThat(queryLong(connection, """
                         SELECT COUNT(*)
                         FROM information_schema.COLUMNS

@@ -170,6 +170,39 @@ class ProjectAdminIntegrationTest {
     }
 
     @Test
+    void multiTypeArchiveSupportsLegacyEditsAndAnyTypePagination() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            var buyers = context.getBean(BuyerAdminCommandService.class);
+            var commands = context.getBean(ProjectAdminCommandService.class);
+            var queries = context.getBean(ProjectAdminQueryService.class);
+            String buyer = buyers.create(createBuyer("多选联调", "多选联调有限公司", "91110000000000003X"));
+            var types = List.of("POINTS_REDEMPTION", "HOLIDAY_BENEFIT");
+            String code = commands.create(new CreateProjectCommand("多选项目", buyer, null,
+                    null, null, null, null, "DRAFT", 1L), types);
+            assertThat(queries.get(code).projectType()).isEqualTo(types.getFirst());
+            var legacyEdit = new UpdateProjectCommand(code, "改名", buyer, types.getFirst(),
+                    null, null, null, null, null, 1L);
+            commands.update(legacyEdit);
+            assertThat(queries.getV2(code).projectType()).containsExactlyElementsOf(types);
+            var both = new ProjectAdminQueryService.ProjectPageQuery(null, code, List.of(), null,
+                    types, null, null, 1, 1);
+            var secondOnly = new ProjectAdminQueryService.ProjectPageQuery(null, code, List.of(), null,
+                    List.of(types.getLast()), null, null, 1, 1);
+            assertThat(queries.pageV2(both).getTotal()).isEqualTo(1L);
+            assertThat(queries.pageV2(secondOnly).getList()).hasSize(1);
+            assertThat(queries.page(secondOnly).getTotal()).isZero();
+            assertThatThrownBy(() -> commands.update(new UpdateProjectCommand(code, "禁止改名", buyer, "OTHER",
+                    null, null, null, null, null, 1L))).isInstanceOf(com.aifuli.framework.common.exception.ServiceException.class);
+            assertThat(queries.get(code).projectName()).isEqualTo("改名");
+            commands.update(legacyEdit, null);
+            assertThat(queries.getV2(code).projectType()).containsExactlyElementsOf(types);
+            commands.update(legacyEdit, List.of());
+            assertThat(queries.getV2(code).projectType()).isEmpty();
+            assertThat(queries.get(code).projectType()).isNull();
+        }
+    }
+
+    @Test
     void projectAndBatchPricingPersistIsolationRollbackAndConcurrency() throws Exception {
         try (ConfigurableApplicationContext context = applicationContext()) {
             BuyerAdminCommandService buyers = context.getBean(BuyerAdminCommandService.class);

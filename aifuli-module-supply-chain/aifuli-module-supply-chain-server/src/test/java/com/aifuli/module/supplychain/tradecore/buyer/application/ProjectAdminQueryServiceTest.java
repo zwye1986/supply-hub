@@ -45,6 +45,8 @@ import static org.mockito.Mockito.when;
 
 /** 项目覆盖统计必须与项目商品列表的通用分销价覆盖口径一致。设计见 docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#72-项目商品。 */
 class ProjectAdminQueryServiceTest {
+    private final com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectTypeMapper projectTypes =
+            mock(com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectTypeMapper.class);
 
     @Test
     void listAndDetailProjectIndependentSettlementIdentityAndLegacyFallback() {
@@ -54,7 +56,7 @@ class ProjectAdminQueryServiceTest {
         var listings = mock(ProjectListingMapper.class);
         var service = new ProjectAdminQueryService(projects, buyers, scope, mock(ProductTypeMapper.class),
                 listings, mock(ProjectListingVersionMapper.class), mock(ProjectSkuPricingMapper.class),
-                mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+                mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper(), projectTypes);
         BuyerProjectDO independent = BuyerProjectDO.builder().id(1L).projectCode("PRJ_INDEPENDENT")
                 .buyerId(2L).settlementBuyerId(3L).status(BuyerProjectStatus.ACTIVE.getCode()).build();
         BuyerProjectDO legacy = BuyerProjectDO.builder().id(2L).projectCode("PRJ_LEGACY")
@@ -84,7 +86,7 @@ class ProjectAdminQueryServiceTest {
         ObjectMapper objectMapper = new ObjectMapper();
         ProjectAdminQueryService service = new ProjectAdminQueryService(projectMapper, mock(BuyerMapper.class),
                 mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
-                listingMapper, listingVersionMapper, pricingMapper, pricingVersionMapper, objectMapper);
+                listingMapper, listingVersionMapper, pricingMapper, pricingVersionMapper, objectMapper, projectTypes);
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder()
                 .id(1L).projectCode("PRJ_1").status(BuyerProjectStatus.ACTIVE.getCode()).build());
         when(listingMapper.selectList(any())).thenReturn(List.of(
@@ -122,7 +124,7 @@ class ProjectAdminQueryServiceTest {
         ObjectMapper objectMapper = new ObjectMapper();
         ProjectAdminQueryService service = new ProjectAdminQueryService(projectMapper, mock(BuyerMapper.class),
                 mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
-                listingMapper, listingVersionMapper, pricingMapper, pricingVersionMapper, objectMapper);
+                listingMapper, listingVersionMapper, pricingMapper, pricingVersionMapper, objectMapper, projectTypes);
         when(projectMapper.selectPage(any(PageParam.class), any(Wrapper.class))).thenReturn(new PageResult<>(List.of(
                 BuyerProjectDO.builder().id(1L).status(BuyerProjectStatus.ACTIVE.getCode()).build(),
                 BuyerProjectDO.builder().id(2L).status(BuyerProjectStatus.ACTIVE.getCode()).build(),
@@ -176,7 +178,7 @@ class ProjectAdminQueryServiceTest {
         ProjectAdminQueryService service = new ProjectAdminQueryService(projects, buyers,
                 mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
                 mock(ProjectListingMapper.class), mock(ProjectListingVersionMapper.class),
-                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper(), projectTypes);
         when(buyers.selectByBuyerCode("BYR_012")).thenReturn(BuyerDO.builder().id(12L).buyerCode("BYR_012").build());
         when(projects.selectList(any())).thenReturn(List.of(BuyerProjectDO.builder()
                 .projectCode("PRJ_012_001").projectName("万通金券商城").buyerId(12L).build()));
@@ -199,7 +201,7 @@ class ProjectAdminQueryServiceTest {
         ProjectAdminQueryService service = new ProjectAdminQueryService(projects, buyers,
                 mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
                 mock(ProjectListingMapper.class), mock(ProjectListingVersionMapper.class),
-                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper(), projectTypes);
         when(buyers.selectByBuyerCode("BYR_MISSING")).thenReturn(null);
 
         assertThatThrownBy(() -> service.listSimple(null, null, "BYR_MISSING"))
@@ -217,7 +219,7 @@ class ProjectAdminQueryServiceTest {
         ProjectAdminQueryService service = new ProjectAdminQueryService(projects, buyers,
                 mock(BuyerCategoryScopeMapper.class), mock(ProductTypeMapper.class),
                 mock(ProjectListingMapper.class), mock(ProjectListingVersionMapper.class),
-                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper(), projectTypes);
         when(projects.selectList(any())).thenReturn(List.of(
                 BuyerProjectDO.builder().projectCode("PRJ_A").projectName("项目A").buyerId(1L).build(),
                 BuyerProjectDO.builder().projectCode("PRJ_B").projectName("项目B").buyerId(2L).build()));
@@ -237,7 +239,7 @@ class ProjectAdminQueryServiceTest {
         ProjectListingMapper listingMapper = mock(ProjectListingMapper.class);
         ProjectAdminQueryService service = new ProjectAdminQueryService(projectMapper, buyerMapper,
                 scopeMapper, typeMapper, listingMapper, mock(ProjectListingVersionMapper.class),
-                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper());
+                mock(ProjectSkuPricingMapper.class), mock(ProjectSkuPricingVersionMapper.class), new ObjectMapper(), projectTypes);
         when(projectMapper.selectByProjectCode("PRJ_1")).thenReturn(BuyerProjectDO.builder()
                 .id(1L).buyerId(2L).status(BuyerProjectStatus.ACTIVE.getCode()).build());
         when(buyerMapper.selectById(2L)).thenReturn(BuyerDO.builder().id(2L).build());

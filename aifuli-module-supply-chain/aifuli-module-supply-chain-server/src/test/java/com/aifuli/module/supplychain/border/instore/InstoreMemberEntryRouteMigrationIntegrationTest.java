@@ -110,7 +110,7 @@ class InstoreMemberEntryRouteMigrationIntegrationTest {
         long changeSetCount = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class);
         // 完整清单包含两个 074 changeSet，再次执行不重复迁移。
-        assertThat(changeSetCount).isEqualTo(82L);
+        assertThat(changeSetCount).isEqualTo(86L);
         updateRemaining(dataSource);
         assertThat(jdbc.queryForObject(
                 "SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(changeSetCount);

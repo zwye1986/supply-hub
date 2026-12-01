@@ -103,6 +103,7 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode PLATFORM_SETTLEMENT_PRICE_MISSING = error(1_050_001_073, "标准商品缺少平台默认定价");
     ErrorCode BUYER_CREDIT_CODE_DUPLICATE = error(1_050_001_074, "公司名称+统一社会信用代码联合重复");
     ErrorCode PROJECT_PERIOD_INVALID = error(1_050_001_075, "项目结束日早于开始日");
+    ErrorCode PROJECT_TYPE_REQUIRES_V2 = error(1_050_001_207, "请使用新版项目接口修改多选项目类型");
     ErrorCode INVOICE_FIELD_INVALID = error(1_050_001_076, "开票信息字段不完整或与抬头类型冲突");
     ErrorCode BRAND_NOT_FOUND = error(1_050_001_077, "商品品牌不存在");
     ErrorCode CATEGORY_NOT_FOUND = error(1_050_001_078, "商品分类不存在");
@@ -542,6 +543,7 @@ public interface SupplyChainErrorCodeConstants {
             entry(PROJECT_APP_CONFIRMATION_REQUIRED, RetryDirective.DO_NOT_RETRY),
             entry(PROJECT_APP_CREDENTIAL_STATE_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(PROJECT_SETTLEMENT_BUYER_IMMUTABLE, RetryDirective.DO_NOT_RETRY),
+            entry(PROJECT_TYPE_REQUIRES_V2, RetryDirective.DO_NOT_RETRY),
             entry(PROJECT_CAPABILITY_VERSION_CONFLICT, RetryDirective.DO_NOT_RETRY),
             entry(PROJECT_CAPABILITY_CONFIRMATION_REQUIRED, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_ALREADY_HAS_PUBLISHED_CONNECTOR, RetryDirective.DO_NOT_RETRY),
