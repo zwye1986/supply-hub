@@ -2,6 +2,8 @@ package com.aifuli.module.supplychain.supplieradapter.renyue;
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.*;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint;
+import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
+import org.springframework.mock.env.MockEnvironment;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import okhttp3.mockwebserver.*;
 import org.junit.jupiter.api.*;
@@ -26,6 +28,11 @@ class RenyueSupplierAdapterContractTest {
     private static final String KEY = "SYNTHETIC-MerchantKey+甲";
     private static KeyPair keys;
     private MockWebServer server;
+    private final RenyueSupplierAdapter adapter = new RenyueSupplierAdapter(new SupplierEndpointPolicy(new MockEnvironment()) {
+        @Override public void validate(String raw) {
+            if (!server.url("/").host().equals(java.net.URI.create(raw).getHost())) super.validate(raw);
+        }
+    });
     @BeforeAll static void key() throws Exception { var g = KeyPairGenerator.getInstance("RSA"); g.initialize(2048); keys = g.generateKeyPair(); }
     @BeforeEach void start() throws Exception { server = new MockWebServer(); server.start(); }
     @AfterEach void stop() throws Exception { server.close(); }
@@ -48,7 +55,7 @@ class RenyueSupplierAdapterContractTest {
             }
         });
         try (var ticket = ticket(false)) {
-            var outcome = new RenyueSupplierAdapter().execute(ticket, System.nanoTime() + 5_000_000_000L);
+            var outcome = adapter.execute(ticket, System.nanoTime() + 5_000_000_000L);
             var fact = (SingleStepSupplierFact) outcome.protocolFact();
             assertThat(fact).isNotNull();
             assertThat(fact.verification()).isEqualTo(SingleStepSupplierFact.Verification.VERIFIED);
@@ -63,7 +70,7 @@ class RenyueSupplierAdapterContractTest {
         server.enqueue(json(Map.of("CodeRes", "1000", "RegState", state, "OrderNo", "UNSIGNED",
                 "ReturnSign", encrypt("RegState=" + state + "&ThirdOrderNo=" + BILL + "&MerchantKey=" + KEY))));
         try (var ticket = ticket(true)) {
-            var fact = (SingleStepSupplierFact) new RenyueSupplierAdapter().execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
+            var fact = (SingleStepSupplierFact) adapter.execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
             assertThat(fact).isNotNull();
             assertThat(fact.observation().name()).isEqualTo(switch (state) {
                 case "01" -> "PROCESSING"; case "02" -> "SUCCESS"; case "03" -> "FAILURE";
@@ -85,7 +92,7 @@ class RenyueSupplierAdapterContractTest {
         if (variant.equals("SPACE")) plain = " " + plain;
         server.enqueue(json(Map.of("CodeRes", 1000, "RegState", "02", "ReturnSign", encrypt(plain))));
         try (var ticket = ticket(true)) {
-            var fact = (SingleStepSupplierFact) new RenyueSupplierAdapter().execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
+            var fact = (SingleStepSupplierFact) adapter.execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
             if (variant.equals("SPACE")) {
                 assertThat(fact.verification()).isNotEqualTo(SingleStepSupplierFact.Verification.VERIFIED);
                 assertThat(fact.observation()).isNotEqualTo(SingleStepSupplierFact.Observation.SUCCESS);
@@ -110,7 +117,7 @@ class RenyueSupplierAdapterContractTest {
         if (fault.equals("HTTP503")) response.setResponseCode(503).setHeader("Retry-After", "0");
         server.enqueue(response);
         try (var ticket = ticket(true)) {
-            var fact = (SingleStepSupplierFact) new RenyueSupplierAdapter().execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
+            var fact = (SingleStepSupplierFact) adapter.execute(ticket, System.nanoTime() + 5_000_000_000L).protocolFact();
             assertThat(fact).isNotNull();
             assertThat(fact.verification() != SingleStepSupplierFact.Verification.VERIFIED
                     || fact.observation() != SingleStepSupplierFact.Observation.SUCCESS).isTrue();
@@ -173,11 +180,31 @@ class RenyueSupplierAdapterContractTest {
         return f;
     }
     private OperationTicket ticket(boolean query) throws Exception {
+        return ticket(query, server.url("/").toString());
+    }
+
+    @Test void directoryIsRejectedBeforeHttp() throws Exception {
+        try (var ticket = ticket(false, server.url("/legacy").toString())) {
+            assertThatThrownBy(() -> adapter.execute(ticket, System.nanoTime() + 5_000_000_000L))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("origin");
+        }
+        assertThat(server.getRequestCount()).isZero();
+    }
+
+    @Test void unlistedHostIsRejectedBeforeHttp() throws Exception {
+        try (var ticket = ticket(false, "https://renyue.example.com")) {
+            assertThatThrownBy(() -> adapter.execute(ticket, System.nanoTime() + 5_000_000_000L))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("allowlist");
+        }
+        assertThat(server.getRequestCount()).isZero();
+    }
+
+    private OperationTicket ticket(boolean query, String baseUrl) throws Exception {
         return OperationTicket.builder().operationNo("OP-synthetic").billno(BILL).adapterType(RenyueSupplierAdapter.TYPE)
                 .operationKind(query ? FulfillmentOperationKind.QUERY_ORDER : FulfillmentOperationKind.FULFILL)
                 .adapterStepCode(query ? AdapterStepCode.QUERY_ORDER : AdapterStepCode.SEND).connectorVersionId(5L).offerVersionId(6L)
                 .quantity(1).merchantAccount("SyntheticMerchant").externalSkuCode("SKU+甲").rechargeAccount("13800000000")
-                .callbackUrl("https://callback.invalid/a?x=+&b=甲").baseUrl(server.url("/").toString())
+                .callbackUrl("https://callback.invalid/a?x=+&b=甲").baseUrl(baseUrl)
                 .settlementUnitPriceMinorUnits(884L).currency("CNY").checkpointPayload(JSON.writeValueAsBytes(frozen()))
                 .resolvedCredentialMaterial(ResolvedCredentialMaterial.takeOwnership(Set.of("merchantKey", "privateKey"), Map.of(
                         "merchantKey", KEY.toCharArray(), "privateKey", Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()).toCharArray()))).build();

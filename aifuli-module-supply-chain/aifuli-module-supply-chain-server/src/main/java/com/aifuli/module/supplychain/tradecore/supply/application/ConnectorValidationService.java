@@ -80,6 +80,7 @@ public class ConnectorValidationService {
         metadata.validateConnectorConfig(version.getAdapterConfigSchemaVersion(), config);
         metadata.validateConnectorIdentity(connector.getConnectorCode(), version.getProtocolVersion(), config);
         endpointPolicy.validate(version.getBaseUrl());
+        metadata.validateCallbackPath(version.getId(), version.getCallbackPath());
         validateLimits(version);
 
         credentialBindingValidator.verify(metadata, connector.getSupplierId(), version, false);

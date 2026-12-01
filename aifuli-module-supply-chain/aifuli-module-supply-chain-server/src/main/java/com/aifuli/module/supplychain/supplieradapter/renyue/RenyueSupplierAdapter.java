@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.supplieradapter.renyue;
 
 import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
+import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.*;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint;
@@ -12,15 +13,17 @@ import okhttp3.*;
 import org.springframework.stereotype.Component;
 import lombok.extern.slf4j.Slf4j;
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.time.*;
 import java.util.*;
 import static com.aifuli.module.supplychain.border.fulfillment.domain.SingleStepSupplierFact.*;
 
 /**
- * 仁跃临时本地协议执行边界：事务外一次HTTP，仅输出认证事实，不拥有订单/资金。
- * 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准。
- * 生产Metadata未注册，不能因本Adapter存在就发布供给；HTTP时限只取原单检查点。
+ * 仁跃协议执行边界：事务外一次 HTTP，仅输出认证事实，时限取自原单检查点。
+ * Adapter 常驻，生产装配控制 Metadata 注册与可路由性。
+ * 设计：docs/superpowers/specs/2026-11-26-renyue-production-assembly-design.md#42-最终出站地址复核。
  */
 @Component
 @Slf4j
@@ -32,6 +35,11 @@ public class RenyueSupplierAdapter implements OperationExecutorPort {
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(16).maxStringLength(1024 * 1024).build()).build())
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
     private final SingleStepHttpCallFactory calls = new SingleStepHttpCallFactory();
+    private final SupplierEndpointPolicy endpointPolicy;
+
+    public RenyueSupplierAdapter(SupplierEndpointPolicy endpointPolicy) {
+        this.endpointPolicy = Objects.requireNonNull(endpointPolicy);
+    }
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private SupplierCallEvidenceService audit;
     @Override public boolean supports(String type) { return TYPE.equals(type); }
@@ -53,8 +61,27 @@ public class RenyueSupplierAdapter implements OperationExecutorPort {
         var form = RenyueProtocol.buildRequest(ticket, Instant.now());
         boolean create = ticket.operationKind() == FulfillmentOperationKind.FULFILL;
         var body = new FormBody.Builder(StandardCharsets.UTF_8); form.forEach(body::add);
-        var url = Objects.requireNonNull(HttpUrl.parse(ticket.baseUrl())).newBuilder()
+        // 先检查原始路径，再由固定协议路径构造最终请求，避免 URL 规范化掩盖非法配置。
+        URI origin;
+        try {
+            origin = new URI(ticket.baseUrl()).parseServerAuthority();
+        } catch (URISyntaxException | NullPointerException invalid) {
+            throw new IllegalArgumentException("仁跃出站地址无效");
+        }
+        if (origin.getHost() == null || origin.getRawUserInfo() != null || origin.getRawQuery() != null
+                || origin.getRawFragment() != null || origin.getRawAuthority().endsWith(":")
+                || !(origin.getRawPath().isEmpty() || "/".equals(origin.getRawPath()))) {
+            throw new IllegalArgumentException("仁跃出站地址必须是 origin");
+        }
+        endpointPolicy.validate(ticket.baseUrl());
+        HttpUrl base = HttpUrl.parse(ticket.baseUrl());
+        if (base == null) throw new IllegalArgumentException("仁跃出站地址无效");
+        var url = base.newBuilder()
                 .encodedPath(create ? "/api/v2/getOrderRechargeInfo" : "/api/v2/getCardInquiryInfo").build();
+        endpointPolicy.validate(url.toString());
+        int port = origin.getPort() == -1 ? HttpUrl.defaultPort(url.scheme()) : origin.getPort();
+        if (!url.scheme().equalsIgnoreCase(origin.getScheme()) || !url.host().equalsIgnoreCase(origin.getHost())
+                || url.port() != port) throw new IllegalArgumentException("仁跃出站地址与原冻结配置不一致");
         FormBody formBody = body.build();
         var request = new Request.Builder().url(url).post(formBody).build();
         SupplierCallEvidenceService.Call evidence = null;

@@ -619,3 +619,7 @@ mvn -pl aifuli-module-supply-chain/aifuli-module-supply-chain-server -am \
 行为RED为占位地址1项、纯URL43项及旧Nginx模板真实反例2项断言失败；最小实现后最终verify退出0/BUILD SUCCESS，25分19秒，254类2552项单测/架构和14类191项集成/契约全通过，另入口/日志5项和真实Nginx1.28.0根配置＋4项验收通过，失败/错误/跳过均0。证据与命令见docs/集成测试.md对应日期，268份组合XML/summary在`.amp/in/artifacts/codex-renyue-callback-regression-reports/`，不累计前轮结果。
 
 仅本地准备完成，全部改动未提交、未推送；无共享SQL/远端部署/探针/交易，不触碰旧卡管配置。生产新路径关闭，C-04第20～22及24仍PARTIAL；公网/部署版本/供应商认证向量与重投/正式额度及SKU白名单等门禁未解除，完整MySQL门禁与到店两项延期仍保留。
+
+## 23. 仁跃生产装配本地实施（2026-11-30）
+
+已实现默认关闭的显式装配、运行依赖及调度启动检查、连接器回调版本校验和实际出站地址复核。中台独立直连仁跃；卡管履约限于 stock。组合验证与未执行的远端准入项见 `docs/集成测试.md` 的「仁跃独立直充生产装配」一节。

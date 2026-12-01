@@ -19,14 +19,14 @@ public final class RenyueCallbackUrl {
         return generate(base, callbackPath, connectorVersionId, PATH_PREFIX);
     }
 
+    /** 以年年卡独立路径生成当前版本的回调地址，不接受其他供应商的路径。 */
     public static String generateSzCard(String base, String callbackPath, Long connectorVersionId) {
         return generate(base, callbackPath, connectorVersionId, SZ_CARD_PREFIX);
     }
 
     private static String generate(String base, String callbackPath, Long connectorVersionId, String prefix) {
-        if (connectorVersionId == null || connectorVersionId <= 0 || base == null || base.isEmpty()) throw invalid(prefix);
-        String path = prefix + connectorVersionId;
-        if (!(prefix + "{connectorVersionId}").equals(callbackPath) && !path.equals(callbackPath)) throw invalid(prefix);
+        String path = resolvePath(callbackPath, connectorVersionId, prefix);
+        if (base == null || base.isEmpty()) throw invalid(prefix);
         // URI本身允许部分非ASCII字符，必须先排除空白/控制/反斜线和非ASCII输入。
         if (base.chars().anyMatch(c -> c <= 32 || c >= 127 || c == '\\')) throw invalid(prefix);
         try {
@@ -43,6 +43,18 @@ public final class RenyueCallbackUrl {
             // 不串接URI异常cause，避免上游日志通过其原始消息输出配置内容。
             throw invalid(prefix);
         }
+    }
+
+    /** 仁跃发布与受理共用版本绑定校验；返回当前版本实际接收回调的路径。 */
+    public static String resolvePath(String callbackPath, Long connectorVersionId) {
+        return resolvePath(callbackPath, connectorVersionId, PATH_PREFIX);
+    }
+
+    private static String resolvePath(String callbackPath, Long connectorVersionId, String prefix) {
+        if (connectorVersionId == null || connectorVersionId <= 0) throw invalid(prefix);
+        String path = prefix + connectorVersionId;
+        if (!(prefix + "{connectorVersionId}").equals(callbackPath) && !path.equals(callbackPath)) throw invalid(prefix);
+        return path;
     }
 
     private static IllegalStateException invalid(String prefix) {

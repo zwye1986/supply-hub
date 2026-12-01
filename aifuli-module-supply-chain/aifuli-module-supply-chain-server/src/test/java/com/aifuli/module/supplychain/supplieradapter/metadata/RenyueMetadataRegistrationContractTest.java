@@ -1,6 +1,8 @@
 package com.aifuli.module.supplychain.supplieradapter.metadata;
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.OperationExecutorPort;
+import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
+import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 import com.aifuli.module.supplychain.supplieradapter.CompositeOperationExecutor;
 import com.aifuli.module.supplychain.supplieradapter.qnm.QnmHttpExecutor;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
@@ -28,6 +30,8 @@ class RenyueMetadataRegistrationContractTest {
                     .withImportOption(new com.tngtech.archunit.core.importer.ImportOption.DoNotIncludeTests()).importPackages(ROOT);
             com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses()
                     .that().doNotHaveFullyQualifiedName(RenyueRechargeV2Metadata.class.getName())
+                    .and().doNotHaveFullyQualifiedName(RenyueProductionConfiguration.class.getName())
+                    .and().doNotHaveFullyQualifiedName(RenyueProductionAssemblyCheck.class.getName())
                     .should().dependOnClassesThat().haveFullyQualifiedName(RenyueRechargeV2Metadata.class.getName()).check(production);
         }
     }
@@ -51,8 +55,8 @@ class RenyueMetadataRegistrationContractTest {
                     || reader.getClassMetadata().getClassName().equals(CompositeOperationExecutor.class.getName()));
             scanner.scan(ROOT);
             context.registerBean(ObjectMapper.class, () -> new ObjectMapper());
-            var audit = com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService.class;
-            context.registerBean(audit, () -> org.mockito.Mockito.mock(audit));
+            context.registerBean(SupplierEndpointPolicy.class, () -> org.mockito.Mockito.mock(SupplierEndpointPolicy.class));
+            context.registerBean(SupplierCallEvidenceService.class, () -> org.mockito.Mockito.mock(SupplierCallEvidenceService.class));
             context.registerBean(QnmHttpExecutor.class, () -> new QnmHttpExecutor()); context.refresh();
             var delegates = new ArrayList<>(context.getBeansOfType(OperationExecutorPort.class).values());
             assertThat(delegates.stream().filter(value -> value.supports(SzCardEquityV1Metadata.TYPE))).hasSize(1);

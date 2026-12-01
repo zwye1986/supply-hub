@@ -1,5 +1,7 @@
 package com.aifuli.module.supplychain.supplieradapter.metadata;
 
+import com.aifuli.module.supplychain.border.fulfillment.application.singlestep.RenyueCallbackUrl;
+
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint.RecoveryContract;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
 import com.aifuli.module.supplychain.tradecore.supply.domain.MerchantQuotaPlatform;
@@ -9,7 +11,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 仁跃普通直充的封闭配置声明；无组件注解或生产装配，不能因类存在就启用真实供给。
+ * 仁跃普通直充的封闭配置声明；仅由启用的生产装配配置注册，供给仍须单独发布。
  * 失败映射不授权零交付、退款或补发；成功仍须协议认证与原单资金编排核实。
  * 设计：docs/superpowers/specs/2026-10-21-renyue-recharge-metadata-preparation-design.md#3-元数据与配置合同。
  */
@@ -44,6 +46,9 @@ public final class RenyueRechargeV2Metadata implements AdapterMetadata {
     @Override public void validateConnectorConfig(int version, JsonNode config) { require(version == SCHEMA_VERSION); empty(config); }
     @Override public void validateOfferConfig(int version, JsonNode config) { require(version == SCHEMA_VERSION); empty(config); }
     @Override public void validateExtraConfig(JsonNode config) { empty(config); }
+    @Override public void validateCallbackPath(Long connectorVersionId, String callbackPath) {
+        RenyueCallbackUrl.resolvePath(callbackPath, connectorVersionId);
+    }
     @Override public MappingTemplates mappingTemplates() { return MAPPINGS; }
     @Override public boolean statusMappingAppendAllowed() { return false; }
     @Override public boolean errorMappingAppendAllowed() { return false; }
