@@ -30,6 +30,13 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import org.junit.jupiter.api.Test;
+import org.springdoc.core.configuration.SpringDocConfiguration;
+import org.springdoc.core.properties.SpringDocConfigProperties;
+import org.springdoc.webmvc.core.configuration.SpringDocWebMvcConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.mock.web.MockServletContext;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,6 +45,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
@@ -285,6 +294,56 @@ class ProductCenterContractTest {
         assertThat(rule.get("operand").decimalValue()).isEqualByComparingTo("1.00");
         assertThat(sku.get("suggestedSalePrice").asLong()).isEqualTo(6_100L);
         assertThat(sku.get("skuInventory").asLong()).isEqualTo(1000L);
+    }
+
+    @Test
+    void generatedOpenApiShowsHowToSaveAndDisplayIndependentOrderLimits() throws Exception {
+        try (var context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.register(ProductOpenApiConfiguration.class);
+            context.refresh();
+            var result = MockMvcBuilders.webAppContextSetup(context).build()
+                    .perform(MockMvcRequestBuilders.get("/v3/api-docs"))
+                    .andExpect(MockMvcResultMatchers.status().isOk()).andReturn();
+            var doc = new ObjectMapper().readTree(result.getResponse().getContentAsByteArray());
+            var paths = doc.path("paths");
+            var create = paths.path("/supply-chain/products/spus").path("post");
+            var item = paths.path("/supply-chain/products/spus/{spuCode}");
+            var update = item.path("put");
+            for (var save : List.of(create, update)) {
+                assertThat(save.path("description").asText()).contains("phoneBindLimitEnabled", "phoneBindLimitQuantity",
+                        "orderLimitEnabled", "skus[].maxQuantity", "userLimitEnabled", "1050001208");
+                var example = save.at("/requestBody/content/application~1json/examples/仅开启每单限购/value");
+                assertThat(example.path("orderLimitEnabled").isBoolean()).isTrue();
+                assertThat(example.path("orderLimitEnabled").booleanValue()).isTrue();
+                assertThat(example.path("userLimitEnabled").isBoolean()).isTrue();
+                assertThat(example.path("userLimitEnabled").booleanValue()).isFalse();
+                assertThat(example.findValues("phoneBindLimitEnabled")).isEmpty();
+                assertThat(example.findValues("phoneBindLimitPeriod")).isEmpty();
+                assertThat(example.findValues("phoneBindLimitQuantity")).isEmpty();
+                assertThat(example.has("maxQuantity")).isFalse();
+                assertThat(example.at("/skus/0/maxQuantity").intValue()).isEqualTo(1);
+                var response = save.at("/responses/200/content/*~1*");
+                String responseType = save == create ? "String" : "Boolean";
+                String responseRef = response.at("/schema/$ref").asText();
+                assertThat(responseRef).as("HTTP 200 的响应内容：%s", save.at("/responses/200/content"))
+                        .isEqualTo("#/components/schemas/CommonResult" + responseType);
+                var responseData = doc.at(responseRef.substring(1)).at("/properties/data/type");
+                assertThat(responseData.asText()).isEqualTo(save == create ? "string" : "boolean");
+                var success = response.at(save == create ? "/examples/创建成功/value" : "/examples/更新成功/value");
+                assertThat(success.path("code").isIntegralNumber()).isTrue();
+                assertThat(success.path("code").intValue()).isZero();
+                var error = response.at("/examples/每单限购超限/value");
+                assertThat(error.path("code").intValue()).isEqualTo(1050001208);
+                assertThat(error.path("msg").asText()).isEqualTo("当前未开放一个订单购买多个商品");
+                assertThat(error.path("data").isNull()).isTrue();
+            }
+            assertThat(item.at("/get/description").asText()).contains("data.skus[]", "首个 SKU", "maxQuantity");
+            assertThat(doc.at("/components/schemas/SpuSaveReqVO/properties/maxQuantity/title").asText())
+                    .contains("skus[].maxQuantity");
+            assertThat(doc.at("/components/schemas/SkuDetail/properties/maxQuantity/title").asText())
+                    .contains("orderLimitEnabled");
+        }
     }
 
     /** 原型商品分类绑定分类树主键；供货命中码可同时接受字典枚举名或类目编码。 */
@@ -861,10 +920,22 @@ class ProductCenterContractTest {
                 io.swagger.v3.oas.annotations.parameters.RequestBody.class);
         assertThat(requestBody.required()).isTrue();
         assertThat(requestBody.content()).hasSize(1);
-        assertThat(requestBody.content()[0].examples()).hasSize(1);
-        String example = requestBody.content()[0].examples()[0].value();
+        String example = Arrays.stream(requestBody.content()[0].examples())
+                .filter(item -> item.name().equals("完整商品保存示例"))
+                .findFirst().orElseThrow().value();
         assertThat(example).isNotBlank();
         return example;
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @EnableWebMvc
+    @Import({SpringDocConfiguration.class, SpringDocConfigProperties.class, SpringDocWebMvcConfiguration.class})
+    static class ProductOpenApiConfiguration {
+        @Bean
+        ProductAdminController productAdminController() {
+            // 仅生成 Swagger，不执行商品业务或加载数据库。
+            return new ProductAdminController(null, null, null);
+        }
     }
 
     @SuppressWarnings("rawtypes")
