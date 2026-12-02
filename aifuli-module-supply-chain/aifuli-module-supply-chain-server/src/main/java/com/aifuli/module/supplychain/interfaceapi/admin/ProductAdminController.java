@@ -23,6 +23,7 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
@@ -60,8 +61,42 @@ import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.
 @RequiredArgsConstructor
 public class ProductAdminController {
 
-    private static final String ORDER_LIMIT_SAVE_DESCRIPTION =
-            "每订单限购开启时，SKU的maxQuantity默认1，大于1返回1050001208（当前未开放一个订单购买多个商品）。";
+    // 限购对接约定见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#4113-sku-限购保存回显与标准履约校验。
+    private static final String ORDER_LIMIT_SAVE_DESCRIPTION = """
+
+
+            **商品表单限购字段（禅道 #241）**
+
+            - **每个订单限购**：旧表单的 `phoneBindLimitEnabled` 改传布尔值 `orderLimitEnabled`，
+              `phoneBindLimitQuantity` 改传整数 `skus[].maxQuantity`。页面统一设置时可传根级 `orderLimitEnabled`；
+              SKU 显式开关优先（包括 `false`），未传才继承根级。数量只填各 SKU，根级 `maxQuantity` 不会下沉。
+            - **开启与关闭**：开启时每单只支持 1 件，未传 SKU 上限默认 1。关闭时显式传 `false`；若 SKU 有开关覆盖，
+              同时去掉覆盖或逐行传 `false`。关闭后的 `skus[].maxQuantity` 仍是通用数量上限，不要用表单默认的 1 覆盖通用上限。
+            - **每人限购**：独立使用 `userLimitEnabled`、`userLimitPeriod`、`userLimitQuantity`；开启时提交周期和正整数数量。
+              每单限购没有周期，不提交 `phoneBindLimitPeriod` 或其他 `phoneBindLimit*` 字段来表示每单限购；
+              未修改真实手机号限购时省略这些字段，不要显式传 `false` 覆盖存量规则。
+            - **超限**：已开启的 SKU 显式提交 `maxQuantity > 1` 时整次保存失败。HTTP 状态仍是 200，
+              业务 `code=1050001208`，前端直接展示响应 `msg`（当前未开放一个订单购买多个商品）。
+            """;
+    private static final String ORDER_LIMIT_REQUEST_EXAMPLE = """
+            {
+              "spuName": "爱奇艺黄金会员月卡",
+              "brandId": 1,
+              "primaryCategoryId": 10,
+              "sellableCategory": "EQUITY",
+              "productType": "EQUITY_PRODUCT",
+              "productClassification": "VIRTUAL_CARD",
+              "fulfillmentType": "DIRECT_RECHARGE",
+              "orderLimitEnabled": true,
+              "userLimitEnabled": false,
+              "skus": [
+                { "skuCode": "SKU_DEMO_001", "skuName": "爱奇艺黄金会员月卡", "faceValue": 10000, "maxQuantity": 1 }
+              ]
+            }
+            """;
+    private static final String ORDER_LIMIT_REJECTION_EXAMPLE = """
+            { "code": 1050001208, "msg": "当前未开放一个订单购买多个商品", "data": null }
+            """;
     private static final String SPU_SAVE_REQUEST_EXAMPLE = """
             {
               "spuCode": "SPU_DEMO_001",
@@ -289,7 +324,13 @@ public class ProductAdminController {
 
     @GetMapping("/spus/{spuCode}")
     @PreAuthorize(PRODUCT_QUERY_EXPRESSION)
-    @Operation(summary = "查询平台 SPU 与 SKU 详情")
+    @Operation(summary = "查询平台 SPU 与 SKU 详情", description = """
+            **编辑表单限购回显**：按 `data.skus[]` 逐行读取 `orderLimitEnabled` 和 `maxQuantity`。
+            该行开关为 `true` 时，`maxQuantity` 才是「每个订单限购」的数量。根级 `orderLimitEnabled`
+            只投影首个 SKU，根级 `maxQuantity` 是 SPU 通用数量上限；两者都不能用于覆盖各 SKU 的真实配置。
+            「每人限购」从各行 `userLimitEnabled`、`userLimitPeriod`、`userLimitQuantity` 独立回显；
+            不用 `phoneBindLimit*` 回显每单限购。
+            """)
     public CommonResult<SpuDetail> detail(
             @Parameter(description = "平台SPU永久业务编码", example = "SPU_01ABC") @PathVariable String spuCode) {
         return success(queryService.detail(spuCode));
@@ -300,14 +341,24 @@ public class ProductAdminController {
     @Operation(summary = "复合创建 SPU 与 SKU",
             description = "在同一事务中创建一个 SPU 和至少一个 SKU；目标与结果 Schema 由服务端按履约方式生成；"
                     + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。" + ORDER_LIMIT_SAVE_DESCRIPTION)
+    @ApiResponse(responseCode = "200", description = "成功时 data 为新商品 SPU 编码；业务拒绝时以 code 和 msg 为准。",
+            useReturnTypeSchema = true, content = @Content(examples = {
+            @ExampleObject(name = "创建成功", value = "{\"code\":0,\"msg\":\"\",\"data\":\"SPU_DEMO_001\"}"),
+            @ExampleObject(name = "每单限购超限", value = ORDER_LIMIT_REJECTION_EXAMPLE)
+    }))
     public CommonResult<String> create(
             @Valid @RequestBody
             @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = SpuSaveReqVO.class),
-                            examples = @ExampleObject(name = "完整商品保存示例",
-                                    summary = "每个 SPU、SKU 与建议价规则字段均提供具体值",
-                                    value = SPU_SAVE_REQUEST_EXAMPLE)))
+                            examples = {
+                                    @ExampleObject(name = "仅开启每单限购",
+                                            description = "替换品牌和分类 ID 为实际值。删除示例中的 skuCode，由后端生成。",
+                                            value = ORDER_LIMIT_REQUEST_EXAMPLE),
+                                    @ExampleObject(name = "完整商品保存示例",
+                                            summary = "全字段参考；手机号限购仅在单独配置该规则时提交",
+                                            value = SPU_SAVE_REQUEST_EXAMPLE)
+                            }))
             SpuSaveReqVO request) {
         return success(commandService.createProduct(toSaveCommand(request, getLoginUserId())));
     }
@@ -316,16 +367,30 @@ public class ProductAdminController {
     @PreAuthorize(PRODUCT_UPDATE_EXPRESSION)
     @Operation(summary = "复合更新 SPU 与 SKU",
             description = "按 SKU 编码新增、更新；遗漏且无有效引用的 SKU 自动停用；目标与结果 Schema 由服务端按履约方式生成；"
-                    + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。" + ORDER_LIMIT_SAVE_DESCRIPTION)
+                    + "SKU销售建议价规则由服务端校验、计算并与物化金额一并保存。" + ORDER_LIMIT_SAVE_DESCRIPTION + """
+                    - **编辑存量**：保留已有行的 `skuCode`。只编辑其他字段时，已开启每单限购的存量 SKU 可以同时
+                      省略根级和对应 SKU 的 `orderLimitEnabled`，并省略该行 `maxQuantity`，保留原有上限。
+                      只传 `maxQuantity` 时仍按存量开关校验；历史 SKU 的开关不一致时，不要用首行设置覆盖整组。
+                    """)
+    @ApiResponse(responseCode = "200", description = "成功时 data 为 true；业务拒绝时以 code 和 msg 为准。",
+            useReturnTypeSchema = true, content = @Content(examples = {
+            @ExampleObject(name = "更新成功", value = "{\"code\":0,\"msg\":\"\",\"data\":true}"),
+            @ExampleObject(name = "每单限购超限", value = ORDER_LIMIT_REJECTION_EXAMPLE)
+    }))
     public CommonResult<Boolean> update(
             @Parameter(description = "平台SPU永久业务编码", example = "SPU_01ABC") @PathVariable String spuCode,
             @Valid @RequestBody
             @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = SpuSaveReqVO.class),
-                            examples = @ExampleObject(name = "完整商品保存示例",
-                                    summary = "每个 SPU、SKU 与建议价规则字段均提供具体值",
-                                    value = SPU_SAVE_REQUEST_EXAMPLE)))
+                            examples = {
+                                    @ExampleObject(name = "仅开启每单限购",
+                                            description = "路径使用详情返回的 spuCode；请求使用实际品牌、分类 ID，并保留所有需保留的 SKU 及其 skuCode。",
+                                            value = ORDER_LIMIT_REQUEST_EXAMPLE),
+                                    @ExampleObject(name = "完整商品保存示例",
+                                            summary = "全字段参考；手机号限购仅在单独配置该规则时提交",
+                                            value = SPU_SAVE_REQUEST_EXAMPLE)
+                            }))
             SpuSaveReqVO request) {
         commandService.updateProduct(spuCode, toSaveCommand(request, getLoginUserId()));
         return success(true);
@@ -498,7 +563,8 @@ public class ProductAdminController {
         @Schema(description = "履约类型：DIRECT_RECHARGE直充，VOUCHER_CODE券码，CARD_CODE_SECRET卡号卡密，VOUCHER_URL券链接，ACCOUNT_BOUND_BENEFIT账户绑定权益；仅虚拟卡券类型必传，未传时由首个 SKU 推断", example = "DIRECT_RECHARGE")
         private String fulfillmentType;
         @Positive @Schema(description = "SPU默认单次最低起购量", example = "1") private Long minQuantity;
-        @Positive @Schema(description = "SPU默认单次最高限购量", example = "10") private Long maxQuantity;
+        @Positive @Schema(description = "SPU默认单次最高限购量", title = "不会下沉；每单限购数量填写 skus[].maxQuantity",
+                example = "10") private Long maxQuantity;
         @JsonFormat(shape = JsonFormat.Shape.STRING)
         @Schema(description = "状态：0草稿，10启用，20停用；默认10；字典值以字符串返回", type = "string", example = "10")
         private Short status;
@@ -510,7 +576,8 @@ public class ProductAdminController {
         private String userLimitPeriod;
         @Positive @Schema(description = "每人每周期最多购买数量", example = "2")
         private Long userLimitQuantity;
-        @Schema(description = "是否启用每订单限购：1启用，0停用", example = "true")
+        @Schema(description = "是否启用每订单限购：1启用，0停用", title = "SKU 未传开关时继承此布尔值，数量填 skus[].maxQuantity",
+                example = "true")
         private Boolean orderLimitEnabled;
         @Schema(description = "是否启用绑定手机号限购：1启用，0停用", example = "true")
         private Boolean phoneBindLimitEnabled;
@@ -563,7 +630,8 @@ public class ProductAdminController {
                 example = "0.0600")
         private BigDecimal taxRate;
         @Positive @Schema(description = "SKU单次最小起购数量", example = "1") private Long minQuantity;
-        @Positive @Schema(description = "SKU单次最大限购数量", example = "1") private Long maxQuantity;
+        @Positive @Schema(description = "SKU单次最大限购数量", title = "每单限购开启时默认 1，大于 1 返回 1050001208",
+                example = "1") private Long maxQuantity;
         @Schema(description = "是否启用每人限购：1启用，0停用", example = "true")
         private Boolean userLimitEnabled;
         @Size(max = 16)
@@ -571,7 +639,8 @@ public class ProductAdminController {
                 example = "MONTH")
         private String userLimitPeriod;
         @Positive @Schema(description = "每人每周期最多购买数量", example = "2") private Long userLimitQuantity;
-        @Schema(description = "是否启用每订单限购：1启用，0停用", example = "true")
+        @Schema(description = "是否启用每订单限购：1启用，0停用", title = "此布尔值优先于根级开关，开启时取本行 maxQuantity",
+                example = "true")
         private Boolean orderLimitEnabled;
         @Schema(description = "是否启用绑定手机号限购：1启用，0停用", example = "true")
         private Boolean phoneBindLimitEnabled;

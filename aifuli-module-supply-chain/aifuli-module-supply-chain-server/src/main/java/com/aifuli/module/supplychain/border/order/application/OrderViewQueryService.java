@@ -330,7 +330,8 @@ public class OrderViewQueryService {
             BOrderDO selectedAttempt = standardDetail ? selectDetailAttempt(order, attempts) : null;
             SupplierDO selectedSupplier = selectedAttempt == null ? null : suppliers.get(selectedAttempt.getSupplierId());
             OrderItemView item = toItemView(order, quote,
-                    userId == null ? OrderAssets.EMPTY : loadAssets(order, userId), standardDetail, selectedAttempt);
+                    userId == null ? OrderAssets.EMPTY : loadAssets(order, userId), standardDetail, selectedAttempt,
+                    detail && sku != null ? sku.getMainImageUrl() : null);
             // 平台已成功时，历史失败尝试也不再生成处置摘要；尝试编号和历史仍保留。
             // 设计：docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#82-成功订单不展示失败处置。
             boolean includeFailureClosure = userId != null
@@ -376,7 +377,7 @@ public class OrderViewQueryService {
     private OrderView withSupplierView(OrderView view, SupplyChainOrderDO order, BOrderDO attempt,
                                        String supplyMode, List<SupplierOrderView> supplierOrders) {
         OrderItemView item = view.items().getFirst();
-        OrderItemView supplierItem = new OrderItemView(item.skuCode(), item.skuName(), item.qty(),
+        OrderItemView supplierItem = new OrderItemView(item.skuCode(), item.skuName(), null, item.qty(),
                 item.salePrice(), item.distPrice(), item.cardInfos(), item.rechargeInfo(),
                 item.ticketCode(), item.pickupCode(), attempt.getSupplierSettlementUnitPrice(),
                 item.baseDistPrice(), item.projectPrice());
@@ -407,7 +408,7 @@ public class OrderViewQueryService {
      * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#322-订单详情金额与价格修订2026-10-14已评审通过。
      */
     private OrderItemView toItemView(SupplyChainOrderDO order, StandardPricingQuoteDO quote,
-                                     OrderAssets assets, boolean detail, BOrderDO attempt) {
+                                     OrderAssets assets, boolean detail, BOrderDO attempt, String mainImageUrl) {
         ProjectSkuPricingVersionDO projectVersion = !detail || quote == null || quote.getProjectPricingVersionId() == null
                 ? null : projectPricingVersionMapper.selectById(quote.getProjectPricingVersionId());
         BuyerSkuPricingVersionDO buyerVersion = projectVersion == null || projectVersion.getBuyerPricingVersionId() == null
@@ -426,6 +427,7 @@ public class OrderViewQueryService {
         return new OrderItemView(
                 order.getSkuCodeSnapshot(),
                 order.getSkuNameSnapshot(),
+                mainImageUrl,
                 order.getQuantity(),
                 order.getSalesUnitPriceCents(),
                 quote == null ? null : quote.getDistributionUnitPriceCents(),
@@ -1046,10 +1048,14 @@ public class OrderViewQueryService {
             @Schema(description = "平台终结原因码；仅失败详情返回可靠事实") String terminalReasonCode) {
     }
 
-    /** 前端商品行；资产字段仅在详情接口返回明文（TODO(安全)：过渡方案）。 */
+    /**
+     * 前端商品行；主图与订单名称快照独立，资产字段仅在详情接口返回明文（TODO(安全)：过渡方案）。
+     * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#331-平台订单详情商品主图。
+     */
     public record OrderItemView(
             @Schema(description = "平台SKU编码快照") String skuCode,
             @Schema(description = "平台SKU名称快照") String skuName,
+            @Schema(description = "SKU主图地址；仅平台订单详情填充，取当前平台SKU商品资料，未配置或SKU档案缺失时为空") String mainImageUrl,
             @Schema(description = "数量") Long qty,
             @Schema(description = "销售单价，单位为分") Long salePrice,
             @Schema(description = "分销单价，单位为分") Long distPrice,

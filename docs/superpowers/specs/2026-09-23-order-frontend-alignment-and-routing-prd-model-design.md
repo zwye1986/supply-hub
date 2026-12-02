@@ -125,6 +125,12 @@
 - `source=SUPPLIER`：`orderNo` 为 B 端单号（`b_order_no`），内部复用 `SupplierOrderAdminQueryService` 数据组装成 `OrderView`：`relatedPlatformOrderNo` 回填总单号、`supplyMode` 按 §4.5 映射、`shipTime`/`deliveryMode` 本期空。
 - 旧 `GET /orders/{orderNo}`、`GET /supplier-orders/{bOrderNo}` 保留不动。
 
+#### 3.3.1 平台订单详情商品主图
+
+- 平台详情在商品行返回 `items[].mainImageUrl`，沿总单 `platform_sku_id` 复用现有 SKU 批量读取，取 `sc_platform_sku.main_image_url`（SKU主图地址）。与供应商订单详情的主图口径一致：这是查询时的 SKU 资料，不是下单快照，`skuCode` 和 `skuName` 仍使用订单快照。
+- 无 SKU 关联、SKU 档案缺失或未配置主图时为 `null`，不回退到其他商品或图片；分页及 `source=SUPPLIER` 兼容视图不填充此字段，导出不增加图片列。不新增查询、外呼或历史数据回填。
+- 本次仅补充接口响应；管理端页面如需出图，需在前端商品行映射中读取 `mainImageUrl` 并传给已有的 `picUrl`。
+
 ### 3.4 路由记录 `GET /supply-chain/order-views/{orderNo}/route-record`
 
 对齐前端 `OrderRouteRecordVO`（注意前端 URL 是 `route-record` 单数；放在 order-views 子资源下）：
