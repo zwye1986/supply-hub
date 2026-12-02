@@ -398,7 +398,7 @@ class ProductCenterIntegrationTest {
                             List.of("https://example.com/sku-detail-1.png", "https://example.com/sku-detail-2.png"),
                             "SKU商品描述", "DIRECT_RECHARGE",
                             10_000L, 12_000L, 9_900L, SuggestedSalePriceRule.fixed(9_900L),
-                            true, new BigDecimal("0.0600"), 1L, 10L,
+                            true, new BigDecimal("0.0600"), 1L, 1L,
                             true, "MONTH", 2L, true, true, "DAY", 2L, 1000L,
                             CatalogEntityStatus.DRAFT.getCode())), 1L));
 
@@ -529,7 +529,7 @@ class ProductCenterIntegrationTest {
                     List.of("https://example.com/sku-detail-1.png", "https://example.com/sku-detail-2.png"),
                     "SKU商品描述", "DIRECT_RECHARGE",
                     10_000L, 12_000L, 6_099L, customRule,
-                    false, new BigDecimal("0.1300"), 1L, 10L,
+                    false, new BigDecimal("0.1300"), 1L, 1L,
                     true, "MONTH", 2L, true, true, "DAY", 2L,
                     CatalogEntityStatus.ACTIVE.getCode());
 
@@ -553,7 +553,7 @@ class ProductCenterIntegrationTest {
                     List.of("https://example.com/sku-detail-1.png", "https://example.com/sku-detail-2.png"),
                     "SKU商品描述", "DIRECT_RECHARGE",
                     10_000L, 12_000L, null, customRule,
-                    false, new BigDecimal("0.1300"), 1L, 10L,
+                    false, new BigDecimal("0.1300"), 1L, 1L,
                     true, "MONTH", 2L, true, true, "DAY", 2L,
                     CatalogEntityStatus.ACTIVE.getCode());
             commandService.updateProduct(spuCode, new SaveSpuCommand(
@@ -584,7 +584,7 @@ class ProductCenterIntegrationTest {
                     new BigDecimal("1.00"), null, null);
             SaveSkuLine historicalLine = new SaveSkuLine(
                     "SKU_001_100", "商品中心直充100元", "DIRECT_RECHARGE",
-                    10_000L, 12_000L, null, historicalRule, 1L, 10L, CatalogEntityStatus.ACTIVE.getCode());
+                    10_000L, 12_000L, null, historicalRule, 1L, null, CatalogEntityStatus.ACTIVE.getCode());
             commandService.updateProduct(spuCode, new SaveSpuCommand(
                     spuCode, "商品中心虚拟直充", "兼容历史建议价", brandId, categoryId, List.of(),
                     "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", null, List.of(), "测试说明",
@@ -596,7 +596,7 @@ class ProductCenterIntegrationTest {
 
             SaveSkuLine keepHistoricalLine = new SaveSkuLine(
                     "SKU_001_100", "修改规格名称", "DIRECT_RECHARGE",
-                    10_000L, 13_000L, null, 1L, 10L, CatalogEntityStatus.ACTIVE.getCode());
+                    10_000L, 13_000L, null, 1L, null, CatalogEntityStatus.ACTIVE.getCode());
             commandService.updateProduct(spuCode, new SaveSpuCommand(
                     spuCode, "修改商品名称", "无关编辑保留价格", brandId, categoryId, List.of(),
                     "EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD", null, List.of(), "测试说明",
@@ -617,7 +617,7 @@ class ProductCenterIntegrationTest {
                     SuggestedSalePriceRule.Base.SUPPLY_PRICE,new BigDecimal("110"),
                     SuggestedSalePriceRule.Operator.ADD,BigDecimal.ONE,null,99999L);
             var dynamicLine = new SaveSkuLine("SKU_001_100","供应价公式规格","DIRECT_RECHARGE",10000L,
-                    13000L,null,supplyRule,1L,10L,CatalogEntityStatus.ACTIVE.getCode());
+                    13000L,null,supplyRule,1L,null,CatalogEntityStatus.ACTIVE.getCode());
             commandService.updateProduct(spuCode,new SaveSpuCommand(spuCode,"供应价公式商品",null,
                     brandId,categoryId,List.of(),"EQUITY","EQUITY_PRODUCT","VIRTUAL_CARD",null,List.of(),"说明",
                     "详情","VIRTUAL","DIRECT_RECHARGE",1L,100L,CatalogEntityStatus.ACTIVE.getCode(),List.of(dynamicLine),1L));
@@ -672,6 +672,82 @@ class ProductCenterIntegrationTest {
             assertThatThrownBy(() -> commandService.deleteSku("SKU_001_100", 1L))
                     .isInstanceOf(ServiceException.class);
             assertDeletionReferences(context, pendingSpu, newSku);
+        }
+    }
+
+    /** 每单限购仅允许一件：验证复合保存的 HTTP 文案、真实回滚和每人限购独立生效。 */
+    @Test
+    void compositeSaveRejectsMultipleItemsWhenOrderLimitIsEnabled() throws Exception {
+        try (ConfigurableApplicationContext context = applicationContext()) {
+            String brandCode = context.getBean(BrandAdminService.class).create(new BrandAdminService.CreateCommand(
+                    "BRD_981", "每单限购测试品牌", "限购品牌", null, "https://example.com/logo.png",
+                    null, 0, CatalogEntityStatus.ACTIVE.getCode(), 1L));
+            var categories = context.getBean(CategoryCommandService.class);
+            String categoryCode = categories.create(new CategoryCommandService.CreateCommand(
+                    "CAT_981", "每单限购测试分类", null, List.of("EQUITY_PRODUCT"), null, null,
+                    0, (short) 1, CatalogEntityStatus.ACTIVE.getCode(), 1L));
+            MockMvc mvc = MockMvcBuilders.standaloneSetup(new ProductAdminController(
+                            context.getBean(ProductCatalogQueryService.class),
+                            context.getBean(ProductCatalogCommandService.class), null))
+                    .setControllerAdvice(new GlobalExceptionHandler("supply-chain-test", null)).build();
+            ObjectMapper json = context.getBean(ObjectMapper.class);
+            var request = json.createObjectNode().put("spuCode", "SPU_981").put("spuName", "独立限购商品")
+                    .put("brandCode", brandCode).put("primaryCategoryId", categories.detail(categoryCode).getId())
+                    .put("sellableCategory", "EQUITY").put("productType", "EQUITY_PRODUCT")
+                    .put("productClassification", "VIRTUAL_CARD").put("fulfillmentType", "DIRECT_RECHARGE")
+                    .put("maxQuantity", 10).put("orderLimitEnabled", true).put("userLimitEnabled", false);
+            var sku = request.putArray("skus").addObject().put("skuName", "独立限购 SKU").put("faceValue", 100);
+            String collection = "/supply-chain/products/spus";
+            String detail = collection + "/SPU_981";
+            String message = "当前未开放一个订单购买多个商品";
+
+            sku.put("maxQuantity", 2);
+            mvc.perform(MockMvcRequestBuilders.post(collection).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.status().isOk())
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(1050001208))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.msg").value(message));
+
+            sku.remove("maxQuantity");
+            mvc.perform(MockMvcRequestBuilders.post(collection).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
+            String detailResponse = mvc.perform(MockMvcRequestBuilders.get(detail))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.maxQuantity").value(10))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].orderLimitEnabled").value(true))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(1))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitEnabled").value(false))
+                    .andReturn().getResponse().getContentAsString();
+            sku.put("skuCode", json.readTree(detailResponse).at("/data/skus/0/skuCode").asText());
+
+            request.remove("orderLimitEnabled");
+            request.put("spuName", "不应持久化的标题");
+            sku.put("maxQuantity", 2);
+            mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.status().isOk())
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(1050001208))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.msg").value(message));
+            mvc.perform(MockMvcRequestBuilders.get(detail))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.spuName").value("独立限购商品"))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(1));
+
+            request.put("orderLimitEnabled", true).put("userLimitEnabled", true)
+                    .put("userLimitPeriod", "WEEK").put("userLimitQuantity", 6);
+            sku.put("maxQuantity", 1);
+            mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
+            mvc.perform(MockMvcRequestBuilders.get(detail))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].orderLimitEnabled").value(true))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(1))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitQuantity").value(6));
+
+            request.put("orderLimitEnabled", false);
+            sku.put("maxQuantity", 2);
+            mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
+            mvc.perform(MockMvcRequestBuilders.get(detail))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].orderLimitEnabled").value(false))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(2))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitPeriod").value("WEEK"))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitQuantity").value(6));
         }
     }
 

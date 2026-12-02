@@ -803,6 +803,7 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 * SKU 保存项新增 `userLimitEnabled`、`userLimitPeriod`、`userLimitQuantity`、`orderLimitEnabled`、
   `phoneBindLimitEnabled`、`phoneBindLimitPeriod`、`phoneBindLimitQuantity`；
   `maxQuantity` 在 `orderLimitEnabled=true` 时作为每订单购买数量上限。详情接口回显相同字段。
+* 禅道 #241：复合新增、编辑商品时，SKU 每订单限购使用原有 `orderLimitEnabled`（SKU 优先，未传时继承 SPU 根级开关）和 `skus[].maxQuantity`，不是根级 `maxQuantity`，也不复用 `phoneBindLimit*`。本期标准履约只支持一单一件，开启时未传上限默认 1；显式提交大于 1 返回业务码 `1050001208` 和 `msg="当前未开放一个订单购买多个商品"`，不提交任何商品变更。显式关闭时 `maxQuantity` 继续采用通用数量区间规则。编辑已开启的 SKU 时，开关和上限都未提交则保留存量上限，不迁移历史配置；只提交上限时仍按存量开关校验。每人限购周期及数量独立处理，不参与每订单限购判断。
 * `userLimitPeriod` 与 `phoneBindLimitPeriod` 仅允许 `LIFETIME`、`YEAR`、`MONTH`、`WEEK`、`DAY`。
   每人限购或绑定手机号限购开启时，各自的周期和正整数上限必填；关闭时忽略请求中残留的周期/数量并规范化为空（d37）。绑定手机号限购
   仅允许 `DIRECT_RECHARGE` 与 `ACCOUNT_BOUND_BENEFIT`。存量未携带新字段的编辑请求保留原配置，避免兼容

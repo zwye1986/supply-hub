@@ -1121,14 +1121,15 @@ public class OrderViewQueryService {
             @Schema(description = "尝试序号") Integer attemptNo,
             @Schema(description = "供应商名称") String supplierName,
             @Schema(description = "结果：SUCCESS/FAILED") String result,
-            @Schema(description = "尝试时间") LocalDateTime time,
+            @Schema(description = "尝试时间，Unix 毫秒时间戳", type = "integer", format = "int64") LocalDateTime time,
             @Schema(description = "供货单价，单位为分") Long supplyPrice,
             @Schema(description = "分配数量") Long assignQty,
             @Schema(description = "失败原因：API_TIMEOUT/SUPPLIER_REJECT/API_ERROR") String failReason,
             @Schema(description = "原始结果分类码") String remark,
-            @Schema(description = "旧请求字段，保留兼容") String request,
-            @Schema(description = "旧响应字段，保留兼容") String response,
-            @Schema(description = "实际外呼及原文可用状态") List<SupplierCallEvidenceService.CallSummary> calls) {
+            @Schema(description = "旧请求字段，固定为 null；使用 calls 中的 callId 按次查询原文", nullable = true) String request,
+            @Schema(description = "旧响应字段，固定为 null；使用 calls 中的 callId 按次查询原文", nullable = true) String response,
+            @Schema(description = "实际外呼摘要，不含原文。按开始时间、callId 升序；没有外呼记录时为空数组")
+            List<SupplierCallEvidenceService.CallSummary> calls) {
     }
 
     /** 内部资产聚合，避免列表路径触碰资产。 */

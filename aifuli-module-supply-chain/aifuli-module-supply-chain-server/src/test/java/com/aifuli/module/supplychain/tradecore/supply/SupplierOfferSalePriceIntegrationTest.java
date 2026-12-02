@@ -153,8 +153,10 @@ class SupplierOfferSalePriceIntegrationTest {
     void skuPriceIsReturnedWithoutL1AndRemainsDistinctWhenL1Exists() {
         Fixture f = fixture(9600);
         String no = offers.createPublished(f.supplier(), List.of(fixed(f.sku())), 1L).getFirst();
-        assertThat(page(f).path("suggestedSalePriceCents").asLong(-1)).isEqualTo(9600);
-        assertThat(page(f).path("suggestPriceCents").isNull()).isTrue();
+        var row = page(f);
+        assertThat(row.path("marketPriceCents").asLong(-1)).isEqualTo(10000);
+        assertThat(row.path("suggestedSalePriceCents").asLong(-1)).isEqualTo(9600);
+        assertThat(row.path("suggestPriceCents").isNull()).isTrue();
         jdbc.update("INSERT INTO sc_platform_settlement_price_version "
                 + "(platform_sku_id,version_no,unit_price_cents,currency,published_at,created_at) VALUES (?,1,8000,'CNY',NOW(3),NOW(3))",
                 f.sku().getId());

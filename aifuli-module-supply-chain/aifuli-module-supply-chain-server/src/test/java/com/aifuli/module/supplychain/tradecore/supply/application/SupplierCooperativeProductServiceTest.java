@@ -576,10 +576,10 @@ class SupplierCooperativeProductServiceTest {
         verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
     }
 
-    /** 销售建议价来自SKU；旧L1为空或不同均不能改变新响应字段。 */
+    /** 市场价与销售建议价分别取自SKU；旧L1为空或不同不影响两者。 */
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.CsvSource({"9600,8000", "9600,", "0,8000", ",8000"})
-    void pageKeepsSkuSalePriceAndLegacyL1Separate(Long salePrice, Long legacyPrice) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"10000,9600,8000", "10000,9600,", "0,9600,8000", "10000,0,8000", "10000,,8000"})
+    void pageKeepsSkuMarketPriceSalePriceAndLegacyL1Separate(Long marketPrice, Long salePrice, Long legacyPrice) {
         stubSupplier();
         var prices = mock(PlatformSettlementPriceMapper.class);
         var versions = mock(PlatformSettlementPriceVersionMapper.class);
@@ -588,7 +588,7 @@ class SupplierCooperativeProductServiceTest {
                 businessNoGenerator, eventPublisher, categoryCoverageService,
                 publicationService, eligibilityService);
         when(skuMapper.selectById(11L)).thenReturn(PlatformSkuDO.builder()
-                .id(11L).spuId(21L).suggestedSalePrice(salePrice).marketPrice(10000L).build());
+                .id(11L).spuId(21L).suggestedSalePrice(salePrice).marketPrice(marketPrice).build());
         if (legacyPrice != null) {
             when(prices.selectById(11L)).thenReturn(com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject
                     .PlatformSettlementPriceDO.builder().platformSkuId(11L).currentVersionId(99L).build());
@@ -602,6 +602,7 @@ class SupplierCooperativeProductServiceTest {
                         .status(OfferStatus.PUBLISHED.getCode()).build())));
         var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(
                 service.page("SPL_A", null, null, null, 1, 20).getList().getFirst());
+        assertThat(json.path("marketPriceCents").asLong(-1)).isEqualTo(marketPrice.longValue());
         assertThat(json.has("suggestedSalePriceCents")).isTrue();
         assertThat(json.get("suggestedSalePriceCents").isNull() ? null : json.get("suggestedSalePriceCents").longValue())
                 .isEqualTo(salePrice);
@@ -611,7 +612,7 @@ class SupplierCooperativeProductServiceTest {
     }
 
     @Test
-    void pageWithMissingSkuKeepsSalePriceNullRatherThanFallingBackToL1() {
+    void pageWithMissingSkuKeepsSkuPricesNull() {
         stubSupplier();
         when(offerMapper.selectCatalogPage(any(), any(), any(), any())).thenReturn(
                 new com.baomidou.mybatisplus.extension.plugins.pagination.Page<SupplierOfferDO>(1, 20, 1)
@@ -619,6 +620,7 @@ class SupplierCooperativeProductServiceTest {
                         .offerNo("OFR_1").platformSkuId(11L).status(OfferStatus.PUBLISHED.getCode()).build())));
         var json = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(
                 service.page("SPL_A", null, null, null, 1, 20).getList().getFirst());
+        assertThat(json.path("marketPriceCents").isNull()).isTrue();
         assertThat(json.has("suggestedSalePriceCents")).isTrue();
         assertThat(json.get("suggestedSalePriceCents").isNull()).isTrue();
     }

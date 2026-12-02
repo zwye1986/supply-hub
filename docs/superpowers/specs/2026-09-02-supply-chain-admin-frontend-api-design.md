@@ -397,11 +397,17 @@ GET /admin-api/supply-chain/suppliers?pageNo=1&pageSize=20&supplierCode=008&sell
 
 2026-10-13 合作商品列表标识展示：前端 `src/views/supplier/manage/detail/ProductList.vue` 的“商品名称”列分两行展示 `platformSpuName` 与平台 SPU 编码 `platformSpuCode`；“SKU规格”列分两行展示 `platformSkuName` 与平台 SKU 编码 `platformSkuCode`，移除独立“SKU编号”列。名称在上，编码以小号灰色文本在下，编码允许换行，各字段缺失或空串独立显示 `-`。直接使用现有 OfferListItem 返回字段，不拼装编码、不增加查询、不改变行粒度、筛选分页、价格、评分、上下架及其它操作；新增选品与改价对话框不在本次范围。
 
-2026-10-11 合作商品销售建议价修复：页面销售建议价、改价回填与 DISCOUNT 条款试算使用 `suggestedSalePriceCents`；新增选品读取 SKU `suggestedSalePrice`，不以市场价或旧 L1 代填。DISCOUNT 创建/改价校验使用服务端读取的 SKU 销售建议价，请求 `suggestedPriceCents` 仅保留兼容、不作为权威基数。供应价列表示当前商业条款，区别于履约版本冻结价。详见 `docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md`。
+2026-10-11 合作商品销售建议价修复：改价回填与 DISCOUNT 条款试算使用 `suggestedSalePriceCents`；新增选品读取 SKU `suggestedSalePrice`，不以市场价或旧 L1 代填。DISCOUNT 创建/改价校验使用服务端读取的 SKU 销售建议价，请求 `suggestedPriceCents` 仅保留兼容、不作为权威基数。供应价列表示当前商业条款，区别于履约版本冻结价。详见 `docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md`。
 
 SKU 未填供货上限时继承供货配置 `maxQuantity`；未填最低起购量时固定取 1。供货配置 `minQuantity` 是预留字段，不得被合作商品继承。
 
 履约能力评分挂点、批量评分与商品列表弹窗契约见 `docs/superpowers/specs/2026-09-21-offer-fulfillment-score-design.md`。`PUT /supply-chain/suppliers/{supplierCode}/fulfillment-scores` 可只改稳定性或时效性一列，省略的列保持原值；新建合作商品默认 80；改价 `PUT .../offers/{offerNo}` 不碰评分。
+
+#### 合作商品列表市场价（禅道 245）
+
+`GET /admin-api/supply-chain/suppliers/{supplierCode}/offers` 的 `data.list[]` 新增可空整数 `marketPriceCents`（市场划线价/吊牌价，单位为分）。直接读取分页已加载的平台 SKU 的 `sc_platform_sku.market_price`，不额外查库；SKU 缺失时值为空，0 分是有效市场价。保留 `suggestedSalePriceCents`（当前有效销售建议价）和 `suggestPriceCents`（旧 L1 结算价）的响应语义，不改写入及折扣计算规则。
+
+前端配套指引（本次只交付后端）：在 `src/api/supplier/manage/types.ts` 的 `OfferListItem` 声明 `marketPriceCents?: number | null`；在 `src/views/supplier/manage/detail/ProductList.vue` 将列表的「销售建议价（元）」列替换为「市场价（元）」，单元格使用 `formatCentsYuan(row.marketPriceCents)`。0 显示 `0.00`，字段为空或旧后端未返回时显示 `-`，不回退到其它价格。不要修改供应价折扣试算、改价弹窗回填、请求参数或新增选品。
 
 ### 5.6 开票信息
 
