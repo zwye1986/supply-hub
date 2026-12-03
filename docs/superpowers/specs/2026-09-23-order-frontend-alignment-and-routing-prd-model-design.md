@@ -79,6 +79,12 @@
 
 响应新增 `frontend=true` 开关？——否。为避免同一 URL 双形态响应，设计为：**分页响应保持 `PageResult<OrderSummary>` 不变，前端契约 VO 通过 `Accept` 或独立子资源提供**复杂度不值得。最终决策：**新增独立前端端点** `GET /supply-chain/order-views`（复用同一查询服务，返回前端 `OrderVO` 结构），前端 `OrderApi.getOrderPage` 的 URL 由前端从 `/supply-chain/orders` 改为 `/supply-chain/order-views`（一行改动，联调项）。旧 `/orders` 完全不动。【待确认：也可以反过来改 `/orders` 响应并同步改契约测试，取「URL 完全不动前端」优先级最高的原则，推荐前者】
 
+#### 商品类型 Tab 筛选（禅道 #251）
+
+前端从 `/supply-chain/product-types?status=10` 取启用类型，以 `typeName` 展示、`typeCode` 查询。`GET /supply-chain/order-views` 及 `/order-views/export` 新增可选请求参数 `orderType`，支持单值与重复参数多选（多值取并集）。该参数匹配订单所关联平台 SKU 的当前 SPU `product_type`，不是领域订单类型；不改变旧 `/orders` 接口、`bizTypes` 及响应字段。
+
+分页和导出共用筛选条件，在数据库分页前精确匹配。与 `bizTypes` 或其他筛选同时提供时取交集；不传或仅空白不限制，无匹配编码返回空结果。没有关联 SKU/SPU 的订单不命中具体类型，但不因此从「全部」排除。商品改类型后历史订单随当前档案重新归类，不新增快照或迁移。启用状态仅决定 Tab 选项，不参与订单筛选。
+
 `OrderView`（对齐前端 `OrderVO`）关键映射：
 
 | 前端字段 | 来源 |

@@ -91,7 +91,7 @@ class SupplierOrderAdminQueryServiceTest {
         when(supplierMapper.selectByCode("SPL_MISSING")).thenReturn(null);
 
         var result = service.page(new SupplierOrderPageQuery(null, null, null, "SPL_MISSING",
-                null, null, null, 1, 20));
+                null, null, null, 1, 20, null));
 
         assertThat(result.getList()).isEmpty();
         assertThat(result.getTotal()).isZero();
@@ -103,7 +103,7 @@ class SupplierOrderAdminQueryServiceTest {
         when(orderMapper.selectByOrderNo("SC_MISSING")).thenReturn(null);
 
         var result = service.page(new SupplierOrderPageQuery(null, "SC_MISSING", null, null,
-                null, null, null, 1, 20));
+                null, null, null, 1, 20, null));
 
         assertThat(result.getList()).isEmpty();
         assertThat(result.getTotal()).isZero();
@@ -113,7 +113,7 @@ class SupplierOrderAdminQueryServiceTest {
     @Test
     void rejectsReversedCreatedTimeRange() {
         SupplierOrderPageQuery query = new SupplierOrderPageQuery(null, null, null, null, null,
-                NOW, NOW.minusSeconds(1), 1, 20);
+                NOW, NOW.minusSeconds(1), 1, 20, null);
 
         assertThatThrownBy(() -> service.page(query))
                 .isInstanceOf(ServiceException.class)
@@ -231,7 +231,7 @@ class SupplierOrderAdminQueryServiceTest {
     }
 
     private static SupplierOrderPageQuery query() {
-        return new SupplierOrderPageQuery(null, null, null, null, null, null, null, 1, 20);
+        return new SupplierOrderPageQuery(null, null, null, null, null, null, null, 1, 20, null);
     }
 
     private static BOrderDO attempt(long id, String bOrderNo, long orderId, long supplierId,
