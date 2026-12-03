@@ -10,6 +10,7 @@ import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapp
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueCallbackParser;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
+import com.aifuli.module.supplychain.supplieradapter.szcard.SzCardCallbackParser;
 import com.aifuli.module.supplychain.supplieradapter.metadata.PublishedConnectorConfigurationResolver;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -52,11 +53,22 @@ public class SingleStepCallbackApplicationService {
     public void handleRenyue(Long connectorVersionId, java.io.InputStream body, String traceId) {
         if (connectorVersionId == null || connectorVersionId <= 0) throw new SingleStepCallbackException(INVALID_CALLBACK);
         var fields = RenyueCallbackParser.readForm(body);
+        handleOriginal(connectorVersionId, fields.get("StoreNo"), RenyueSupplierAdapter.TYPE, fields, traceId);
+    }
+
+    /** 年年卡路径固定关联原单版本，验签及 Inbox 提交顺序见详细设计 §6。 */
+    public void handleSzCard(Long connectorVersionId, java.io.InputStream body, String traceId) {
+        if (connectorVersionId == null || connectorVersionId <= 0) throw new SingleStepCallbackException(INVALID_CALLBACK);
+        var fields = SzCardCallbackParser.readJson(body);
+        handleOriginal(connectorVersionId, fields.get("euserOrderNo"), SzCardCallbackParser.TYPE, fields, traceId);
+    }
+
+    private void handleOriginal(Long connectorVersionId, String billno, String adapterType, java.util.Map<String, String> fields, String traceId) {
         var candidates = bOrders.selectList(new LambdaQueryWrapper<BOrderDO>()
-                .eq(BOrderDO::getConnectorVersionId, connectorVersionId).eq(BOrderDO::getBillno, fields.get("StoreNo")).last("LIMIT 2"));
+                .eq(BOrderDO::getConnectorVersionId, connectorVersionId).eq(BOrderDO::getBillno, billno).last("LIMIT 2"));
         if (candidates.size() != 1) throw new SingleStepCallbackException(CALLBACK_NOT_FOUND);
         var bo = candidates.getFirst();
-        if (!RenyueSupplierAdapter.TYPE.equals(connectors.singleStepMetadata(connectorVersionId).adapterType())) {
+        if (!adapterType.equals(connectors.singleStepMetadata(connectorVersionId).adapterType())) {
             throw new SingleStepCallbackException(CALLBACK_NOT_FOUND);
         }
         var original = operations.selectList(new LambdaQueryWrapper<FulfillmentOperationDO>()
@@ -74,7 +86,8 @@ public class SingleStepCallbackApplicationService {
                     bo.getSupplierId(), connectorVersionId, bo.getOfferVersionId(), HexFormat.of().formatHex(op.getConfigDigest()));
             var frozen = codec.decrypt(new SingleStepCheckpointCodec.Stored(op.getCheckpointSchemaVersion(),
                     op.getCheckpointKeyVersion(), op.getCheckpointCiphertext()), binding);
-            handle(RenyueCallbackParser.parse(fields, ticket, frozen, clock.now()), traceId);
+            handle(SzCardCallbackParser.TYPE.equals(adapterType) ? SzCardCallbackParser.parse(fields, ticket, frozen, clock.now())
+                    : RenyueCallbackParser.parse(fields, ticket, frozen, clock.now()), traceId);
         }
     }
 

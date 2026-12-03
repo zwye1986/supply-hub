@@ -9,9 +9,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ApiAccessLogPathUtilsTest {
 
     /** 仁跃保护根与未知子路径，但不能冒充华昇或扩大到相邻供应商路径。 */
-    @Test
-    void renyueCallbackUsesSensitiveProtectionWithoutBeingHuasheng() {
-        String root = "/callbacks/suppliers/renyue";
+    @ParameterizedTest
+    @ValueSource(strings = {"/callbacks/suppliers/renyue", "/callbacks/suppliers/sz-card"})
+    void versionedCallbackUsesSensitiveProtectionWithoutBeingHuasheng(String root) {
         for (String path : new String[]{root, root + "/101", root + "/101/extra"}) {
             assertThat(ApiAccessLogPathUtils.isSensitivePlatformPath(path)).isTrue();
             assertThat(ApiAccessLogPathUtils.isSensitiveProtectionPath("/sc" + path, "/sc")).isTrue();
@@ -26,7 +26,7 @@ class ApiAccessLogPathUtilsTest {
         }
         assertThat(ApiAccessLogPathUtils.isSensitiveProtectionPath("/edge/sc" + root, "/sc")).isFalse();
         assertThat(ApiAccessLogPathUtils.isSupplierCallbackPath(null, "")).isFalse();
-        assertThat(ApiAccessLogPathUtils.safeSupplierCallbackUrl(null, "")).isEqualTo(root + "/[version]");
+        assertThat(ApiAccessLogPathUtils.safeSupplierCallbackUrl(null, "")).isEqualTo("/callbacks/suppliers/renyue/[version]");
         assertThat(ApiAccessLogPathUtils.safeSupplierCallbackUrl("/callbacks/suppliers/huasheng/101", ""))
                 .isEqualTo("/callbacks/suppliers/huasheng/101");
     }
