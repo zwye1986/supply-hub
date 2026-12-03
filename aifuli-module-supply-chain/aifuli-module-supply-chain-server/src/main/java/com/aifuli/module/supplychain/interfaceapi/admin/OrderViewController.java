@@ -145,7 +145,7 @@ public class OrderViewController {
             仅有订单查询权限的用户仍可看摘要。示例编号仅用于说明字段关系，不用于直接联调。
             """)
     @ApiResponse(responseCode = "200", description = "订单路由概要及外呼摘要；示例不含原文", useReturnTypeSchema = true,
-            content = @Content(examples = @ExampleObject(name = "单次外呼摘要", value = """
+            content = @Content(examples = @ExampleObject(name = "单次外呼摘要", summary = "单次外呼摘要", value = """
                     {
                       "code": 0, "msg": "", "data": {
                         "orderNo": "202601010000000000000001", "productName": "示例商品", "productType": "VIRTUAL_CARD",
@@ -189,7 +189,7 @@ public class OrderViewController {
             """)
     @ApiResponse(responseCode = "200", description = "CommonResult 包装的单次外呼载荷；示例为模拟内容", useReturnTypeSchema = true,
             headers = @Header(name = "Cache-Control", description = "成功响应禁止缓存", schema = @Schema(example = "no-store")),
-            content = @Content(examples = @ExampleObject(name = "按方向返回载荷", value = """
+            content = @Content(examples = @ExampleObject(name = "按方向返回载荷", summary = "按方向返回载荷", value = """
                     {"code": 0, "msg": "", "data": [
                       {"direction": "REQUEST", "status": "AVAILABLE", "mediaType": "text/plain",
                        "charset": "UTF-8", "bytes": "ZGVtby1yZXF1ZXN0"},

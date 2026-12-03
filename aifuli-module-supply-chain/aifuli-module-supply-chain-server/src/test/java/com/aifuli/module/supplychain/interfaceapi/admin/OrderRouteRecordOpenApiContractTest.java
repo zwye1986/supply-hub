@@ -57,6 +57,9 @@ class OrderRouteRecordOpenApiContractTest {
             assertThat(schemas.at("/CallSummary/properties/startedAt/format").asText()).isEqualTo("int64");
             assertThat(schemas.at("/PayloadView/properties/bytes/format").asText()).isEqualTo("byte");
 
+            // Knife4j 4.5.0 忽略未设置 summary 的命名示例，导致操作详情渲染中断。
+            assertThat(summaryResponse.at("/examples/单次外呼摘要/summary").asText()).isNotBlank();
+            assertThat(payloadResponse.at("/examples/按方向返回载荷/summary").asText()).isNotBlank();
             var summaryExample = summaryResponse.at("/examples/单次外呼摘要/value");
             var call = summaryExample.at("/data/steps/0/calls/0");
             assertThat(summaryExample.at("/data/steps/0/request").isNull()).isTrue();
