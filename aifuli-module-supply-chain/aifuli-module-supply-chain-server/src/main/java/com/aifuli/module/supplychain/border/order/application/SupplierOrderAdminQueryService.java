@@ -80,6 +80,16 @@ public class SupplierOrderAdminQueryService {
                 .le(query.createdTo() != null, BOrderDO::getCreatedAt, query.createdTo())
                 .orderByDesc(BOrderDO::getCreatedAt)
                 .orderByDesc(BOrderDO::getId);
+        // 按总单的当前商品筛选，但仍从履约尝试表分页，避免同一总单的多次尝试被合并。
+        // 见 docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#31-分页列表。
+        if (StringUtils.hasText(query.productTypeCode())) {
+            wrapper.apply("""
+                    order_id IN (SELECT o.id FROM sc_supply_chain_order o
+                    JOIN sc_platform_sku sku ON sku.id = o.platform_sku_id
+                    JOIN sc_platform_spu spu ON spu.id = sku.spu_id
+                    WHERE spu.product_type = {0})
+                    """, query.productTypeCode().trim());
+        }
         Long orderId = resolveSingleOrderId(query.orderNo(), query.buyerCode());
         if (orderId == null && StringUtils.hasText(query.orderNo())) {
             return emptyPage();
@@ -278,7 +288,7 @@ public class SupplierOrderAdminQueryService {
     public record SupplierOrderPageQuery(String bOrderNo, String orderNo, String buyerCode, String supplierCode,
                                          BOrderFulfillmentStatus fulfillmentStatus,
                                          LocalDateTime createdFrom, LocalDateTime createdTo,
-                                         Integer pageNo, Integer pageSize) {
+                                         Integer pageNo, Integer pageSize, String productTypeCode) {
     }
 
     /** 供应商履约尝试只读投影；字段语义与 {@code sc_b_order} DDL COMMENT 一致。 */

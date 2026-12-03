@@ -28,8 +28,12 @@ import com.aifuli.module.supplychain.border.o2o.domain.O2OPaymentStatus;
 import com.aifuli.module.supplychain.border.order.application.OrderAdminQueryService;
 import com.aifuli.module.supplychain.border.order.application.OrderAdminQueryService.OrderPageQuery;
 import com.aifuli.module.supplychain.border.order.application.OrderFailureViewQuery;
+import com.aifuli.module.supplychain.border.order.application.OrderViewQueryService;
+import com.aifuli.module.supplychain.border.order.application.OrderViewQueryService.OrderView;
+import com.aifuli.module.supplychain.border.order.application.OrderViewQueryService.OrderViewPageQuery;
 import com.aifuli.module.supplychain.border.order.application.SupplierOrderAdminQueryService;
 import com.aifuli.module.supplychain.border.order.application.SupplierOrderAdminQueryService.SupplierOrderPageQuery;
+import com.aifuli.module.supplychain.border.order.application.SupplierOrderAdminQueryService.SupplierOrderView;
 import com.aifuli.module.supplychain.border.order.dal.dataobject.SupplyChainOrderDO;
 import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapper;
 import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
@@ -39,6 +43,8 @@ import com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderTypes;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
+import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
+import com.aifuli.module.supplychain.infrastructure.security.HmacFingerprintPort;
 import com.aifuli.module.supplychain.routing.domain.RoutingDecisionStatus;
 import com.aifuli.module.supplychain.tradecore.account.application.FundReservationService;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
@@ -51,21 +57,25 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOff
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.testcontainers.containers.MySQLContainer;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 /**
  * 真实 MySQL/Liquibase 验证平台订单列表、CARD/O2O/INSTORE 类型化详情、CARD 路由记录回放，
@@ -164,6 +174,8 @@ class OrderAdminIntegrationTest {
 
             SupplyChainOrderDO missing = insertOrder(orderMapper, suffix, "MISSING", now.plusSeconds(3),
                     SupplyChainOrderTypes.ORDER_TYPE_CARD, SupplyChainOrderTypes.DETAIL_TYPE_FULFILLMENT);
+            missing.setPlatformSkuId(999_999L);
+            assertThat(orderMapper.updateById(missing)).isEqualTo(1);
 
             var filtered = service.page(new OrderPageQuery(card.getOrderNo(), null, null, null, null,
                     SupplyChainOrderType.CARD, SupplyChainOrderStatus.PROCESSING,
@@ -223,7 +235,7 @@ class OrderAdminIntegrationTest {
             offerMapper.insert(offer);
             SupplierOrderAdminQueryService supplierOrders = context.getBean(SupplierOrderAdminQueryService.class);
             var supplierPage = supplierOrders.page(new SupplierOrderPageQuery(null, card.getOrderNo(),
-                    null, null, null, null, null, 1, 20));
+                    null, null, null, null, null, 1, 20, null));
             assertThat(supplierPage.getList()).hasSize(1);
             assertThat(supplierPage.getList().getFirst().bOrderNo()).isEqualTo("BO_" + suffix);
             assertThat(supplierPage.getList().getFirst().attemptNo()).isEqualTo(1);
@@ -244,7 +256,7 @@ class OrderAdminIntegrationTest {
             assertThat(offerMapper.updateById(offer)).isEqualTo(1);
             assertThat(supplierOrders.get("BO_" + suffix).supplyMode()).isEqualTo("DROP_SHIP");
             assertThat(supplierOrders.page(new SupplierOrderPageQuery(null, card.getOrderNo(),
-                    null, null, null, null, null, 1, 20)).getList().getFirst().supplyMode()).isEqualTo("DROP_SHIP");
+                    null, null, null, null, null, 1, 20, null)).getList().getFirst().supplyMode()).isEqualTo("DROP_SHIP");
             var attemptMapper = context.getBean(BOrderMapper.class);
             var attempt = attemptMapper.selectOne(new LambdaQueryWrapper<BOrderDO>()
                     .eq(BOrderDO::getBOrderNo, "BO_" + suffix));
@@ -255,13 +267,83 @@ class OrderAdminIntegrationTest {
                     .set(BOrderDO::getActiveFlag, null)
                     .set(BOrderDO::getCompletedAt, now))).isEqualTo(1);
             assertThat(supplierOrders.get("BO_" + suffix).failureClosure()).isNull();
+            verifyCurrentProductTypeFiltering(context, card, spu, suffix, now);
             offerMapper.deleteById(offer.getId());
             skuMapper.deleteById(401L);
             assertThat(supplierOrders.get("BO_" + suffix).supplyMode()).isNull();
             assertThat(supplierOrders.get("BO_" + suffix).bizType()).isNull();
             assertThat(supplierOrders.page(new SupplierOrderPageQuery(null, o2o.getOrderNo(),
-                    null, null, null, null, null, 1, 20)).getList()).isEmpty();
+                    null, null, null, null, null, 1, 20, null)).getList()).isEmpty();
         }
+    }
+
+    private static void verifyCurrentProductTypeFiltering(ConfigurableApplicationContext context,
+            SupplyChainOrderDO card, PlatformSpuDO spu, String suffix, LocalDateTime now) {
+        String customType = "PT_" + suffix.toUpperCase(java.util.Locale.ROOT);
+        var platform = context.getBean(OrderViewQueryService.class);
+        var suppliers = context.getBean(SupplierOrderAdminQueryService.class);
+        var orders = context.getBean(SupplyChainOrderMapper.class);
+        var spus = context.getBean(PlatformSpuMapper.class);
+        var skus = context.getBean(PlatformSkuMapper.class);
+        var attempts = context.getBean(BOrderMapper.class);
+
+        var secondSpu = PlatformSpuDO.builder().spuCode("SPU_B_" + suffix).spuName("另一商品")
+                .brandId(1L).primaryCategoryId(1L).productType(customType)
+                .status((short) 10).version(0L).createdAt(now).updatedAt(now).build();
+        spus.insert(secondSpu);
+        var secondSku = skus.selectById(card.getPlatformSkuId());
+        secondSku.setId(null);
+        secondSku.setSpuId(secondSpu.getId());
+        secondSku.setSkuCode("SKU_B_" + suffix);
+        skus.insert(secondSku);
+        var secondOrder = insertOrder(orders, suffix, "CARD_B", now.plusSeconds(1),
+                SupplyChainOrderTypes.ORDER_TYPE_CARD, SupplyChainOrderTypes.DETAIL_TYPE_FULFILLMENT);
+        secondOrder.setPlatformSkuId(secondSku.getId());
+        assertThat(orders.updateById(secondOrder)).isEqualTo(1);
+
+        var retry = attempts.selectOne(new LambdaQueryWrapper<BOrderDO>().eq(BOrderDO::getOrderId, card.getId()));
+        retry.setId(null);
+        retry.setBOrderNo("BO_B_" + suffix);
+        retry.setAttemptNo(2);
+        retry.setBillno("BILL_B_" + suffix);
+        retry.setIdempotencyKey("IDEM_B_" + suffix);
+        retry.setCreatedAt(now.plusSeconds(1));
+        attempts.insert(retry);
+
+        var combined = platformTypeQuery(List.of("EQUITY_PRODUCT", customType), null, null);
+        var platformPage = platform.page(combined);
+        assertThat(platformPage.getTotal()).isEqualTo(2);
+        assertThat(platformPage.getList()).extracting(OrderView::orderNo).containsExactly(secondOrder.getOrderNo());
+        assertThat(platform.exportRows(combined)).extracting(OrderView::orderNo)
+                .containsExactly(secondOrder.getOrderNo(), card.getOrderNo());
+        assertThat(platform.page(platformTypeQuery(List.of("EQUITY_PRODUCT"), List.of("VIRTUAL_CARD"), null))
+                .getTotal()).isZero();
+        assertThat(platform.page(platformTypeQuery(List.of(customType), List.of("VIRTUAL_RECHARGE"), card.getOrderNo()))
+                .getTotal()).isZero();
+        assertThat(platform.page(platformTypeQuery(null, List.of("VIRTUAL_RECHARGE"), card.getOrderNo()))
+                .getTotal()).isEqualTo(1);
+        var supplierQuery = new SupplierOrderPageQuery(null, card.getOrderNo(), null, null, null,
+                null, null, 1, 1, "EQUITY_PRODUCT");
+        var page = suppliers.page(supplierQuery);
+        assertThat(page.getTotal()).isEqualTo(2);
+        assertThat(page.getList()).extracting(SupplierOrderView::bOrderNo).containsExactly(retry.getBOrderNo());
+        assertThat(page.getList().getFirst().orderType()).isEqualTo(SupplyChainOrderType.CARD);
+
+        spu.setProductType(customType);
+        assertThat(spus.updateById(spu)).isEqualTo(1);
+        assertThat(suppliers.page(supplierQuery).getTotal()).isZero();
+        assertThat(suppliers.page(new SupplierOrderPageQuery(null, card.getOrderNo(), null, null, null,
+                null, null, 2, 1, customType)).getList()).extracting(SupplierOrderView::bOrderNo)
+                .containsExactly("BO_" + suffix);
+        assertThat(platform.page(platformTypeQuery(List.of("EQUITY_PRODUCT"), null, card.getOrderNo()))
+                .getTotal()).isZero();
+        assertThat(platform.exportRows(platformTypeQuery(List.of(customType), null, card.getOrderNo())))
+                .extracting(OrderView::orderNo).containsExactly(card.getOrderNo());
+    }
+
+    private static OrderViewPageQuery platformTypeQuery(List<String> types, List<String> bizTypes, String orderNo) {
+        return new OrderViewPageQuery(orderNo, null, null, null, null, bizTypes, null,
+                null, null, null, null, null, null, null, null, 1, 1, types);
     }
 
     private static void insertCardRoutingSnapshot(ConfigurableApplicationContext context,
@@ -381,9 +463,23 @@ class OrderAdminIntegrationTest {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @Import({SupplyChainDataSourceConfiguration.class, OrderAdminQueryService.class,
+    @Import({SupplyChainDataSourceConfiguration.class, OrderAdminQueryService.class, OrderViewQueryService.class,
             SupplierOrderAdminQueryService.class, OrderFailureViewQuery.class, FundReservationService.class,
             AccountLedgerWriter.class, BusinessNoGenerator.class, UlidGenerator.class})
     static class TestConfiguration {
+        @Bean
+        ObjectMapper objectMapper() {
+            return new ObjectMapper().findAndRegisterModules();
+        }
+
+        @Bean
+        EnvelopeCryptoPort envelopeCryptoPort() {
+            return mock(EnvelopeCryptoPort.class);
+        }
+
+        @Bean
+        HmacFingerprintPort hmacFingerprintPort() {
+            return mock(HmacFingerprintPort.class);
+        }
     }
 }

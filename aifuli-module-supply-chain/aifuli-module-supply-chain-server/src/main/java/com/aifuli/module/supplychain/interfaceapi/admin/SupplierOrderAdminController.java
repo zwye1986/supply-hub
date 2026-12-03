@@ -58,6 +58,8 @@ public class SupplierOrderAdminController {
             @Size(max = 32) @RequestParam(required = false) String buyerCode,
             @Parameter(description = "尝试供应商业务编码，精确匹配")
             @Size(max = 32) @RequestParam(required = false) String supplierCode,
+            @Parameter(description = "当前SPU商品类型编码（typeCode），精确匹配；不是响应的领域订单类型", example = "EQUITY_PRODUCT")
+            @Size(max = 32) @RequestParam(name = "orderType", required = false) String productTypeCode,
             @Parameter(description = "履约状态枚举名")
             @RequestParam(required = false) String fulfillmentStatus,
             @Parameter(description = "尝试创建时间下界，包含")
@@ -76,7 +78,7 @@ public class SupplierOrderAdminController {
                 createdFrom, createdTo, pageNo, pageSize);
         SupplierOrderPageQuery query = new SupplierOrderPageQuery(bOrderNo, orderNo, buyerCode, supplierCode,
                 ClosedEnums.parse(BOrderFulfillmentStatus.class, fulfillmentStatus),
-                createdFrom, createdTo, pageNo, pageSize);
+                createdFrom, createdTo, pageNo, pageSize, productTypeCode);
         return success(queryService.page(query));
     }
 

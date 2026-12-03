@@ -78,6 +78,8 @@ public class OrderViewController {
             @Size(max = 32) @RequestParam(required = false) String supplierCode,
             @Parameter(description = "标准SKU编码快照，精确匹配")
             @Size(max = 32) @RequestParam(required = false) String skuCode,
+            @Parameter(description = "当前SPU商品类型编码（typeCode），支持重复参数多选，与bizTypes取交集", example = "EQUITY_PRODUCT")
+            @RequestParam(name = "orderType", required = false) List<@Size(max = 32) String> productTypeCodes,
             @Parameter(description = "业务类型多选：VIRTUAL_CARD/VIRTUAL_RECHARGE/DINING/MOVIE/HEMA/INSTORE")
             @Size(max = 6) @RequestParam(required = false) List<String> bizTypes,
             @Parameter(description = "平台订单状态多选：WAIT_PAY/PROCESSING/SUCCESS/FAILED/CLOSED")
@@ -108,7 +110,7 @@ public class OrderViewController {
                 getLoginUserId(), orderNo, bizTypes, statuses, createFrom, createTo);
         OrderViewPageQuery query = new OrderViewPageQuery(orderNo, buyerOrderNo, buyerCode, supplierCode,
                 skuCode, bizTypes, statuses, supplierNames, distributorNames, productName, buyerKeyword,
-                supplierOrderNo, distributorOrderNo, createFrom, createTo, pageNo, pageSize);
+                supplierOrderNo, distributorOrderNo, createFrom, createTo, pageNo, pageSize, productTypeCodes);
         return success(queryService.page(query));
     }
 
@@ -221,6 +223,8 @@ public class OrderViewController {
             @Size(max = 32) @RequestParam(required = false) String supplierCode,
             @Parameter(description = "标准SKU编码快照，精确匹配")
             @Size(max = 32) @RequestParam(required = false) String skuCode,
+            @Parameter(description = "当前SPU商品类型编码（typeCode），支持重复参数多选，与bizTypes取交集", example = "EQUITY_PRODUCT")
+            @RequestParam(name = "orderType", required = false) List<@Size(max = 32) String> productTypeCodes,
             @Parameter(description = "业务类型多选：VIRTUAL_CARD/VIRTUAL_RECHARGE/DINING/MOVIE/HEMA/INSTORE")
             @Size(max = 6) @RequestParam(required = false) List<String> bizTypes,
             @Parameter(description = "平台订单状态多选：WAIT_PAY/PROCESSING/SUCCESS/FAILED/CLOSED")
@@ -248,7 +252,7 @@ public class OrderViewController {
                 getLoginUserId(), orderNo, bizTypes, statuses, createFrom, createTo);
         OrderViewPageQuery query = new OrderViewPageQuery(orderNo, buyerOrderNo, buyerCode, supplierCode,
                 skuCode, bizTypes, statuses, supplierNames, distributorNames, productName, buyerKeyword,
-                supplierOrderNo, distributorOrderNo, createFrom, createTo, null, null);
+                supplierOrderNo, distributorOrderNo, createFrom, createTo, null, null, productTypeCodes);
         List<OrderViewExcelVO> rows = queryService.exportRows(query).stream()
                 .map(view -> new OrderViewExcelVO(view.orderNo(), view.bizType(), view.status(),
                         view.supplierName(), view.distributorName(),

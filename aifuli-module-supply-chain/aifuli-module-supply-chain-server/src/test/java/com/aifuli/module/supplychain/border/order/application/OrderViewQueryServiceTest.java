@@ -79,7 +79,7 @@ class OrderViewQueryServiceTest {
 
         var page = service.page(new OrderViewQueryService.OrderViewPageQuery(
                 null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, 1, 20));
+                null, null, null, null, null, null, 1, 20, null));
         JsonNode rows = json.valueToTree(page.getList());
 
         assertThat(rows.get(0).path("distributorOrderNo").textValue()).isEqualTo("BUYER_A");
@@ -133,7 +133,7 @@ class OrderViewQueryServiceTest {
         JsonNode supplier = json.valueToTree(service.get("BO_ATTEMPT_A", "SUPPLIER", 9001L));
         var page = service.page(new OrderViewQueryService.OrderViewPageQuery(
                 null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, 1, 20));
+                null, null, null, null, null, null, 1, 20, null));
         JsonNode pageRows = json.valueToTree(page.getList());
         assertThat(supplier.at("/items/0/mainImageUrl").isNull()).isTrue();
         assertThat(pageRows.at("/0/items/0/mainImageUrl").isNull()).isTrue();

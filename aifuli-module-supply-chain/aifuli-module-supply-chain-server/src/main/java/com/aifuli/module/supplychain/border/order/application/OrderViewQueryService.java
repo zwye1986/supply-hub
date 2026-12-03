@@ -68,6 +68,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ORDER_EXPORT_EXCEED_LIMIT;
@@ -661,6 +663,17 @@ public class OrderViewQueryService {
                 .le(query.createTo() != null, SupplyChainOrderDO::getCreatedAt, query.createTo())
                 .orderByDesc(SupplyChainOrderDO::getCreatedAt)
                 .orderByDesc(SupplyChainOrderDO::getId);
+        if (!query.productTypeCodes().isEmpty()) {
+            // 按当前商品档案筛选，不限制领域订单类型。列表和导出使用同一条件。
+            // 见 docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md「商品类型 Tab 筛选」。
+            String placeholders = IntStream.range(0, query.productTypeCodes().size())
+                    .mapToObj(index -> "{" + index + "}").collect(Collectors.joining(", "));
+            wrapper.apply("""
+                    platform_sku_id IN (SELECT sku.id FROM sc_platform_sku sku
+                    JOIN sc_platform_spu spu ON spu.id = sku.spu_id
+                    WHERE spu.product_type IN (%s))
+                    """.formatted(placeholders), query.productTypeCodes().toArray());
+        }
         Long orderIdBySupplierNo = resolveOrderIdBySupplierOrderNo(query.supplierOrderNo());
         if (query.supplierOrderNo() != null && !query.supplierOrderNo().isBlank()) {
             if (orderIdBySupplierNo == null) {
@@ -997,9 +1010,11 @@ public class OrderViewQueryService {
             String productName, String buyerKeyword,
             String supplierOrderNo, String distributorOrderNo,
             LocalDateTime createFrom, LocalDateTime createTo,
-            Integer pageNo, Integer pageSize) {
+            Integer pageNo, Integer pageSize, List<String> productTypeCodes) {
 
         public OrderViewPageQuery {
+            productTypeCodes = productTypeCodes == null ? List.of() : productTypeCodes.stream()
+                    .filter(StringUtils::hasText).map(String::trim).distinct().toList();
             bizTypes = bizTypes == null ? List.of() : bizTypes;
             statuses = statuses == null ? List.of() : statuses;
             supplierNames = supplierNames == null ? List.of() : supplierNames;
