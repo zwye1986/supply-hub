@@ -96,6 +96,9 @@ public class ConnectorPublicationService {
             throw new IllegalStateException("Connector credential association changed during publication");
         }
         var metadata = metadataRegistry.require(connector.getAdapterType());
+        if (com.aifuli.module.supplychain.supplieradapter.metadata.HnCswRechargeV1Metadata.TYPE.equals(metadata.adapterType())) {
+            com.aifuli.module.supplychain.border.fulfillment.application.singlestep.HnCswCallbackUrl.validatePath(version.getCallbackPath(), version.getId());
+        }
         credentialBindingValidator.verify(metadata, connector.getSupplierId(), version, true);
         LocalDateTime now = now();
         if (connector.getVersion() != command.expectedConnectorVersion()

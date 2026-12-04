@@ -4,11 +4,21 @@ import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseCloc
 import com.aifuli.module.supplychain.tradecore.supply.application.MerchantQuotaAdminService;
 import com.aifuli.module.supplychain.tradecore.supply.application.MerchantQuotaService;
 import com.aifuli.module.supplychain.tradecore.supply.application.MerchantQuotaService.*;
+import liquibase.Contexts;
+import liquibase.LabelExpression;
+import liquibase.Liquibase;
+import liquibase.database.jvm.JdbcConnection;
+import liquibase.resource.ClassLoaderResourceAccessor;
 import org.junit.jupiter.api.*;
 import org.springframework.context.annotation.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.MySQLContainer;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.IntStream;
 import static com.aifuli.module.supplychain.tradecore.supply.domain.MerchantQuotaPlatform.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -22,6 +32,92 @@ class MerchantQuotaIntegrationTest {
         tx = new TransactionTemplate(fixture.context.getBean("supplyChainTransactionManager", PlatformTransactionManager.class));
     }
     @AfterEach void stop() { fixture.stop(); }
+
+    @Test void upgradePreservesOldQuotasAndDoesNotSeedHunan() throws Exception {
+        // 独占空库先执行到 077，再构造真实存量行；不能在已升级的夹具库上伪造迁移历史。
+        try (var mysql = new MySQLContainer<>("mysql:8.4")) {
+            mysql.start();
+            try (var connection = mysql.createConnection("");
+                 var liquibase = new Liquibase("db/changelog/db.changelog-master.yaml",
+                         new ClassLoaderResourceAccessor(), new JdbcConnection(connection))) {
+                var changes = liquibase.getDatabaseChangeLog().getChangeSets();
+                int through077 = IntStream.range(0, changes.size())
+                        .filter(i -> "077-supplier-call-table-metadata".equals(changes.get(i).getId())).findFirst().orElseThrow() + 1;
+                liquibase.update(through077, new Contexts(), new LabelExpression());
+                var db = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+                String insert = """
+                        INSERT INTO sc_supplier_merchant_quota (platform_code, merchant_account, rate_limit_per_second,
+                            concurrency_limit, version, created_by, created_at, updated_by, updated_at, change_reason)
+                        VALUES (?, 'same-account', ?, ?, 8, 71, NOW(3), 72, NOW(3), '历史额度')
+                        """;
+                String snapshot = """
+                        SELECT id, platform_code, merchant_account, rate_limit_per_second, concurrency_limit, version,
+                               created_by, created_at, updated_by, updated_at, change_reason
+                        FROM sc_supplier_merchant_quota ORDER BY id
+                        """;
+                db.update(insert, "RENYUE", 11, 2);
+                db.update(insert, "QNM", 22, 3);
+                db.update(insert, "SZ_CARD", 33, 4);
+                var before = db.queryForList(snapshot);
+                assertThat(before).hasSize(3);
+                assertThatThrownBy(() -> db.update(insert, "HN_CSW", 44, 5)).hasStackTraceContaining("ck_sc_merchant_quota_platform");
+
+                liquibase.update(new Contexts(), new LabelExpression());
+                assertThat(db.queryForList(snapshot)).isEqualTo(before);
+                assertThat(db.update(insert, "HN_CSW", 44, 5)).isOne();
+                assertThatThrownBy(() -> db.update(insert, "UNKNOWN", 55, 6)).hasStackTraceContaining("ck_sc_merchant_quota_platform");
+                assertThatThrownBy(() -> db.execute("""
+                        ALTER TABLE sc_supplier_merchant_quota DROP CHECK ck_sc_merchant_quota_platform,
+                            ADD CONSTRAINT ck_sc_merchant_quota_platform CHECK (platform_code IN ('RENYUE','QNM','SZ_CARD'))
+                        """)).hasStackTraceContaining("ck_sc_merchant_quota_platform");
+                String applied = "SELECT orderexecuted, dateexecuted, deployment_id, exectype FROM DATABASECHANGELOG WHERE id=?";
+                var first = db.queryForMap(applied, "078-hn-csw-merchant-quota");
+                liquibase.update(new Contexts(), new LabelExpression());
+                assertThat(db.queryForMap(applied, "078-hn-csw-merchant-quota")).isEqualTo(first);
+                assertThat(db.queryForList(snapshot)).hasSize(4);
+            }
+        }
+    }
+
+    @Test void hunanConnectorsShareExactMerchantQuotaButNotAnotherPlatformsQuota() {
+        var hunan = forAdapter("HN_CSW_RECHARGE_V1");
+        assertThat(hunan).isNotNull();
+        assertThat(hunan.name()).isEqualTo("HN_CSW");
+        assertThat(forAdapter("RENYUE_RECHARGE_V2")).isEqualTo(RENYUE);
+        assertThat(forAdapter("QNM_GAME_ORDER_V1")).isEqualTo(QNM);
+        assertThat(forAdapter("SZ_CARD_EQUITY_V1")).isEqualTo(SZ_CARD);
+        assertThat(forAdapter("UNKNOWN")).isNull();
+
+        var db = fixture.jdbc;
+        long connector = db.queryForObject("SELECT id FROM sc_supplier_connector", Long.class);
+        long version = db.queryForObject("SELECT id FROM sc_supplier_connector_version WHERE connector_id=?", Long.class, connector);
+        db.update("UPDATE sc_supplier_connector SET adapter_type=? WHERE id=?", "HN_CSW_RECHARGE_V1", connector);
+        long supplier = db.queryForObject("SELECT supplier_id FROM sc_supplier_connector WHERE id=?", Long.class, connector);
+        long otherSupplier = RechargeFrequencyAcceptanceIntegrationTest.cloneRow(db, "sc_supplier", supplier,
+                Map.of("supplier_code", "SUP_HUNAN_OTHER"));
+        long other = RechargeFrequencyAcceptanceIntegrationTest.cloneRow(db, "sc_supplier_connector", connector,
+                Map.of("supplier_id", otherSupplier, "connector_no", "CON_HUNAN_OTHER", "connector_code", "HN_OTHER"));
+        long otherVersion = RechargeFrequencyAcceptanceIntegrationTest.cloneRow(db, "sc_supplier_connector_version", version,
+                Map.of("connector_id", other));
+        db.update("UPDATE sc_supplier_connector SET current_version_id=? WHERE id=?", otherVersion, other);
+        String accountSql = "SELECT merchant_account FROM sc_supplier_connector_version WHERE id=?";
+        String firstAgt = db.queryForObject(accountSql, String.class, version);
+        String secondAgt = db.queryForObject(accountSql, String.class, otherVersion);
+        assertThat(secondAgt).isEqualTo(firstAgt);
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> quota.admit(hunan, firstAgt, "OP-A", 1, now().plusMinutes(1))))
+                .isInstanceOf(MissingConfiguration.class);
+        var admin = fixture.context.getBean(MerchantQuotaAdminService.class);
+        admin.create("HN_CSW", firstAgt, 10, 1, "湖南商户授权额度", 71L);
+        assertThat(admin.page("HN_CSW", firstAgt, 1, 10).getTotal()).isOne();
+        tx.executeWithoutResult(s -> quota.admit(hunan, firstAgt, "OP-A", 1, now().plusMinutes(1)));
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> quota.admit(hunan, secondAgt, "OP-B", 1, now().plusMinutes(1))))
+                .isInstanceOf(CapacityUnavailable.class);
+        admin.create("RENYUE", firstAgt, 10, 1, "异平台同账号", 71L);
+        tx.executeWithoutResult(s -> quota.admit(RENYUE, firstAgt, "OP-C", 1, now().plusMinutes(1)));
+        assertThat(db.queryForList("SELECT operation_no FROM sc_supplier_merchant_call_lease ORDER BY operation_no", String.class))
+                .containsExactly("OP-A", "OP-C");
+    }
+
     @Test void configurationAndSharedConcurrencyAreEnforcedWithoutDefault() {
         assertThat(quota.configure(new Configure(RENYUE, "Merchant", 10, 1, null, 1L, "隔离测试"))).isNotNull();
         tx.executeWithoutResult(s -> quota.admit(RENYUE, "Merchant", "OP-A", 1, now().plusSeconds(60)));

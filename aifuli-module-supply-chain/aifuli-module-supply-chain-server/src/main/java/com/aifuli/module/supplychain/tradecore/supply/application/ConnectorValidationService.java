@@ -79,6 +79,9 @@ public class ConnectorValidationService {
         schemaValidator.validate(metadata.connectorSchemaResource(), config);
         metadata.validateConnectorConfig(version.getAdapterConfigSchemaVersion(), config);
         metadata.validateConnectorIdentity(connector.getConnectorCode(), version.getProtocolVersion(), config);
+        if (com.aifuli.module.supplychain.supplieradapter.metadata.HnCswRechargeV1Metadata.TYPE.equals(metadata.adapterType())) {
+            com.aifuli.module.supplychain.border.fulfillment.application.singlestep.HnCswCallbackUrl.validatePath(version.getCallbackPath(), version.getId());
+        }
         endpointPolicy.validate(version.getBaseUrl());
         validateLimits(version);
 

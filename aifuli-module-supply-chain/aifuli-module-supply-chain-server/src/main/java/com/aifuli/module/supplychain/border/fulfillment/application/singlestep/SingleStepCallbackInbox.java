@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.border.fulfillment.application.singlestep;
 
 import com.aifuli.module.supplychain.border.fulfillment.domain.SingleStepSupplierFact;
+import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepRuntimeCheckpoint;
 import com.aifuli.module.supplychain.infrastructure.inbox.InboxEventDO;
 import com.aifuli.module.supplychain.infrastructure.inbox.InboxEventMapper;
 import com.aifuli.module.supplychain.infrastructure.security.HmacFingerprintPort;
@@ -27,7 +28,6 @@ import java.util.HexFormat;
 public class SingleStepCallbackInbox {
     private static final String CONSUMER = "SINGLE_STEP_SUPPLIER_CALLBACK";
     private static final short STATUS_MANUAL = 90;
-    private static final String CONFLICT = "SINGLE_STEP_SECURITY_CONFLICT";
     private final InboxEventMapper events;
     private final ObjectMapper json;
     private final HmacFingerprintPort fingerprint;
@@ -85,19 +85,23 @@ public class SingleStepCallbackInbox {
 
     /** 保留首份摘要与已消费时间，冲突不可被原内容重投恢复为成功。设计同§7.7。 */
     @Transactional(transactionManager = "supplyChainTransactionManager", propagation = Propagation.MANDATORY)
-    public void conflict(Claim claim, LocalDateTime now) {
+    public void reject(Claim claim, SingleStepRuntimeCheckpoint.Fact reason, LocalDateTime now) {
         var row = claim.row();
         if (row.getStatus() == STATUS_MANUAL) return;
         if (events.update(null, new LambdaUpdateWrapper<InboxEventDO>()
                 .eq(InboxEventDO::getId, row.getId()).eq(InboxEventDO::getVersion, row.getVersion())
-                .set(InboxEventDO::getStatus, STATUS_MANUAL).set(InboxEventDO::getLastErrorCode, CONFLICT)
+                .set(InboxEventDO::getStatus, STATUS_MANUAL).set(InboxEventDO::getLastErrorCode, "SINGLE_STEP_" + reason.name())
                 .set(InboxEventDO::getVersion, row.getVersion() + 1).set(InboxEventDO::getUpdatedAt, now)) != 1) {
             throw new IllegalStateException("单步回调Inbox冲突版本变化");
         }
     }
 
     public record Prepared(String eventId, SingleStepSupplierFact fact) { }
-    public record Claim(InboxEventDO row, boolean conflict, boolean completed) { }
+    public record Claim(InboxEventDO row, boolean conflict, boolean completed) {
+        boolean previouslyRejected() { return row.getStatus() == STATUS_MANUAL; }
+    }
+    /** 湖南仅将已提交终态标记为 CONSUMED；其它协议维持既有消费口径。 */
+    public enum Result { CONSUMED, DUPLICATE, REJECTED }
     public static final class ClaimRace extends RuntimeException {
         private ClaimRace(DuplicateKeyException cause) { super("单步回调Inbox首次认领争用", cause); }
     }

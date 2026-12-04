@@ -19,12 +19,16 @@ public record SingleStepCheckpoint(int schemaVersion, Binding binding, Business 
                                    CredentialIdentity credentialIdentity, RecoveryContract recoveryContract) {
     public static final int SCHEMA_VERSION = 1;
     public static final String POLICY_CODE = "SINGLE_STEP_MOBILE_V1";
+    public static final String HN_CSW_ADAPTER_TYPE = "HN_CSW_RECHARGE_V1";
+    public static final int HN_CSW_NOT_FOUND_WINDOW_MINUTES = 20;
+    private static final String HN_CSW_POLICY_CODE = "HN_CSW_LOOKUP_ONLY_V1";
     public static final String DEADLINE_POLICY_CODE = "FIRST_CREATE_DAY_PLUS_TWO_MIDNIGHT";
     public static final String DEADLINE_ZONE_ID = "Asia/Shanghai";
 
     public SingleStepCheckpoint {
         require(schemaVersion == SCHEMA_VERSION && binding != null && business != null
                 && credentialIdentity != null && recoveryContract != null && binding.adapterStepCode() == AdapterStepCode.SEND);
+        require(HN_CSW_ADAPTER_TYPE.equals(binding.adapterType()) == HN_CSW_POLICY_CODE.equals(recoveryContract.policyCode()));
     }
 
     public record Binding(String operationNo, long bOrderId, String adapterType, AdapterStepCode adapterStepCode,
@@ -72,7 +76,8 @@ public record SingleStepCheckpoint(int schemaVersion, Binding binding, Business 
                                    String deadlinePolicyCode, String deadlineZoneId, int connectTimeoutMs,
                                    int readWriteTimeoutMs, int totalCallTimeoutMs, int executionLeaseMs) {
         public RecoveryContract {
-            require(POLICY_CODE.equals(policyCode) && (firstQueryDelaySeconds == 180 || firstQueryDelaySeconds == 600)
+            require((POLICY_CODE.equals(policyCode) && (firstQueryDelaySeconds == 180 || firstQueryDelaySeconds == 600)
+                    || HN_CSW_POLICY_CODE.equals(policyCode) && firstQueryDelaySeconds == 180)
                     && timeoutFirstQueryDelaySeconds == 180 && processingIntervalSeconds == 600 && notFoundIntervalSeconds == 180
                     && notFoundConsecutiveThreshold == 3 && errorBackoffSeconds == 600 && maxQueryClaims == 1000
                     && DEADLINE_POLICY_CODE.equals(deadlinePolicyCode) && DEADLINE_ZONE_ID.equals(deadlineZoneId));
@@ -82,8 +87,21 @@ public record SingleStepCheckpoint(int schemaVersion, Binding binding, Business 
 
         /** 已确认的平台策略；未生成认领日期、绝对截止或实际lease，见详细设计§4.4。 */
         public static RecoveryContract initial(int firstQueryDelaySeconds) {
+            return forPolicy(POLICY_CODE, firstQueryDelaySeconds);
+        }
+
+        /** 湖南查无只核原单，绝不提供释放资格。设计：docs/superpowers/specs/2026-12-01-hn-csw-direct-recharge-design.md#4-湖南查无单只核原单不关单。 */
+        public static RecoveryContract hnCsw() {
+            return forPolicy(HN_CSW_POLICY_CODE, 180);
+        }
+
+        public boolean permitsNotFoundClosure() {
+            return POLICY_CODE.equals(policyCode);
+        }
+
+        private static RecoveryContract forPolicy(String policyCode, int firstQueryDelaySeconds) {
             var http = SingleStepTimeoutContract.initial();
-            return new RecoveryContract(POLICY_CODE, firstQueryDelaySeconds, 180, 600, 180, 3, 600, 1000,
+            return new RecoveryContract(policyCode, firstQueryDelaySeconds, 180, 600, 180, 3, 600, 1000,
                     DEADLINE_POLICY_CODE, DEADLINE_ZONE_ID, http.connectTimeoutMs(), http.readWriteTimeoutMs(),
                     http.totalCallTimeoutMs(), http.executionLeaseMs());
         }

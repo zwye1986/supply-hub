@@ -62,7 +62,7 @@ public class SingleStepSupplierCallbackController {
      * 终结边界只复制类型/栈帧，保留cause与suppressed但不读取原消息；身份去重防环并限制图/帧总量。
      * 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准；日志规范§2.3。
      */
-    private static RuntimeException safeCause(Throwable failure) {
+    static RuntimeException safeCause(Throwable failure) {
         return safeCause(failure, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()), new int[]{MAX_STACK_FRAMES});
     }
 

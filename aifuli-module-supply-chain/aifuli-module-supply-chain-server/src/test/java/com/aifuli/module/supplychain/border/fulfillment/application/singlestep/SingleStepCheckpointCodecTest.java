@@ -40,6 +40,19 @@ class SingleStepCheckpointCodecTest {
         assertThat(checkpoint.toString()).doesNotContain("SKU-old", "callback");
     }
 
+    @Test void hunanLookupOnlyPolicyCannotMoveToOrFromLegacyProtocol() throws Exception {
+        var legacy = checkpoint();
+        var binding = new Binding("OP-original", 13, "HN_CSW_RECHARGE_V1", AdapterStepCode.SEND, 17, 7, 5, "c".repeat(64));
+        assertThatThrownBy(() -> new SingleStepCheckpoint(1, binding, legacy.business(), legacy.credentialIdentity(), legacy.recoveryContract()))
+                .isInstanceOf(IllegalArgumentException.class);
+        var policy = new RecoveryContract("HN_CSW_LOOKUP_ONLY_V1", 180, 180, 600, 180, 3, 600, 1000,
+                SingleStepCheckpoint.DEADLINE_POLICY_CODE, SingleStepCheckpoint.DEADLINE_ZONE_ID, 10000, 20000, 30000, 60000);
+        var hunan = new SingleStepCheckpoint(1, binding, legacy.business(), legacy.credentialIdentity(), policy);
+        assertThat(codec.decrypt(codec.encrypt(hunan), binding)).isEqualTo(hunan);
+        assertThatThrownBy(() -> new SingleStepCheckpoint(1, legacy.binding(), legacy.business(), legacy.credentialIdentity(), policy))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test void independentCanonicalVectorIsStableAndContentChangesEvenWithSameVersionIds() throws Exception {
         var checkpoint = checkpoint();
         // 手写规范化字段顺序与类型，独立于生产编码器；不是让被测函数生成自己的期望。

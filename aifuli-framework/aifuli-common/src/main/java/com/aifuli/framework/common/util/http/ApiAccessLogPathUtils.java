@@ -45,6 +45,9 @@ public final class ApiAccessLogPathUtils {
      */
     public static final String RENYUE_CALLBACK_PATH = "/callbacks/suppliers/renyue";
 
+    /** 湖南回调 JSON 中的签名与扩展字段不可进入正文日志；不影响真实路由。 */
+    public static final String HN_CSW_CALLBACK_PATH = "/callbacks/suppliers/hn-csw";
+
     /** 限频管理路径前缀（无 admin-api 前缀）；供敏感平台前缀数组与限频判断方法共用，避免字面量漂移。 */
     private static final String RECHARGE_FREQUENCY_PATH = "/supply-chain/recharge-frequency/";
 
@@ -173,14 +176,15 @@ public final class ApiAccessLogPathUtils {
                 || isSupplierCallbackPath(requestUri, contextPath);
     }
 
-    /** 已登记的华昇与仁跃回调统一日志保护；根与未知子路径也保护，但相似前缀不匹配。
+    /** 已登记的供应商回调统一日志保护；根与未知子路径也保护，但相似前缀不匹配。
      * 设计见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准。
      */
     public static boolean isSupplierCallbackPath(String requestUri, String contextPath) {
         if (requestUri == null) { return false; }
         String path = stripLeadingContextPath(requestUri, contextPath);
         return matchesHuashengCallbackPath(path) || RENYUE_CALLBACK_PATH.equals(path)
-                || path.startsWith(RENYUE_CALLBACK_PATH + "/");
+                || path.startsWith(RENYUE_CALLBACK_PATH + "/") || HN_CSW_CALLBACK_PATH.equals(path)
+                || path.startsWith(HN_CSW_CALLBACK_PATH + "/");
     }
 
     /** 仁跃版本尾段一律隐藏；华昇沿用原安全 URL 规则，不改变其既有日志与 HTTP 语义。 */
@@ -189,6 +193,8 @@ public final class ApiAccessLogPathUtils {
             return safeHuashengCallbackUrl(requestUri, contextPath);
         }
         String path = requestUri == null ? null : stripLeadingContextPath(requestUri, contextPath);
+        if (HN_CSW_CALLBACK_PATH.equals(path)) return HN_CSW_CALLBACK_PATH;
+        if (path != null && path.startsWith(HN_CSW_CALLBACK_PATH + "/")) return HN_CSW_CALLBACK_PATH + "/[version]";
         return RENYUE_CALLBACK_PATH.equals(path) ? RENYUE_CALLBACK_PATH : RENYUE_CALLBACK_PATH + "/[version]";
     }
 

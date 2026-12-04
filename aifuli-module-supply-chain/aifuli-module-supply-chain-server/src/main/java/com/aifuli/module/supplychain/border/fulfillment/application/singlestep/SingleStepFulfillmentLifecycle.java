@@ -28,6 +28,7 @@ import java.time.LocalDateTime;
 import java.util.HexFormat;
 import java.util.Objects;
 
+import static com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint.HN_CSW_ADAPTER_TYPE;
 import static com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepRuntimeCheckpoint.SCHEMA_VERSION;
 
 /**
@@ -215,11 +216,13 @@ public class SingleStepFulfillmentLifecycle {
      * 先Inbox后聚合锁，消费标记与订单/资金/终态Outbox同事务；不补造执行permit。
      * 非终态仅留证及永久存在保护，既有QUERY租约/预算/到期点均不变。设计同详细设计§7.7。
      */
-    public void applyCallback(SingleStepCallbackInbox.Prepared prepared, String traceId) {
+    public SingleStepCallbackInbox.Result applyCallback(SingleStepCallbackInbox.Prepared prepared, String traceId) {
         var now = clock.now();
         var claim = callbackInbox.claim(prepared, traceId, now);
-        if (claim.completed()) return;
+        if (claim.completed()) return SingleStepCallbackInbox.Result.DUPLICATE;
         var fact = prepared.fact();
+        boolean hnCsw = HN_CSW_ADAPTER_TYPE.equals(fact.binding().adapterType());
+        if (hnCsw && claim.previouslyRejected()) return SingleStepCallbackInbox.Result.REJECTED;
         var locked = frequency.lockForResult(fact.binding().operationNo());
         if (locked == null) throw new IllegalStateException("单步骤回调原单不存在");
         var runtime = runtime(locked);
@@ -230,8 +233,8 @@ public class SingleStepFulfillmentLifecycle {
                 && !java.security.MessageDigest.isEqual(protectedSuccess.fact().payloadDigest(), fact.payloadDigest());
         if (claim.conflict() || !validCallback(locked, runtime, fact) || changedSuccess) {
             manual(locked, runtime, Fact.SECURITY_CONFLICT, now);
-            callbackInbox.conflict(claim, now);
-            return;
+            callbackInbox.reject(claim, Fact.SECURITY_CONFLICT, now);
+            return SingleStepCallbackInbox.Result.REJECTED;
         }
         var op = locked.operation();
         if (op.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode()
@@ -240,7 +243,13 @@ public class SingleStepFulfillmentLifecycle {
                     && op.getStatus() == SupplierOrderOperationStatus.FAILED.getCode()
                     || fact.observation() == SingleStepSupplierFact.Observation.FAILURE
                     && op.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode();
-            if (contrary) manual(locked, runtime, Fact.TERMINAL_CONFLICT, now);
+            if (contrary) {
+                manual(locked, runtime, Fact.TERMINAL_CONFLICT, now);
+                if (hnCsw) {
+                    callbackInbox.reject(claim, Fact.TERMINAL_CONFLICT, now);
+                    return SingleStepCallbackInbox.Result.REJECTED;
+                }
+            }
         } else {
             boolean exists = runtime.progress().trustedExists() || switch (fact.observation()) {
                 case ACCEPTED, PROCESSING, EXISTS_UNKNOWN, SUCCESS, FAILURE -> true;
@@ -261,7 +270,16 @@ public class SingleStepFulfillmentLifecycle {
                 save(op, withExists(runtime, true), now);
             }
         }
+        if (hnCsw && !(fact.observation() == SingleStepSupplierFact.Observation.SUCCESS
+                && op.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode()
+                || fact.observation() == SingleStepSupplierFact.Observation.FAILURE
+                && op.getStatus() == SupplierOrderOperationStatus.FAILED.getCode())) {
+            var reason = runtime(locked).progress().lastFact();
+            callbackInbox.reject(claim, reason, now);
+            return SingleStepCallbackInbox.Result.REJECTED;
+        }
         callbackInbox.succeed(claim, now);
+        return SingleStepCallbackInbox.Result.CONSUMED;
     }
 
     /** 原绑定验证先于留证；可信旧代不改发送资格，终态资金须经过独立成功保护及共同检查。 */
@@ -324,6 +342,14 @@ public class SingleStepFulfillmentLifecycle {
         int count = factKind == Fact.NOT_FOUND && permit.action() == SingleStepAction.QUERY
                 ? Math.min(runtime.progress().consecutiveNotFound() + 1, runtime.frozen().recoveryContract().notFoundConsecutiveThreshold()) : 0;
         if (factKind == Fact.NOT_FOUND && permit.action() == SingleStepAction.QUERY
+                && !runtime.frozen().recoveryContract().permitsNotFoundClosure()
+                && runtime.successEvidence() == null
+                && !now.isBefore(locked.operation().getBusinessSendPossibleAt().plusMinutes(SingleStepCheckpoint.HN_CSW_NOT_FOUND_WINDOW_MINUTES))) {
+            manual(locked, runtime.withProgress(new Progress(permit.action(), permit.generation(), exists, count, Fact.NOT_FOUND, now)), Fact.NOT_FOUND, now);
+            return "MANUAL";
+        }
+        if (factKind == Fact.NOT_FOUND && permit.action() == SingleStepAction.QUERY
+                && runtime.frozen().recoveryContract().permitsNotFoundClosure()
                 && count >= runtime.frozen().recoveryContract().notFoundConsecutiveThreshold()
                 && !exists && runtime.successEvidence() == null && now.isBefore(locked.operation().getRecoveryDeadlineAt())) {
             // 最后合法QUERY可到1000次；截止优先，但不能被预算判断提前丢弃第三份有效事实。
@@ -486,6 +512,10 @@ public class SingleStepFulfillmentLifecycle {
                 // 普通解析未知没有可信业务证据；只允许无金额/资产/零交付的窄组合恢复，不放宽认证失败。
                 // 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准。
                 && (fact.verification() == SingleStepSupplierFact.Verification.VERIFIED
+                    || fact.verification() == SingleStepSupplierFact.Verification.TRANSPORT_OBSERVED
+                        && SingleStepCheckpoint.HN_CSW_ADAPTER_TYPE.equals(fact.binding().adapterType())
+                        && fact.observation() != SingleStepSupplierFact.Observation.SUCCESS
+                        && fact.reportedSettlementAmount() == null && !fact.zeroDeliveryConfirmed()
                     || fact.verification() == SingleStepSupplierFact.Verification.UNVERIFIED
                         && fact.observation() == SingleStepSupplierFact.Observation.RESPONSE_UNKNOWN
                         && outcome.outcomeClass() == OperationOutcomeClass.RESULT_UNKNOWN

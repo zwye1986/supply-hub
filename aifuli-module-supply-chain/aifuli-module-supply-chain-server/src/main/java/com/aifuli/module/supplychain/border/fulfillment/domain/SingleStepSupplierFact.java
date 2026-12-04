@@ -50,7 +50,8 @@ public record SingleStepSupplierFact(SingleStepCheckpoint.Binding binding, Sourc
         Source(String observationSource) { this.observationSource = observationSource; }
         public String observationSource() { return observationSource; }
     }
-    public enum Verification { VERIFIED, AUTHENTICATION_FAILED, IDENTITY_CONFLICT, UNVERIFIED }
+    /** TRANSPORT_OBSERVED 只绑定本次请求收到的无签名响应，不授予成功保护或零交付资金资格。 */
+    public enum Verification { VERIFIED, AUTHENTICATION_FAILED, IDENTITY_CONFLICT, UNVERIFIED, TRANSPORT_OBSERVED }
     public enum Observation { ACCEPTED, PROCESSING, EXISTS_UNKNOWN, NOT_FOUND, SUCCESS, FAILURE, RESPONSE_UNKNOWN }
     @Override public byte[] payloadDigest() { return payloadDigest.clone(); }
     @Override public String toString() { return "SingleStepSupplierFact[redacted]"; }

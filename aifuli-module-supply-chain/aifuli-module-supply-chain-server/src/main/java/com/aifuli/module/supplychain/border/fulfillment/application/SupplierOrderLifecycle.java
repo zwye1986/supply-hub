@@ -182,7 +182,8 @@ public class SupplierOrderLifecycle {
         return switch (fact.observation()) {
             case SUCCESS -> !notFoundClosure && runtime.successEvidence() != null;
             case FAILURE -> !notFoundClosure && fact.zeroDeliveryConfirmed() && runtime.successEvidence() == null;
-            case NOT_FOUND -> notFoundClosure && runtime.successEvidence() == null && !runtime.progress().trustedExists()
+            case NOT_FOUND -> notFoundClosure && runtime.frozen().recoveryContract().permitsNotFoundClosure()
+                    && runtime.successEvidence() == null && !runtime.progress().trustedExists()
                     && runtime.progress().consecutiveNotFound() >= runtime.frozen().recoveryContract().notFoundConsecutiveThreshold();
             default -> false;
         };
