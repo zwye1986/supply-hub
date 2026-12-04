@@ -712,7 +712,7 @@ public class ProductCatalogCommandService {
             if (hasText(line.fulfillmentType()) && !line.fulfillmentType().trim().equals(spu.getFulfillmentType())) {
                 throw exception(PRODUCT_SKU_FIELD_INVALID);
             }
-            SaveSkuLine inheritedLine = line.withFulfillmentType(spu.getFulfillmentType());
+            SaveSkuLine inheritedLine = line.withProductPolicy(spu, command.orderLimitQuantity() != null, true);
             insertSku(spu, skuCode, inheritedLine, command.operatorId(), spu.getCreatedAt());
             defaultPricingInitializationSkuCodes.add(skuCode);
         }
@@ -759,6 +759,7 @@ public class ProductCatalogCommandService {
                 .maxQuantity(defaultLong(command.maxQuantity(), DEFAULT_MAX_QUANTITY))
                 .version(0L).createdBy(command.operatorId()).createdAt(now)
                 .updatedBy(command.operatorId()).updatedAt(now).build();
+        applySpuLimits(spu, command, true);
         spuMapper.insert(spu);
         return spu;
     }
@@ -842,6 +843,7 @@ public class ProductCatalogCommandService {
         spu.setStatus(spuStatus.getCode());
         spu.setUpdatedBy(command.operatorId());
         spu.setUpdatedAt(now());
+        applySpuLimits(spu, command, false);
         requireUpdated(spuMapper.updateById(spu));
 
         Map<String, PlatformSkuDO> byCode = new HashMap<>();
@@ -866,8 +868,9 @@ public class ProductCatalogCommandService {
             if (hasText(line.fulfillmentType()) && !line.fulfillmentType().trim().equals(spu.getFulfillmentType())) {
                 throw exception(PRODUCT_SKU_FIELD_INVALID);
             }
-            SaveSkuLine inheritedLine = line.withFulfillmentType(spu.getFulfillmentType());
-            long maxQuantity = resolveSkuMaxQuantity(inheritedLine, sku);
+            SaveSkuLine inheritedLine = line.withProductPolicy(spu, command.orderLimitQuantity() != null, sku == null);
+            long maxQuantity = sku != null && spu.getOrderLimitEnabled() == null
+                    ? sku.getMaxQuantity() : resolveSkuMaxQuantity(inheritedLine, sku);
             SchemaDefinition schema = validateSkuLine(inheritedLine, maxQuantity, skuStatus == CatalogEntityStatus.ACTIVE);
             if (sku == null) {
                 if (line.skuCode() != null && !line.skuCode().isEmpty()) {
@@ -1095,7 +1098,62 @@ public class ProductCatalogCommandService {
     }
 
     /**
-     * 校验并规范化 SKU 每人限购配置。兼容编辑请求未携带四个新增字段时保留存量配置；显式关闭时
+     * 两项限购独立应用：历史分歧须由运营显式确认；旧行规则只允许修改已经归一的商品或初始化新商品。
+     * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#4113-sku-限购保存回显与标准履约校验}。
+     */
+    private static void applySpuLimits(PlatformSpuDO spu, SaveSpuCommand command, boolean creating) {
+        Boolean orderEnabled = command.orderLimitEnabled();
+        boolean writeOrder = creating || spu.getOrderLimitEnabled() != null
+                || (command.confirmPurchaseLimits() && orderEnabled != null);
+        if (writeOrder && orderEnabled == null && command.orderLimitQuantity() == null) {
+            List<Boolean> requested = command.skus().stream().map(SaveSkuLine::orderLimitEnabled)
+                    .filter(java.util.Objects::nonNull).distinct().toList();
+            if (requested.size() > 1) throw exception(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID);
+            orderEnabled = requested.isEmpty() ? null : requested.getFirst();
+        }
+        boolean enabled = Boolean.TRUE.equals(orderEnabled == null ? spu.getOrderLimitEnabled() : orderEnabled);
+        long quantity = defaultLong(command.orderLimitQuantity(), SUPPORTED_ORDER_LIMIT_QUANTITY);
+        if (enabled && quantity > SUPPORTED_ORDER_LIMIT_QUANTITY) {
+            throw exception(PRODUCT_ORDER_LIMIT_QUANTITY_NOT_SUPPORTED);
+        }
+        if (writeOrder && (orderEnabled != null || command.orderLimitQuantity() != null || creating)) {
+            if (enabled && quantity < DEFAULT_MIN_QUANTITY) throw exception(PRODUCT_QUANTITY_RANGE_INVALID);
+            spu.setOrderLimitEnabled(enabled);
+            spu.setOrderLimitQuantity(enabled ? quantity : null);
+        }
+
+        boolean writeUser = creating || spu.getUserLimitEnabled() != null
+                || (command.confirmPurchaseLimits() && command.userLimitEnabled() != null);
+        UserLimit userLimit = !writeUser || command.userLimitEnabled() == null ? null
+                : userLimit(command.userLimitEnabled(), command.userLimitPeriod(), command.userLimitQuantity());
+        if (userLimit == null && (creating || spu.getUserLimitEnabled() != null)) {
+            List<UserLimit> requested = command.skus().stream().filter(line -> line.userLimitEnabled() != null)
+                    .map(line -> userLimit(line.userLimitEnabled(), line.userLimitPeriod(), line.userLimitQuantity()))
+                    .distinct().toList();
+            if (requested.size() > 1) throw exception(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID);
+            if (!requested.isEmpty()) userLimit = requested.getFirst();
+        }
+        if (userLimit != null || creating) {
+            spu.setUserLimitEnabled(userLimit != null && userLimit.enabled());
+            spu.setUserLimitPeriod(userLimit == null ? null : userLimit.period());
+            spu.setUserLimitQuantity(userLimit == null ? null : userLimit.quantity());
+        }
+    }
+
+    private record UserLimit(boolean enabled, String period, Long quantity) { }
+
+    private static UserLimit userLimit(boolean enabled, String period, Long quantity) {
+        if (!enabled) return new UserLimit(false, null, null);
+        if (quantity == null || quantity <= 0) throw exception(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID);
+        try {
+            return new UserLimit(true, PurchaseLimitPeriod.fromCode(period).name(), quantity);
+        } catch (IllegalArgumentException invalidPeriod) {
+            throw exception(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID);
+        }
+    }
+
+    /**
+     * 校验并规范化 SKU 每人限购配置。兼容编辑请求未携带相关字段时保留存量配置；显式关闭时
      * 清空周期与数量，避免停用配置继续形成歧义数据。
      * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#35-sku-限购计算并发与释放规则}。
      */
@@ -1146,30 +1204,10 @@ public class ProductCatalogCommandService {
     }
 
     private static void validatePurchaseLimitInput(SaveSkuLine line) {
-        validateUserLimitInput(line);
+        if (Boolean.TRUE.equals(line.userLimitEnabled())) {
+            userLimit(true, line.userLimitPeriod(), line.userLimitQuantity());
+        }
         validatePhoneBindLimitInput(line);
-    }
-
-    private static void validateUserLimitInput(SaveSkuLine line) {
-        boolean enabled = Boolean.TRUE.equals(line.userLimitEnabled());
-        boolean hasPeriod = hasText(line.userLimitPeriod());
-        boolean hasQuantity = line.userLimitQuantity() != null;
-        if (line.userLimitEnabled() == null && !hasPeriod && !hasQuantity) {
-            return;
-        }
-        if (!enabled) {
-            // 开关关闭时忽略表单残留的周期/数量，由 applyUserLimit 规范化为 NULL。
-            // 设计见 docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#1-核心决策与设计基线（d37）。
-            return;
-        }
-        if (!hasPeriod || line.userLimitQuantity() == null || line.userLimitQuantity() <= 0) {
-            throw exception(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID);
-        }
-        try {
-            PurchaseLimitPeriod.fromCode(line.userLimitPeriod());
-        } catch (IllegalArgumentException invalidPeriod) {
-            throw exception(PRODUCT_PURCHASE_LIMIT_CONFIG_INVALID);
-        }
     }
 
     private static void validatePhoneBindLimitInput(SaveSkuLine line) {
@@ -1566,7 +1604,22 @@ public class ProductCatalogCommandService {
                                  String coverUrl, List<String> sliderImageUrls, String useInstruction,
                                  String description, String deliveryType, String fulfillmentType,
                                  Long minQuantity, Long maxQuantity,
-                                 Short status, List<SaveSkuLine> skus, Long operatorId) {
+                                 Short status, List<SaveSkuLine> skus, Long operatorId,
+                                 Boolean orderLimitEnabled, Long orderLimitQuantity,
+                                 Boolean userLimitEnabled, String userLimitPeriod, Long userLimitQuantity,
+                                 boolean confirmPurchaseLimits) {
+        public SaveSpuCommand(String spuCode, String spuName, String subtitle, Long brandId, String brandCode,
+                             Long primaryCategoryId, List<Long> secondaryCategoryIds,
+                             String sellableCategory, String productType, String productClassification,
+                             String coverUrl, List<String> sliderImageUrls, String useInstruction,
+                             String description, String deliveryType, String fulfillmentType,
+                             Long minQuantity, Long maxQuantity, Short status, List<SaveSkuLine> skus, Long operatorId) {
+            this(spuCode, spuName, subtitle, brandId, brandCode, primaryCategoryId, secondaryCategoryIds,
+                    sellableCategory, productType, productClassification, coverUrl, sliderImageUrls,
+                    useInstruction, description, deliveryType, fulfillmentType, minQuantity, maxQuantity,
+                    status, skus, operatorId, null, null, null, null, null, false);
+        }
+
         public SaveSpuCommand(String spuCode, String spuName, String subtitle, Long brandId,
                              Long primaryCategoryId, List<Long> secondaryCategoryIds,
                              String sellableCategory, String productType, String productClassification,
@@ -1577,7 +1630,7 @@ public class ProductCatalogCommandService {
                     sellableCategory, productType, productClassification, coverUrl, sliderImageUrls,
                     useInstruction, description, deliveryType,
                     (skus != null && !skus.isEmpty() && skus.get(0) != null ? skus.get(0).fulfillmentType() : null),
-                    minQuantity, maxQuantity, status, skus, operatorId);
+                    minQuantity, maxQuantity, status, skus, operatorId, null, null, null, null, null, false);
         }
 
         public SaveSpuCommand(String spuCode, String spuName, String subtitle, Long brandId,
@@ -1590,7 +1643,7 @@ public class ProductCatalogCommandService {
             this(spuCode, spuName, subtitle, brandId, null, primaryCategoryId, secondaryCategoryIds,
                     sellableCategory, productType, productClassification, coverUrl, sliderImageUrls,
                     useInstruction, description, deliveryType, fulfillmentType,
-                    minQuantity, maxQuantity, status, skus, operatorId);
+                    minQuantity, maxQuantity, status, skus, operatorId, null, null, null, null, null, false);
         }
     }
 
@@ -1608,13 +1661,27 @@ public class ProductCatalogCommandService {
                               String targetSchemaCode, Integer targetSchemaVersion,
                               String resultSchemaCode, Integer resultSchemaVersion, Short status) {
 
-        public SaveSkuLine withFulfillmentType(String newFulfillmentType) {
+        /**
+         * 商品保存保留供现有标准履约读取的 SKU 配置；待确认的项禁止覆盖历史值。
+         * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#4113-sku-限购保存回显与标准履约校验}。
+         */
+        private SaveSkuLine withProductPolicy(PlatformSpuDO spu, boolean hasSpuOrderQuantity, boolean newSku) {
+            boolean pendingUserLimit = spu.getUserLimitEnabled() == null;
+            boolean pendingOrderLimit = spu.getOrderLimitEnabled() == null;
+            boolean inheritUserLimit = newSku && userLimitEnabled == null;
+            boolean inheritOrderLimit = hasSpuOrderQuantity || (newSku && orderLimitEnabled == null);
+            Long skuMax = pendingOrderLimit ? null : maxQuantity;
+            if (!pendingOrderLimit && inheritOrderLimit && Boolean.TRUE.equals(spu.getOrderLimitEnabled())) {
+                skuMax = spu.getOrderLimitQuantity();
+            }
             return new SaveSkuLine(skuCode, skuName, mainImageUrl, detailImageUrls, description,
-                    newFulfillmentType, faceValue, marketPrice, suggestedSalePrice, suggestedSalePriceRule,
-                    taxIncluded, taxRate, minQuantity, maxQuantity,
-                    userLimitEnabled, userLimitPeriod, userLimitQuantity, orderLimitEnabled,
-                    phoneBindLimitEnabled, phoneBindLimitPeriod, phoneBindLimitQuantity,
-                    skuInventory,
+                    spu.getFulfillmentType(), faceValue, marketPrice, suggestedSalePrice, suggestedSalePriceRule,
+                    taxIncluded, taxRate, minQuantity, skuMax,
+                    pendingUserLimit ? null : inheritUserLimit ? spu.getUserLimitEnabled() : userLimitEnabled,
+                    pendingUserLimit ? null : inheritUserLimit ? spu.getUserLimitPeriod() : userLimitPeriod,
+                    pendingUserLimit ? null : inheritUserLimit ? spu.getUserLimitQuantity() : userLimitQuantity,
+                    pendingOrderLimit ? null : inheritOrderLimit ? spu.getOrderLimitEnabled() : orderLimitEnabled,
+                    phoneBindLimitEnabled, phoneBindLimitPeriod, phoneBindLimitQuantity, skuInventory,
                     targetSchemaCode, targetSchemaVersion, resultSchemaCode, resultSchemaVersion, status);
         }
         /**

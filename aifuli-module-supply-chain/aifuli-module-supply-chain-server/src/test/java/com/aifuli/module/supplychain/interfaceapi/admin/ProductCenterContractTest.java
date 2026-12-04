@@ -257,7 +257,7 @@ class ProductCenterContractTest {
 
     /**
      * 复合创建、编辑接口共用的三层请求模型，每个字段都必须提供可直接联调的非空 Swagger 示例。
-     * 完整 SKU 示例还必须覆盖全部嵌套字段，避免只给出空数组或不完整对象。
+     * 完整 SKU 示例覆盖现行嵌套字段，不引导调用方重复提交已迁到 SPU 的旧字段。
      * 设计见 {@code docs/superpowers/specs/2026-09-11-supply-chain-product-center-design.md#41-接口定义}。
      */
     @Test
@@ -280,8 +280,10 @@ class ProductCenterContractTest {
         assertThat(skus.size()).isGreaterThan(0);
 
         JsonNode sku = skus.get(0);
+        var skuFields = new HashSet<>(List.of(fieldNames(ProductAdminController.SkuItemSaveReqVO.class)));
+        skuFields.removeAll(List.of("orderLimitEnabled", "userLimitEnabled", "userLimitPeriod", "userLimitQuantity"));
         assertThat(jsonFieldNames(sku))
-                .containsExactlyInAnyOrder(fieldNames(ProductAdminController.SkuItemSaveReqVO.class));
+                .containsExactlyInAnyOrderElementsOf(skuFields);
 
         JsonNode rule = sku.get("suggestedSalePriceRule");
         assertThat(rule).isNotNull();
@@ -312,7 +314,8 @@ class ProductCenterContractTest {
             var update = item.path("put");
             for (var save : List.of(create, update)) {
                 assertThat(save.path("description").asText()).contains("phoneBindLimitEnabled", "phoneBindLimitQuantity",
-                        "orderLimitEnabled", "skus[].maxQuantity", "userLimitEnabled", "1050001208");
+                        "orderLimitEnabled", "orderLimitQuantity", "skus[].maxQuantity", "userLimitEnabled", "1050001208",
+                        "仅调整商品配置，不改变订单接口、履约校验或额度统计");
                 var example = save.at("/requestBody/content/application~1json/examples/仅开启每单限购/value");
                 assertThat(example.path("orderLimitEnabled").isBoolean()).isTrue();
                 assertThat(example.path("orderLimitEnabled").booleanValue()).isTrue();
@@ -322,7 +325,8 @@ class ProductCenterContractTest {
                 assertThat(example.findValues("phoneBindLimitPeriod")).isEmpty();
                 assertThat(example.findValues("phoneBindLimitQuantity")).isEmpty();
                 assertThat(example.has("maxQuantity")).isFalse();
-                assertThat(example.at("/skus/0/maxQuantity").intValue()).isEqualTo(1);
+                assertThat(example.path("orderLimitQuantity").intValue()).isEqualTo(1);
+                assertThat(example.at("/skus/0/maxQuantity").isMissingNode()).isTrue();
                 var response = save.at("/responses/200/content/*~1*");
                 String responseType = save == create ? "String" : "Boolean";
                 String responseRef = response.at("/schema/$ref").asText();
@@ -338,11 +342,12 @@ class ProductCenterContractTest {
                 assertThat(error.path("msg").asText()).isEqualTo("当前未开放一个订单购买多个商品");
                 assertThat(error.path("data").isNull()).isTrue();
             }
-            assertThat(item.at("/get/description").asText()).contains("data.skus[]", "首个 SKU", "maxQuantity");
-            assertThat(doc.at("/components/schemas/SpuSaveReqVO/properties/maxQuantity/title").asText())
-                    .contains("skus[].maxQuantity");
-            assertThat(doc.at("/components/schemas/SkuDetail/properties/maxQuantity/title").asText())
-                    .contains("orderLimitEnabled");
+            assertThat(update.path("description").asText()).contains("confirmPurchaseLimits: true");
+            assertThat(item.at("/get/description").asText()).contains("data.orderLimitQuantity", "data.userLimitEnabled",
+                    "data.skus[]", "orderLimitReviewRequired", "userLimitReviewRequired");
+            assertThat(doc.at("/components/schemas/SpuSaveReqVO/properties/orderLimitQuantity/type").asText())
+                    .isEqualTo("integer");
+            assertThat(doc.at("/components/schemas/SkuDetail/properties/orderLimitEnabled/deprecated").asBoolean()).isTrue();
         }
     }
 

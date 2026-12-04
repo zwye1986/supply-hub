@@ -701,6 +701,13 @@ class ProductCenterIntegrationTest {
             String detail = collection + "/SPU_981";
             String message = "当前未开放一个订单购买多个商品";
 
+            request.put("orderLimitQuantity", 2);
+            mvc.perform(MockMvcRequestBuilders.post(collection).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.status().isOk())
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(1050001208))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.msg").value(message));
+
+            request.remove("orderLimitQuantity");
             sku.put("maxQuantity", 2);
             mvc.perform(MockMvcRequestBuilders.post(collection).contentType("application/json").content(json.writeValueAsBytes(request)))
                     .andExpect(MockMvcResultMatchers.status().isOk())
@@ -712,6 +719,8 @@ class ProductCenterIntegrationTest {
                     .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
             String detailResponse = mvc.perform(MockMvcRequestBuilders.get(detail))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.maxQuantity").value(10))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.orderLimitQuantity").value(1))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.orderLimitReviewRequired").value(false))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].orderLimitEnabled").value(true))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(1))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitEnabled").value(false))
@@ -730,14 +739,29 @@ class ProductCenterIntegrationTest {
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(1));
 
             request.put("orderLimitEnabled", true).put("userLimitEnabled", true)
-                    .put("userLimitPeriod", "WEEK").put("userLimitQuantity", 6);
-            sku.put("maxQuantity", 1);
+                    .put("orderLimitQuantity", 1).put("userLimitPeriod", "WEEK").put("userLimitQuantity", 6);
+            sku.put("maxQuantity", 7);
+            request.withArray("skus").addObject().put("skuName", "第二规格").put("faceValue", 200)
+                    .put("userLimitEnabled", false).put("orderLimitEnabled", false);
             mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
             mvc.perform(MockMvcRequestBuilders.get(detail))
-                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].orderLimitEnabled").value(true))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.orderLimitEnabled").value(true))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.orderLimitQuantity").value(1))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(1))
-                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitQuantity").value(6));
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.data.userLimitQuantity").value(6));
+            String secondarySkuCode = context.getBean(ProductCatalogQueryService.class).detail("SPU_981").skus().stream()
+                    .filter(line -> line.skuName().equals("第二规格")).findFirst().orElseThrow().skuCode();
+            ((com.fasterxml.jackson.databind.node.ObjectNode) request.withArray("skus").get(1)).put("skuCode", secondarySkuCode);
+            // 商品详情读取 SPU，另核对原有 SKU 消费者能读取到明确保存的兼容值。
+            var skuMapper = context.getBean(PlatformSkuMapper.class);
+            for (String code : List.of(sku.path("skuCode").asText(), secondarySkuCode)) {
+                var stored = skuMapper.selectByCode(code);
+                assertThat(stored.getOrderLimitEnabled()).isTrue();
+                assertThat(stored.getMaxQuantity()).isEqualTo(1L);
+                assertThat(stored.getUserLimitPeriod()).isEqualTo("WEEK");
+                assertThat(stored.getUserLimitQuantity()).isEqualTo(6L);
+            }
 
             request.put("orderLimitEnabled", false);
             sku.put("maxQuantity", 2);
@@ -748,6 +772,49 @@ class ProductCenterIntegrationTest {
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].maxQuantity").value(2))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitPeriod").value("WEEK"))
                     .andExpect(MockMvcResultMatchers.jsonPath("$.data.skus[0].userLimitQuantity").value(6));
+
+            // 构造升级前的分歧：每单一致、每人周期不同。执行同一份 Liquibase 回填 SQL。
+            var dataSource = context.getBean("supplyChainDataSource", DataSource.class);
+            var jdbc = new JdbcTemplate(dataSource);
+            jdbc.update("UPDATE sc_platform_sku SET order_limit_enabled=1, max_quantity=1, user_limit_enabled=1, "
+                    + "user_limit_period='DAY', user_limit_quantity=2 WHERE sku_code IN (?, ?)", sku.path("skuCode").asText(), secondarySkuCode);
+            jdbc.update("UPDATE sc_platform_sku SET user_limit_period='MONTH' WHERE sku_code=?", secondarySkuCode);
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
+                    "db/changelog/releases/1.0.0/078-promote-consistent-spu-purchase-limits.sql")).execute(dataSource);
+            var query = context.getBean(ProductCatalogQueryService.class);
+            assertThat(query.detail("SPU_981").orderLimitQuantity()).isEqualTo(1L);
+            assertThat(query.detail("SPU_981").userLimitReviewRequired()).isTrue();
+            assertThat(query.detail("SPU_981").skus()).extracting(ProductCatalogQueryService.SkuDetail::userLimitPeriod)
+                    .containsExactlyInAnyOrder("DAY", "MONTH");
+
+            request.remove(List.of("orderLimitEnabled", "orderLimitQuantity", "userLimitPeriod", "userLimitQuantity"));
+            request.put("userLimitEnabled", false);
+            request.withArray("skus").forEach(row -> ((com.fasterxml.jackson.databind.node.ObjectNode) row)
+                    .remove(List.of("orderLimitEnabled", "maxQuantity", "userLimitEnabled")));
+            mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
+            assertThat(query.detail("SPU_981").userLimitReviewRequired()).isTrue();
+            assertThat(query.detail("SPU_981").skus()).extracting(ProductCatalogQueryService.SkuDetail::userLimitPeriod)
+                    .containsExactlyInAnyOrder("DAY", "MONTH");
+
+            jdbc.update("UPDATE sc_platform_sku SET order_limit_enabled=0, max_quantity=7 WHERE sku_code=?", secondarySkuCode);
+            new org.springframework.jdbc.datasource.init.ResourceDatabasePopulator(new org.springframework.core.io.ClassPathResource(
+                    "db/changelog/releases/1.0.0/078-promote-consistent-spu-purchase-limits.sql")).execute(dataSource);
+            assertThat(query.detail("SPU_981").orderLimitReviewRequired()).isTrue();
+            request.put("orderLimitEnabled", true).put("orderLimitQuantity", 2);
+            mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(1050001208));
+            request.remove(List.of("orderLimitEnabled", "orderLimitQuantity"));
+
+            request.put("confirmPurchaseLimits", true);
+            mvc.perform(MockMvcRequestBuilders.put(detail).contentType("application/json").content(json.writeValueAsBytes(request)))
+                    .andExpect(MockMvcResultMatchers.jsonPath("$.code").value(0));
+            var confirmed = query.detail("SPU_981");
+            assertThat(confirmed.userLimitReviewRequired()).isFalse();
+            assertThat(confirmed.userLimitEnabled()).isFalse();
+            assertThat(confirmed.orderLimitReviewRequired()).isTrue();
+            assertThat(confirmed.skus()).extracting(ProductCatalogQueryService.SkuDetail::maxQuantity)
+                    .containsExactlyInAnyOrder(1L, 7L);
         }
     }
 
