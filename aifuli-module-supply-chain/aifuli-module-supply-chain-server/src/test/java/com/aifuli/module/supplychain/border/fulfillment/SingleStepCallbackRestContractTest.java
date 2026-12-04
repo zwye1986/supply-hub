@@ -33,6 +33,17 @@ class SingleStepCallbackRestContractTest {
         assertThat(trace.getValue()).isNotBlank().isEqualTo(response.getHeader("trace-id"));
         assertThat(org.slf4j.MDC.get("traceId")).isNull();
     }
+    @Test void szCardUsesDedicatedJsonEntryAndExactAckAfterCommit() throws Exception {
+        String path = "/callbacks/suppliers/sz-card/5";
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_FORM_URLENCODED)).andExpect(content().bytes("fail".getBytes()));
+        mvc.perform(post(path + "?sign=query").contentType(MediaType.APPLICATION_JSON)).andExpect(content().bytes("fail".getBytes()));
+        verifyNoInteractions(application);
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_PLAIN)).andExpect(content().bytes("success".getBytes()));
+        verify(application).handleSzCard(eq(5L), any(), anyString());
+        doThrow(new IllegalStateException("private")).when(application).handleSzCard(any(), any(), any());
+        mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON)).andExpect(content().bytes("fail".getBytes()));
+    }
     @Test void successIsExactPlaintextAndServiceReceivesRawBodyBeforeAck() throws Exception {
         doAnswer(call -> { assertThat(((java.io.InputStream) call.getArgument(1)).readAllBytes()).containsExactly("StoreNo=raw%2Bbody".getBytes()); return null; })
                 .when(application).handleRenyue(eq(5L), any(), eq("trace-http"));

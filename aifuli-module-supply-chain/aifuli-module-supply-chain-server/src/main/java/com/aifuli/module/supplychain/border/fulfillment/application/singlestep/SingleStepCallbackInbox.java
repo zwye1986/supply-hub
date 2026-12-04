@@ -51,6 +51,9 @@ public class SingleStepCallbackInbox {
                 .put("offerVersionId", binding.offerVersionId()).put("configDigest", binding.configDigest())
                 .put("targetDigest", fact.targetDigest()).put("quantity", fact.quantity())
                 .put("reportedSettlementAmount", fact.reportedSettlementAmount()).put("zeroDeliveryConfirmed", fact.zeroDeliveryConfirmed());
+        if (fact.observation() == SingleStepSupplierFact.Observation.EXISTS_UNKNOWN) {
+            business.put("observationDigest", HexFormat.of().formatHex(fact.payloadDigest()));
+        }
         byte[] digest = fingerprint.fingerprint(CONSUMER, business.toString().getBytes(StandardCharsets.UTF_8));
         return new Prepared(eventId, new SingleStepSupplierFact(binding, fact.source(), fact.billno(), fact.targetDigest(), fact.quantity(),
                 fact.verification(), fact.observation(), fact.externalOrderNo(), fact.receivedAt(), digest,

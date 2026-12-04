@@ -26,6 +26,28 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SupplierOrderAdminOpenApiContractTest {
 
     @Test
+    void orderListsAndExportDocumentProductTypeFilter() throws Exception {
+        try (var context = new AnnotationConfigWebApplicationContext()) {
+            context.setServletContext(new MockServletContext());
+            context.register(SupplierOrderOpenApiConfiguration.class);
+            context.refresh();
+            var mvc = MockMvcBuilders.webAppContextSetup(context).build();
+            var result = mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn();
+            var paths = new ObjectMapper().readTree(result.getResponse().getContentAsByteArray()).path("paths");
+            for (String path : new String[]{"/supply-chain/order-views", "/supply-chain/order-views/export",
+                    "/supply-chain/supplier-orders"}) {
+                assertThat(paths.path(path).path("get").path("parameters")).as(path).anySatisfy(parameter -> {
+                    assertThat(parameter.path("name").asText()).isEqualTo("orderType");
+                    assertThat(parameter.path("description").asText()).contains("商品类型", "typeCode");
+                    assertThat(parameter.path("required").asBoolean()).isFalse();
+                    assertThat(parameter.path("schema").path("type").asText())
+                            .isEqualTo(path.endsWith("supplier-orders") ? "string" : "array");
+                });
+            }
+        }
+    }
+
+    @Test
     void detailResponseDocumentsCurrentSkuMainImage() throws Exception {
         try (var context = new AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new MockServletContext());
@@ -62,6 +84,11 @@ class SupplierOrderAdminOpenApiContractTest {
     @EnableWebMvc
     @Import({SpringDocConfiguration.class, SpringDocConfigProperties.class, SpringDocWebMvcConfiguration.class})
     static class SupplierOrderOpenApiConfiguration {
+        @Bean
+        OrderViewController orderViewController() {
+            return new OrderViewController(null);
+        }
+
         @Bean
         SupplierOrderAdminController supplierOrderAdminController() {
             // 仅生成文档，不执行查询或加载数据库。

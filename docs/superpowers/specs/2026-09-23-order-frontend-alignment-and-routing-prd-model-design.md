@@ -79,6 +79,12 @@
 
 响应新增 `frontend=true` 开关？——否。为避免同一 URL 双形态响应，设计为：**分页响应保持 `PageResult<OrderSummary>` 不变，前端契约 VO 通过 `Accept` 或独立子资源提供**复杂度不值得。最终决策：**新增独立前端端点** `GET /supply-chain/order-views`（复用同一查询服务，返回前端 `OrderVO` 结构），前端 `OrderApi.getOrderPage` 的 URL 由前端从 `/supply-chain/orders` 改为 `/supply-chain/order-views`（一行改动，联调项）。旧 `/orders` 完全不动。【待确认：也可以反过来改 `/orders` 响应并同步改契约测试，取「URL 完全不动前端」优先级最高的原则，推荐前者】
 
+#### 商品类型 Tab 筛选（禅道 #251）
+
+前端从 `/supply-chain/product-types?status=10` 取启用类型，以 `typeName` 展示、`typeCode` 查询。`GET /supply-chain/order-views` 及 `/order-views/export` 新增可选请求参数 `orderType`，支持单值与重复参数多选（多值取并集）。该参数匹配订单所关联平台 SKU 的当前 SPU `product_type`，不是领域订单类型；不改变旧 `/orders` 接口、`bizTypes` 及响应字段。
+
+分页和导出共用筛选条件，在数据库分页前精确匹配。与 `bizTypes` 或其他筛选同时提供时取交集；不传或仅空白不限制，无匹配编码返回空结果。没有关联 SKU/SPU 的订单不命中具体类型，但不因此从「全部」排除。商品改类型后历史订单随当前档案重新归类，不新增快照或迁移。启用状态仅决定 Tab 选项，不参与订单筛选。
+
 `OrderView`（对齐前端 `OrderVO`）关键映射：
 
 | 前端字段 | 来源 |
@@ -124,6 +130,12 @@
 - `source=PLATFORM`（默认）：`orderNo` 为总单号，返回 `OrderView`（含 `items`、`supplierOrders`、资产区）。
 - `source=SUPPLIER`：`orderNo` 为 B 端单号（`b_order_no`），内部复用 `SupplierOrderAdminQueryService` 数据组装成 `OrderView`：`relatedPlatformOrderNo` 回填总单号、`supplyMode` 按 §4.5 映射、`shipTime`/`deliveryMode` 本期空。
 - 旧 `GET /orders/{orderNo}`、`GET /supplier-orders/{bOrderNo}` 保留不动。
+
+#### 3.3.1 平台订单详情商品主图
+
+- 平台详情在商品行返回 `items[].mainImageUrl`，沿总单 `platform_sku_id` 复用现有 SKU 批量读取，取 `sc_platform_sku.main_image_url`（SKU主图地址）。与供应商订单详情的主图口径一致：这是查询时的 SKU 资料，不是下单快照，`skuCode` 和 `skuName` 仍使用订单快照。
+- 无 SKU 关联、SKU 档案缺失或未配置主图时为 `null`，不回退到其他商品或图片；分页及 `source=SUPPLIER` 兼容视图不填充此字段，导出不增加图片列。不新增查询、外呼或历史数据回填。
+- 本次仅补充接口响应；管理端页面如需出图，需在前端商品行映射中读取 `mainImageUrl` 并传给已有的 `picUrl`。
 
 ### 3.4 路由记录 `GET /supply-chain/order-views/{orderNo}/route-record`
 

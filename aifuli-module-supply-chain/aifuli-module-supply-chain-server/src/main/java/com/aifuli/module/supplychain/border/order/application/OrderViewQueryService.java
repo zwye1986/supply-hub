@@ -68,6 +68,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.ORDER_EXPORT_EXCEED_LIMIT;
@@ -330,7 +332,8 @@ public class OrderViewQueryService {
             BOrderDO selectedAttempt = standardDetail ? selectDetailAttempt(order, attempts) : null;
             SupplierDO selectedSupplier = selectedAttempt == null ? null : suppliers.get(selectedAttempt.getSupplierId());
             OrderItemView item = toItemView(order, quote,
-                    userId == null ? OrderAssets.EMPTY : loadAssets(order, userId), standardDetail, selectedAttempt);
+                    userId == null ? OrderAssets.EMPTY : loadAssets(order, userId), standardDetail, selectedAttempt,
+                    detail && sku != null ? sku.getMainImageUrl() : null);
             // 平台已成功时，历史失败尝试也不再生成处置摘要；尝试编号和历史仍保留。
             // 设计：docs/superpowers/specs/2026-09-21-supplier-order-admin-readonly-design.md#82-成功订单不展示失败处置。
             boolean includeFailureClosure = userId != null
@@ -376,7 +379,7 @@ public class OrderViewQueryService {
     private OrderView withSupplierView(OrderView view, SupplyChainOrderDO order, BOrderDO attempt,
                                        String supplyMode, List<SupplierOrderView> supplierOrders) {
         OrderItemView item = view.items().getFirst();
-        OrderItemView supplierItem = new OrderItemView(item.skuCode(), item.skuName(), item.qty(),
+        OrderItemView supplierItem = new OrderItemView(item.skuCode(), item.skuName(), null, item.qty(),
                 item.salePrice(), item.distPrice(), item.cardInfos(), item.rechargeInfo(),
                 item.ticketCode(), item.pickupCode(), attempt.getSupplierSettlementUnitPrice(),
                 item.baseDistPrice(), item.projectPrice());
@@ -407,7 +410,7 @@ public class OrderViewQueryService {
      * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#322-订单详情金额与价格修订2026-10-14已评审通过。
      */
     private OrderItemView toItemView(SupplyChainOrderDO order, StandardPricingQuoteDO quote,
-                                     OrderAssets assets, boolean detail, BOrderDO attempt) {
+                                     OrderAssets assets, boolean detail, BOrderDO attempt, String mainImageUrl) {
         ProjectSkuPricingVersionDO projectVersion = !detail || quote == null || quote.getProjectPricingVersionId() == null
                 ? null : projectPricingVersionMapper.selectById(quote.getProjectPricingVersionId());
         BuyerSkuPricingVersionDO buyerVersion = projectVersion == null || projectVersion.getBuyerPricingVersionId() == null
@@ -426,6 +429,7 @@ public class OrderViewQueryService {
         return new OrderItemView(
                 order.getSkuCodeSnapshot(),
                 order.getSkuNameSnapshot(),
+                mainImageUrl,
                 order.getQuantity(),
                 order.getSalesUnitPriceCents(),
                 quote == null ? null : quote.getDistributionUnitPriceCents(),
@@ -659,6 +663,17 @@ public class OrderViewQueryService {
                 .le(query.createTo() != null, SupplyChainOrderDO::getCreatedAt, query.createTo())
                 .orderByDesc(SupplyChainOrderDO::getCreatedAt)
                 .orderByDesc(SupplyChainOrderDO::getId);
+        if (!query.productTypeCodes().isEmpty()) {
+            // 按当前商品档案筛选，不限制领域订单类型。列表和导出使用同一条件。
+            // 见 docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md「商品类型 Tab 筛选」。
+            String placeholders = IntStream.range(0, query.productTypeCodes().size())
+                    .mapToObj(index -> "{" + index + "}").collect(Collectors.joining(", "));
+            wrapper.apply("""
+                    platform_sku_id IN (SELECT sku.id FROM sc_platform_sku sku
+                    JOIN sc_platform_spu spu ON spu.id = sku.spu_id
+                    WHERE spu.product_type IN (%s))
+                    """.formatted(placeholders), query.productTypeCodes().toArray());
+        }
         Long orderIdBySupplierNo = resolveOrderIdBySupplierOrderNo(query.supplierOrderNo());
         if (query.supplierOrderNo() != null && !query.supplierOrderNo().isBlank()) {
             if (orderIdBySupplierNo == null) {
@@ -995,9 +1010,11 @@ public class OrderViewQueryService {
             String productName, String buyerKeyword,
             String supplierOrderNo, String distributorOrderNo,
             LocalDateTime createFrom, LocalDateTime createTo,
-            Integer pageNo, Integer pageSize) {
+            Integer pageNo, Integer pageSize, List<String> productTypeCodes) {
 
         public OrderViewPageQuery {
+            productTypeCodes = productTypeCodes == null ? List.of() : productTypeCodes.stream()
+                    .filter(StringUtils::hasText).map(String::trim).distinct().toList();
             bizTypes = bizTypes == null ? List.of() : bizTypes;
             statuses = statuses == null ? List.of() : statuses;
             supplierNames = supplierNames == null ? List.of() : supplierNames;
@@ -1046,10 +1063,14 @@ public class OrderViewQueryService {
             @Schema(description = "平台终结原因码；仅失败详情返回可靠事实") String terminalReasonCode) {
     }
 
-    /** 前端商品行；资产字段仅在详情接口返回明文（TODO(安全)：过渡方案）。 */
+    /**
+     * 前端商品行；主图与订单名称快照独立，资产字段仅在详情接口返回明文（TODO(安全)：过渡方案）。
+     * 设计：docs/superpowers/specs/2026-09-23-order-frontend-alignment-and-routing-prd-model-design.md#331-平台订单详情商品主图。
+     */
     public record OrderItemView(
             @Schema(description = "平台SKU编码快照") String skuCode,
             @Schema(description = "平台SKU名称快照") String skuName,
+            @Schema(description = "SKU主图地址；仅平台订单详情填充，取当前平台SKU商品资料，未配置或SKU档案缺失时为空") String mainImageUrl,
             @Schema(description = "数量") Long qty,
             @Schema(description = "销售单价，单位为分") Long salePrice,
             @Schema(description = "分销单价，单位为分") Long distPrice,
@@ -1121,14 +1142,15 @@ public class OrderViewQueryService {
             @Schema(description = "尝试序号") Integer attemptNo,
             @Schema(description = "供应商名称") String supplierName,
             @Schema(description = "结果：SUCCESS/FAILED") String result,
-            @Schema(description = "尝试时间") LocalDateTime time,
+            @Schema(description = "尝试时间，Unix 毫秒时间戳", type = "integer", format = "int64") LocalDateTime time,
             @Schema(description = "供货单价，单位为分") Long supplyPrice,
             @Schema(description = "分配数量") Long assignQty,
             @Schema(description = "失败原因：API_TIMEOUT/SUPPLIER_REJECT/API_ERROR") String failReason,
             @Schema(description = "原始结果分类码") String remark,
-            @Schema(description = "旧请求字段，保留兼容") String request,
-            @Schema(description = "旧响应字段，保留兼容") String response,
-            @Schema(description = "实际外呼及原文可用状态") List<SupplierCallEvidenceService.CallSummary> calls) {
+            @Schema(description = "旧请求字段，固定为 null；使用 calls 中的 callId 按次查询原文", nullable = true) String request,
+            @Schema(description = "旧响应字段，固定为 null；使用 calls 中的 callId 按次查询原文", nullable = true) String response,
+            @Schema(description = "实际外呼摘要，不含原文。按开始时间、callId 升序；没有外呼记录时为空数组")
+            List<SupplierCallEvidenceService.CallSummary> calls) {
     }
 
     /** 内部资产聚合，避免列表路径触碰资产。 */

@@ -584,7 +584,7 @@ class ProductCatalogCommandServiceTest {
         givenUpdateWithOneOmittedSku();
         ProductCatalogCommandService.SaveSkuLine invalid = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
-                false, null, 1L, 10L, true, null, 2L, true,
+                false, null, 1L, 1L, true, null, 2L, true,
                 null);
 
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(invalid)))
@@ -599,7 +599,7 @@ class ProductCatalogCommandServiceTest {
         givenUpdateWithOneOmittedSku();
         ProductCatalogCommandService.SaveSkuLine invalid = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
-                false, null, 1L, 10L, true, "QUARTER", 2L, true,
+                false, null, 1L, 1L, true, "QUARTER", 2L, true,
                 null);
 
         assertThatThrownBy(() -> service.updateProduct(SPU_CODE, saveCommand(invalid)))
@@ -632,9 +632,17 @@ class ProductCatalogCommandServiceTest {
     /** 兼容编辑请求未携带四个新增字段时，必须保留原 SKU 限购配置。 */
     @Test
     void omittedPurchaseLimitFieldsPreserveExistingSkuConfiguration() {
-        givenUpdateWithOneOmittedSku();
+        givenUpdateWithOneOmittedSku(true);
+        PlatformSpuDO spu = spuMapper.selectByCodeForUpdate(SPU_CODE);
+        spu.setOrderLimitEnabled(null);
+        spu.setOrderLimitQuantity(null);
+        spu.setUserLimitEnabled(null);
+        spu.setUserLimitPeriod(null);
+        spu.setUserLimitQuantity(null);
+        var line = new ProductCatalogCommandService.SaveSkuLine("SKU_KEEP", "保留SKU",
+                FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L, 1L, null, null);
 
-        service.updateProduct(SPU_CODE, saveCommand());
+        service.updateProduct(SPU_CODE, saveCommand(line));
 
         ArgumentCaptor<PlatformSkuDO> captor = ArgumentCaptor.forClass(PlatformSkuDO.class);
         verify(skuMapper, atLeastOnce()).updateById(captor.capture());
@@ -644,13 +652,14 @@ class ProductCatalogCommandServiceTest {
                     assertThat(sku.getUserLimitPeriod()).isEqualTo("MONTH");
                     assertThat(sku.getUserLimitQuantity()).isEqualTo(2L);
                     assertThat(sku.getOrderLimitEnabled()).isTrue();
+                    assertThat(sku.getMaxQuantity()).isEqualTo(4L);
                 });
     }
 
     /** 显式关闭每人限购时，服务端必须把周期和数量规范化为空。 */
     @Test
     void disablingPersonalPurchaseLimitClearsPeriodAndQuantity() {
-        givenUpdateWithOneOmittedSku();
+        givenUpdateWithOneOmittedSku(true);
         ProductCatalogCommandService.SaveSkuLine disabled = new ProductCatalogCommandService.SaveSkuLine(
                 "SKU_KEEP", "保留SKU", FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L,
                 false, null, 1L, 10L, false, null, null, false,
@@ -743,6 +752,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -772,6 +782,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -802,6 +813,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -833,6 +845,7 @@ class ProductCatalogCommandServiceTest {
         omitted.setStatus(CatalogEntityStatus.DRAFT.getCode());
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.DRAFT.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -1096,10 +1109,16 @@ class ProductCatalogCommandServiceTest {
 
     /** 构造：SPU 下挂 keep 与 omitted 两个启用 SKU，更新请求只保留 keep。 */
     private PlatformSkuDO givenUpdateWithOneOmittedSku() {
+        return givenUpdateWithOneOmittedSku(false);
+    }
+
+    private PlatformSkuDO givenUpdateWithOneOmittedSku(boolean orderLimitEnabled) {
         LocalDateTime now = LocalDateTime.now();
         when(clock.now()).thenReturn(now);
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.CARD_CODE_SECRET.code())
+                .orderLimitEnabled(orderLimitEnabled).orderLimitQuantity(orderLimitEnabled ? 1L : null)
+                .userLimitEnabled(true).userLimitPeriod("MONTH").userLimitQuantity(2L)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
@@ -1113,7 +1132,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
                 .fulfillmentType(FulfillmentType.CARD_CODE_SECRET.code())
                 .userLimitEnabled(true).userLimitPeriod("MONTH").userLimitQuantity(2L)
-                .orderLimitEnabled(true)
+                .orderLimitEnabled(orderLimitEnabled).maxQuantity(orderLimitEnabled ? 4L : 10L)
                 .skuInventory(88L)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         PlatformSkuDO omitted = PlatformSkuDO.builder().id(11L).spuId(1L).skuCode("SKU_OMITTED")

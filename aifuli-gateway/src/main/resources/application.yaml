@@ -164,6 +164,11 @@ spring:
               predicates:
                 - Path=/callbacks/suppliers/renyue/{connectorVersionId}
                 - Method=POST
+            - id: supply-chain-sz-card-callback
+              uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"
+              predicates:
+                - Path=/callbacks/suppliers/sz-card/{connectorVersionId}
+                - Method=POST
             # 湖南通知要求冻结版本号和完整原始 JSON；不重写请求或包装响应。
             - id: supply-chain-hn-csw-callback
               uri: "${AIFULI_GATEWAY_SUPPLY_CHAIN_URI:grayLb://supply-chain-server}"

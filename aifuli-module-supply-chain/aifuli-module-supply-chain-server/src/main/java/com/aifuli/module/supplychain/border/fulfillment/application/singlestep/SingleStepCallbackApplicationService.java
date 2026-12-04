@@ -12,6 +12,7 @@ import com.aifuli.module.supplychain.supplieradapter.hncsw.HnCswCallbackParser;
 import com.aifuli.module.supplychain.supplieradapter.hncsw.HnCswSupplierAdapter;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueCallbackParser;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
+import com.aifuli.module.supplychain.supplieradapter.szcard.SzCardCallbackParser;
 import com.aifuli.module.supplychain.supplieradapter.metadata.PublishedConnectorConfigurationResolver;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -56,6 +57,14 @@ public class SingleStepCallbackApplicationService {
         var fields = RenyueCallbackParser.readForm(body);
         handle(authenticate(connectorVersionId, fields.get("StoreNo"), RenyueSupplierAdapter.TYPE, traceId,
                 (ticket, frozen) -> RenyueCallbackParser.parse(fields, ticket, frozen, clock.now())), traceId);
+    }
+
+    /** 年年卡路径固定关联原单版本，验签及 Inbox 提交顺序见详细设计 §6。 */
+    public void handleSzCard(Long connectorVersionId, java.io.InputStream body, String traceId) {
+        if (connectorVersionId == null || connectorVersionId <= 0) throw new SingleStepCallbackException(INVALID_CALLBACK);
+        var fields = SzCardCallbackParser.readJson(body);
+        handle(authenticate(connectorVersionId, fields.get("euserOrderNo"), SzCardCallbackParser.TYPE, traceId,
+                (ticket, frozen) -> SzCardCallbackParser.parse(fields, ticket, frozen, clock.now())), traceId);
     }
 
     /** 湖南只认已提交的同向终态；拒绝结论在原事务提交后交给 HTTP 层。设计见湖南详细设计 §5。 */

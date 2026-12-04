@@ -1043,6 +1043,26 @@ databaseChangeLog:
             splitStatements: true
             stripComments: false
   - changeSet:
+      id: 078-spu-purchase-limits
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 078-spu-purchase-limits.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+  - changeSet:
+      id: 078-promote-consistent-spu-purchase-limits
+      author: supply-chain
+      changes:
+        - sqlFile:
+            path: 078-promote-consistent-spu-purchase-limits.sql
+            relativeToChangelogFile: true
+            encoding: UTF-8
+            splitStatements: true
+            stripComments: false
+  - changeSet:
       id: 078-hn-csw-merchant-quota
       author: supply-chain
       changes:

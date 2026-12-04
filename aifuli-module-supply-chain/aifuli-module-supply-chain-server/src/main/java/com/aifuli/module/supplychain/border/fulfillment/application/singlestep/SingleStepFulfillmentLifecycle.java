@@ -236,6 +236,12 @@ public class SingleStepFulfillmentLifecycle {
             callbackInbox.reject(claim, Fact.SECURITY_CONFLICT, now);
             return SingleStepCallbackInbox.Result.REJECTED;
         }
+        // 年年卡签名覆盖卡密时，仅持久化观察摘要并冻结自动结算。设计 §5.3、§6。
+        if (fact.observation() == SingleStepSupplierFact.Observation.EXISTS_UNKNOWN) {
+            manual(locked, withExists(runtime, true), Fact.SECURITY_CONFLICT, now);
+            callbackInbox.succeed(claim, now);
+            return SingleStepCallbackInbox.Result.CONSUMED;
+        }
         var op = locked.operation();
         if (op.getStatus() == SupplierOrderOperationStatus.SUCCEEDED.getCode()
                 || op.getStatus() == SupplierOrderOperationStatus.FAILED.getCode()) {

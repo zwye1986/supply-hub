@@ -49,12 +49,15 @@
 | `orderNo` | String | 供应链总订单稳定业务编号，精确匹配 |
 | `buyerCode` | String | 受理时采购商业务编码快照，精确匹配 |
 | `supplierCode` | String | 尝试供应商业务编码，精确匹配 |
+| `orderType` | String | 可选，当前 SPU 商品类型业务编码（`typeCode`），精确匹配；不同于同名响应字段 |
 | `fulfillmentStatus` | 枚举名 | 见 §3.3 |
 | `createdFrom` | LocalDateTime | 尝试创建时间下界，包含 |
 | `createdTo` | LocalDateTime | 尝试创建时间上界，包含；早于 `createdFrom` 时拒绝 |
 | `pageNo/pageSize` | Integer | 默认 1/20，最大 100 |
 
 默认按 `created_at DESC, id DESC`。`orderNo` / `buyerCode` 先解析总表再 `IN order_id`；`supplierCode` 先解析 `sc_supplier` 再 `eq supplier_id`。解析不到对应档案时返回空页，不 404。
+
+商品类型 Tab（禅道 #251）从启用类型读取 `typeCode`，单选请求 `orderType`。分页前沿履约尝试 → 总单 → SKU → SPU 匹配当前商品档案，与其他条件取交集，仍按履约尝试计数。不传或仅空白不限制；无匹配编码或缺少关联商品不命中具体类型。档案改类后历史订单随当前商品归类，不新增快照或迁移。类型状态只影响 Tab 选项；响应的 `orderType` 仍是领域订单类型，`bizType` 不变。
 
 未知 `fulfillmentStatus` 在入口按 `ENUM_NOT_OPEN` 拒绝。时间逆序复用 `ORDER_QUERY_TIME_RANGE_INVALID`。
 

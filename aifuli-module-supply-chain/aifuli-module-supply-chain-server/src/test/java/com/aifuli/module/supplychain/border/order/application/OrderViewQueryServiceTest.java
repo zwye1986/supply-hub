@@ -15,9 +15,11 @@ import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus
 import com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderTypes;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerSkuPricingVersionDO;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSkuPricingVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.StandardPricingQuoteDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerSkuPricingVersionMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.ProjectSkuPricingVersionMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.StandardPricingQuoteMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
@@ -37,6 +39,7 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -59,6 +62,7 @@ class OrderViewQueryServiceTest {
     @Mock StandardPricingQuoteMapper quotes;
     @Mock ProjectSkuPricingVersionMapper projectVersions;
     @Mock BuyerSkuPricingVersionMapper buyerVersions;
+    @Mock PlatformSkuMapper skus;
     @Mock SupplierOfferMapper offers;
     @InjectMocks OrderViewQueryService service;
 
@@ -75,7 +79,7 @@ class OrderViewQueryServiceTest {
 
         var page = service.page(new OrderViewQueryService.OrderViewPageQuery(
                 null, null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, 1, 20));
+                null, null, null, null, null, null, 1, 20, null));
         JsonNode rows = json.valueToTree(page.getList());
 
         assertThat(rows.get(0).path("distributorOrderNo").textValue()).isEqualTo("BUYER_A");
@@ -106,6 +110,46 @@ class OrderViewQueryServiceTest {
                     .isEqualTo("BO_ATTEMPT_A");
             assertThat(result.path("projectPayAmount").longValue()).isEqualTo(2250L);
             assertThat(result.path("distributorPayAmount").longValue()).isEqualTo(2250L);
+        }
+    }
+
+    @Test
+    void onlyPlatformDetailReturnsTheOrdersCurrentSkuImageWhileKeepingItsNameSnapshot() {
+        var order = order(1L, "PLATFORM_A", "BUYER_A");
+        order.setPlatformSkuId(101L);
+        order.setSkuNameSnapshot("下单时的商品名");
+        when(orders.selectByOrderNo("PLATFORM_A")).thenReturn(order);
+        when(orders.selectById(1L)).thenReturn(order);
+        when(attempts.selectOne(any(Wrapper.class))).thenReturn(attempt());
+        when(orders.selectPage(any(PageParam.class), any(Wrapper.class)))
+                .thenReturn(new PageResult<>(List.of(order), 1L));
+        when(skus.selectBatchIds(Set.of(101L))).thenReturn(List.of(PlatformSkuDO.builder().id(101L)
+                .skuName("当前商品名").mainImageUrl("https://example.com/sku-main.png").build()));
+
+        JsonNode platform = json.valueToTree(service.get("PLATFORM_A", "PLATFORM", 9001L));
+        assertThat(platform.at("/items/0/mainImageUrl").textValue()).isEqualTo("https://example.com/sku-main.png");
+        assertThat(platform.at("/items/0/skuName").textValue()).isEqualTo("下单时的商品名");
+
+        JsonNode supplier = json.valueToTree(service.get("BO_ATTEMPT_A", "SUPPLIER", 9001L));
+        var page = service.page(new OrderViewQueryService.OrderViewPageQuery(
+                null, null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, 1, 20, null));
+        JsonNode pageRows = json.valueToTree(page.getList());
+        assertThat(supplier.at("/items/0/mainImageUrl").isNull()).isTrue();
+        assertThat(pageRows.at("/0/items/0/mainImageUrl").isNull()).isTrue();
+    }
+
+    @Test
+    void platformDetailReturnsNullImageWhenSkuIsMissingOrHasNoImage() {
+        var order = order(1L, "PLATFORM_A", "BUYER_A");
+        order.setPlatformSkuId(101L);
+        when(orders.selectByOrderNo("PLATFORM_A")).thenReturn(order);
+        when(skus.selectBatchIds(Set.of(101L))).thenReturn(List.of(),
+                List.of(PlatformSkuDO.builder().id(101L).build()));
+
+        for (int i = 0; i < 2; i++) {
+            JsonNode result = json.valueToTree(service.get("PLATFORM_A", "PLATFORM", 9001L));
+            assertThat(result.at("/items/0/mainImageUrl").isNull()).isTrue();
         }
     }
 

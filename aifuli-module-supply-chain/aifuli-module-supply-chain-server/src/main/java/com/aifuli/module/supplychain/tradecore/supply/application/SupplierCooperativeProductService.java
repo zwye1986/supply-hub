@@ -632,6 +632,7 @@ public class SupplierCooperativeProductService {
                 scope == null ? null : scope.getProductClassification(),
                 resolveSuggestPriceCents(offer.getPlatformSkuId()),
                 suggestedPrice == null ? null : suggestedPrice.amountCents(),
+                sku == null ? null : sku.getMarketPrice(),
                 offer.getPriceMode(),
                 offer.getDraftUnitPrice(),
                 offer.getDiscountBp(),
@@ -728,6 +729,7 @@ public class SupplierCooperativeProductService {
     /**
      * 合作商品列表行。金额单位 CNY 分；status 为枚举名。销售建议价取统一解析入口当前有效金额，旧suggestPriceCents保留L1原义。
      * 价格口径见 docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md#3-后端响应与兼容契约。
+     * 市场价仅用于展示，见 {@code docs/superpowers/specs/2026-09-02-supply-chain-admin-frontend-api-design.md#合作商品列表市场价禅道-245}。
      * 设计见 {@code docs/superpowers/specs/2026-10-03-supplier-offer-publication-admin-design.md#67-listoffers-投影扩展m1-沿用--i-b}。
      */
     public record OfferListItem(
@@ -741,6 +743,7 @@ public class SupplierCooperativeProductService {
             @Schema(description = "商品分类封闭枚举名") String productClassification,
             @Schema(description = "L1 B端结算单价，CNY分，允许0") Long suggestPriceCents,
             @Schema(description = "当前有效销售建议价，单位CNY分；供应价规则待计算或失败时为空", nullable = true) Long suggestedSalePriceCents,
+            @Schema(description = "市场划线价/吊牌价，单位为分；平台 SKU 缺失时为空，0 为有效值", nullable = true) Long marketPriceCents,
             @Schema(description = "供应价模式（字典supply_chain_offer_price_mode）：FIXED固定值，REALTIME实时更新，DISCOUNT按供货折扣") String priceMode,
             @Schema(description = "当前商业供应价，CNY分；REALTIME为空") Long unitPriceCents,
             @Schema(description = "折扣基点，10000=100%") Integer discountBp,

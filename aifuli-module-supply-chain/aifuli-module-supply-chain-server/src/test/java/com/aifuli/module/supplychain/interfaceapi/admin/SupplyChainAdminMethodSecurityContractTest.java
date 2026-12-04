@@ -525,7 +525,7 @@ class SupplyChainAdminMethodSecurityContractTest {
                 null, null, 1, 20);
         orderController.get("SC_1");
         orderController.getRoutingRecords("SC_1");
-        supplierOrderController.page(null, null, null, null, null, null, null, 1, 20);
+        supplierOrderController.page(null, null, null, null, null, null, null, null, 1, 20);
         supplierOrderController.get("BO_1");
     }
 

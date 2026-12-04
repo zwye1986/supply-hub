@@ -44,6 +44,7 @@ public final class ApiAccessLogPathUtils {
      * 设计见 docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准。
      */
     public static final String RENYUE_CALLBACK_PATH = "/callbacks/suppliers/renyue";
+    public static final String SZ_CARD_CALLBACK_PATH = "/callbacks/suppliers/sz-card";
 
     /** 湖南回调 JSON 中的签名与扩展字段不可进入正文日志；不影响真实路由。 */
     public static final String HN_CSW_CALLBACK_PATH = "/callbacks/suppliers/hn-csw";
@@ -183,11 +184,12 @@ public final class ApiAccessLogPathUtils {
         if (requestUri == null) { return false; }
         String path = stripLeadingContextPath(requestUri, contextPath);
         return matchesHuashengCallbackPath(path) || RENYUE_CALLBACK_PATH.equals(path)
-                || path.startsWith(RENYUE_CALLBACK_PATH + "/") || HN_CSW_CALLBACK_PATH.equals(path)
+                || path.startsWith(RENYUE_CALLBACK_PATH + "/") || SZ_CARD_CALLBACK_PATH.equals(path)
+                || path.startsWith(SZ_CARD_CALLBACK_PATH + "/") || HN_CSW_CALLBACK_PATH.equals(path)
                 || path.startsWith(HN_CSW_CALLBACK_PATH + "/");
     }
 
-    /** 仁跃版本尾段一律隐藏；华昇沿用原安全 URL 规则，不改变其既有日志与 HTTP 语义。 */
+    /** 单步供应商回调的版本尾段一律隐藏；华昇沿用原安全 URL 规则。 */
     public static String safeSupplierCallbackUrl(String requestUri, String contextPath) {
         if (isHuashengCallbackPath(requestUri, contextPath)) {
             return safeHuashengCallbackUrl(requestUri, contextPath);
@@ -195,6 +197,8 @@ public final class ApiAccessLogPathUtils {
         String path = requestUri == null ? null : stripLeadingContextPath(requestUri, contextPath);
         if (HN_CSW_CALLBACK_PATH.equals(path)) return HN_CSW_CALLBACK_PATH;
         if (path != null && path.startsWith(HN_CSW_CALLBACK_PATH + "/")) return HN_CSW_CALLBACK_PATH + "/[version]";
+        if (SZ_CARD_CALLBACK_PATH.equals(path)) return SZ_CARD_CALLBACK_PATH;
+        if (path != null && path.startsWith(SZ_CARD_CALLBACK_PATH + "/")) return SZ_CARD_CALLBACK_PATH + "/[version]";
         return RENYUE_CALLBACK_PATH.equals(path) ? RENYUE_CALLBACK_PATH : RENYUE_CALLBACK_PATH + "/[version]";
     }
 

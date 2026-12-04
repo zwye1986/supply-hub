@@ -83,6 +83,7 @@ public class ConnectorValidationService {
             com.aifuli.module.supplychain.border.fulfillment.application.singlestep.HnCswCallbackUrl.validatePath(version.getCallbackPath(), version.getId());
         }
         endpointPolicy.validate(version.getBaseUrl());
+        metadata.validateCallbackPath(version.getId(), version.getCallbackPath());
         validateLimits(version);
 
         credentialBindingValidator.verify(metadata, connector.getSupplierId(), version, false);

@@ -1,6 +1,7 @@
 package com.aifuli.module.supplychain.infrastructure.audit;
 
 import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,6 +27,8 @@ public class SupplierCallEvidenceService {
 
     private static final int PURGE_BATCH_SIZE = 500;
     private static final ZoneId DATABASE_ZONE = ZoneId.of("Asia/Shanghai");
+    private static final String PAYLOAD_STATUS_DESCRIPTION = "AVAILABLE：可读取；EMPTY：空正文；ABSENT：没有正文；"
+            + "EXPIRED：已过期；OVER_LIMIT：超限；DEADLINE：读取超时；READ_FAILED：读取失败。";
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate auditTransaction;
@@ -142,9 +145,18 @@ public class SupplierCallEvidenceService {
                 row.getString("result_code"), row.getString("request_status"), row.getString("response_status")), orderId);
     }
 
-    public record CallSummary(String callId, String attemptRef, String action, LocalDateTime startedAt,
-                              Long elapsedMs, Integer httpStatus, String resultCode, String requestStatus,
-                              String responseStatus) {
+    @Schema(description = "单次真实供应商外呼的摘要，不含请求或响应原文")
+    public record CallSummary(
+            @Schema(description = "外呼唯一编号；与当前中台订单号共同作为原文接口的路径参数") String callId,
+            @Schema(description = "该调用所属的供应商子单号，不是原文接口的 orderNo") String attemptRef,
+            @Schema(description = "供应商外呼动作，取值因适配器而异", example = "PLACE") String action,
+            @Schema(description = "调用开始时间，Unix 毫秒时间戳", type = "integer", format = "int64") LocalDateTime startedAt,
+            @Schema(description = "耗时，单位为毫秒；终态未记录时为空", nullable = true) Long elapsedMs,
+            @Schema(description = "实际收到的 HTTP 状态码；未记录时为空", nullable = true) Integer httpStatus,
+            @Schema(description = "外呼结果分类；未记录终态时为空。RECEIVED 表示收到响应，不代表供应商履约成功", nullable = true)
+            String resultCode,
+            @Schema(description = "请求原文状态；未记录该侧时为空。" + PAYLOAD_STATUS_DESCRIPTION, nullable = true) String requestStatus,
+            @Schema(description = "响应原文状态；未记录该侧时为空。" + PAYLOAD_STATUS_DESCRIPTION, nullable = true) String responseStatus) {
     }
 
     /** 仅在订单授权完成后调用。到期载荷即使尚未清理也不可读取。 */
@@ -166,7 +178,16 @@ public class SupplierCallEvidenceService {
     }
 
     /** bytes 在 JSON 中编码为 Base64，保留非文本和原始编码。 */
-    public record PayloadView(String direction, String status, String mediaType, String charset, byte[] bytes) {
+    @Schema(description = "单次外呼的一个方向的载荷，仅在授权查询原文时返回")
+    public record PayloadView(
+            @Schema(description = "载荷方向：REQUEST 为请求，RESPONSE 为响应", allowableValues = {"REQUEST", "RESPONSE"}) String direction,
+            @Schema(description = "本次查询时的原文状态。" + PAYLOAD_STATUS_DESCRIPTION,
+                    allowableValues = {"AVAILABLE", "EMPTY", "ABSENT", "EXPIRED", "OVER_LIMIT", "DEADLINE", "READ_FAILED"}) String status,
+            @Schema(description = "正文媒体类型；未记录时为空", example = "text/plain", nullable = true) String mediaType,
+            @Schema(description = "正文字符集，用于将 Base64 解码后的字节转换为文本；未记录时为空", example = "UTF-8", nullable = true)
+            String charset,
+            @Schema(description = "Base64 编码的原始字节，仅 AVAILABLE 时有值；不是 JSON 对象",
+                    type = "string", format = "byte", nullable = true, example = "ZGVtby1yZXF1ZXN0") byte[] bytes) {
     }
 
     private void savePayload(Call call, Direction direction, Body body, LocalDateTime capturedAt) {

@@ -76,6 +76,7 @@ import com.aifuli.module.supplychain.border.fulfillment.application.singlestep.H
 import com.aifuli.module.supplychain.border.fulfillment.application.singlestep.SingleStepCheckpointCodec;
 import com.aifuli.module.supplychain.border.fulfillment.application.singlestep.RenyueCallbackUrl;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
+import com.aifuli.module.supplychain.supplieradapter.metadata.SzCardEquityV1Metadata;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentTargetFields;
 import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentTimerTaskTypes;
@@ -850,10 +851,11 @@ public class FulfillmentAcceptanceLifecycle {
             throw new IllegalStateException("单步骤原供给内容与路由不一致");
         }
         String base = callbacks.getPublicCallbackBaseUrl();
-        // 仁跃与湖南在冻结前展开实际版本ID，发送/恢复阶段只读取冻结值。
+        // 仁跃、年年卡和湖南在冻结前展开实际版本 ID，发送和恢复只读取冻结值。
         // 设计：docs/superpowers/specs/2026-10-23-renyue-independent-callback-routing-design.md#33-冻结和原单恢复。
         String callback = switch (config.adapterType()) {
             case RenyueSupplierAdapter.TYPE -> RenyueCallbackUrl.generate(base, config.callbackPath(), bOrder.getConnectorVersionId());
+            case SzCardEquityV1Metadata.TYPE -> RenyueCallbackUrl.generateSzCard(base, config.callbackPath(), bOrder.getConnectorVersionId());
             case SingleStepCheckpoint.HN_CSW_ADAPTER_TYPE -> HnCswCallbackUrl.generate(base, config.callbackPath(), bOrder.getConnectorVersionId());
             default -> (base.endsWith("/") ? base.substring(0, base.length() - 1) : base)
                     + (config.callbackPath().startsWith("/") ? config.callbackPath() : "/" + config.callbackPath());

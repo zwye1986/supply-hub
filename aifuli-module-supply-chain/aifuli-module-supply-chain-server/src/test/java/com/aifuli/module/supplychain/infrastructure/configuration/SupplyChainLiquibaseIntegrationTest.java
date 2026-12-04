@@ -197,7 +197,9 @@ class SupplyChainLiquibaseIntegrationTest {
                         "sc_fulfillment_case_action.resolution_source",
                         "sc_fulfillment_case_action.resolution_snapshot_schema_version",
                         "sc_fulfillment_case_action.resolution_snapshot_json",
-                        "sc_fulfillment_case_action.completed_at")
+                        "sc_fulfillment_case_action.completed_at",
+                        "sc_platform_spu.order_limit_enabled", "sc_platform_spu.order_limit_quantity",
+                        "sc_platform_spu.user_limit_enabled", "sc_platform_spu.user_limit_period", "sc_platform_spu.user_limit_quantity")
                 .doesNotContain("sc_standard_pricing_quote.buyer_user_id",
                         "sc_fulfillment_acceptance_receipt.buyer_user_id",
                         "sc_fulfillment_asset.buyer_user_id");
@@ -208,8 +210,8 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 按完整 ID 统计，包含项目类型表及存量回填两个变更集。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(86L);
+        // 按完整 ID 统计，包含 SPU 限购列与一致规则回填两个变更集。
+        assertThat(firstStartup.changeSetCount()).isEqualTo(88L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",

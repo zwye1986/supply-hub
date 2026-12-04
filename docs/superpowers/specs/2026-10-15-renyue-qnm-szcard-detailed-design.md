@@ -376,6 +376,8 @@ AgreedPrice只能精确分报价；例如884分传8.84，不自行将8.845元舍
 
 ### 5.3 SZ_CARD_EQUITY_V1
 
+2026-11-30 直连口径确认：中台独立使用冻结的商户、单槽 md5Key、HTTPS 供应商地址、客户单号和版本回调地址。创建受理时保存供应商 orderNo。查单响应本身无签名，仅在该原单的 HTTPS 查询且响应 orderNo 与已绑定号精确相同时采信查询终态；缺号或冲突转人工核实。单次查无单不释放资金。运营发布和真实充值须另行执行。
+
 JSON POST`/api/apiCharge`、`/api/queryOrder`，Content-Type为application/json;charset=utf-8。创建字段accountNo←冻结目标、buyNum="1"、euserId←merchantAccount、euserOrderNo←billno、productCode←externalSkuCode、timestamp←毫秒字符串、callbackUrl←冻结URL、sign。查询仅euserId/euserOrderNo/timestamp/sign。
 
 签名去sign及约定空值，按字段名排序**仅拼接值**，末尾md5Key，UTF-8 MD5小写；保留原值，不自行trim/casefold。String类型固定，拒绝JSON重复键；不把k=v工具用于该协议。
