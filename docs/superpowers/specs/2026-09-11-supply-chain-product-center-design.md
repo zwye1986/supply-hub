@@ -475,7 +475,7 @@ ALTER TABLE sc_platform_sku
 
 ### 3.5 SKU 限购计算、并发与释放规则
 
-1. 限购只读取平台 SKU 当前配置，不复制到 SPU。每人限购关闭时不统计历史订单；开启时以供应链数据库
+1. 标准履约仍读取平台 SKU 当前配置，不读取 SPU 配置。每人限购关闭时不统计历史订单；开启时以供应链数据库
    `Asia/Shanghai` 当前时间确定自然日、ISO 自然周（周一开始）、自然月、自然年或终身窗口。
 2. 用户标识继续使用标准履约契约中的 `buyerUserId`。Facade 在进入幂等指纹、订单落库和限购统计前统一
    规范化为中国大陆 11 位手机号，接受裸号码、`+86`、`0086` 前缀及首尾空白，非法号码拒绝受理；调用方
@@ -543,7 +543,7 @@ ALTER TABLE sc_platform_sku
 #### 4.1.2 SPU 详情查询：`GET /supply-chain/products/spus/{spuCode}`
 * **权限**：使用 `SupplyChainAdminPermissions.PRODUCT_QUERY_EXPRESSION`。
 * **响应**：`CommonResult<SpuDetailVO>`
-  * SPU 完整信息：编码、名称、副标题、品牌内部主键（`brandId`）、品牌业务编码（`brandCode`）、品牌名称（`brandName`）、主分类、辅助分类列表、三码、封面图、轮播图列表、图文详情、配送模式、履约方式（`fulfillmentType` 与 `fulfillmentTypeDisplay`）、起购/限购、状态、以及从首个 SKU 投影的每人/每订单/绑定手机号限购（d35）。
+  * SPU 完整信息：编码、名称、副标题、品牌内部主键（`brandId`）、品牌业务编码（`brandCode`）、品牌名称（`brandName`）、主分类、辅助分类列表、三码、封面图、轮播图列表、图文详情、配送模式、履约方式（`fulfillmentType` 与 `fulfillmentTypeDisplay`）、通用数量区间及状态。每人/每单限购及待确认标志见 §4.1.13；只有独立的绑定手机号限购仍兼容投影首个 SKU。
   * `status` 等数据字典码 JSON 必须是字符串（d36），例如草稿 `"0"`、启用 `"10"`、停用 `"20"`。
   * `skus: List<SkuDetailVO>`：挂载的每个 SKU 详情（编码、名称、主图、详情图、描述、履约模式、面值、市场价、销售建议价与规则、税务展示、起购/限购、每人/每订单/绑定手机号限购、SKU库存数量、有效可售状态、只读 schema 配置等）。SKU `status` 同样返回字符串。主图/详情图除 `mainImageUrl`/`detailImageUrls` 外，必须再输出同值别名 `picUrl`/`detailPics`（d35），供管理端编辑表单按提交字段回填。`skuInventory` 回显 `sc_platform_sku.sku_inventory`（d38）。
   * **供应商补齐（2026-11-04，禅道164）**：每个 SKU 增加只读 `suppliers: List<SupplierSimpleInfo>`，元素仅含 `supplierCode`、`supplierName`，复用 §4.1.9 列表模型和展示口径：仅关联该 SKU 的未退役 Offer，且供应商状态为 `ACTIVE`。暂停但未退役的 Offer 仍可证明合作关系，不要求已有有效供货价或已发布履约版本；退役 Offer、暂停/黑名单/归档供应商不展示。没有符合条件的关联时显式返回 `[]`，不省略字段、不返回 `null`，不同 SKU 的关联不可混合。
@@ -579,7 +579,7 @@ ALTER TABLE sc_platform_sku
   * `minQuantity` (Long, 默认 1)
   * `maxQuantity` (Long, 默认 9999999)
   * `status` (JSON 字符串，默认 `"10"`)：`"0"` 草稿、`"10"` 启用、`"20"` 停用；库内仍为 Short
-  * `userLimitEnabled` / `userLimitPeriod` / `userLimitQuantity` / `orderLimitEnabled` / `phoneBindLimitEnabled` / `phoneBindLimitPeriod` / `phoneBindLimitQuantity`（可选）：SPU 根级限购。SKU 未显式提交对应字段时继承到每个 SKU；绑定手机号限购开启且未传周期时继承 `userLimitPeriod`（d35）
+  * SPU 每单、每人限购字段及旧请求兼容见 §4.1.13；独立的 `phoneBindLimit*` 仍按原 SKU 规则处理，开启且未传周期时兼容继承 `userLimitPeriod`（d35）。
   * `skus` (List<SkuItemSaveReqVO>, 必填且非空):
     * `skuCode` (String, 可选，未传时由系统按 SPU 父段和三位子流水生成，例如 `SKU_001_001`；手填须匹配所属 SPU)
     * `skuName` (String, 必填)
@@ -800,11 +800,12 @@ system-server 通过追加变更集 `006-product-list-filter-dictionaries` 写�
 
 #### 4.1.13 SKU 限购保存、回显与标准履约校验
 
-* SKU 保存项新增 `userLimitEnabled`、`userLimitPeriod`、`userLimitQuantity`、`orderLimitEnabled`、
-  `phoneBindLimitEnabled`、`phoneBindLimitPeriod`、`phoneBindLimitQuantity`；
-  `maxQuantity` 在 `orderLimitEnabled=true` 时作为每订单购买数量上限。详情接口回显相同字段。
-* 禅道 #241：复合新增、编辑商品时，SKU 每订单限购使用原有 `orderLimitEnabled`（SKU 优先，未传时继承 SPU 根级开关）和 `skus[].maxQuantity`，不是根级 `maxQuantity`，也不复用 `phoneBindLimit*`。本期标准履约只支持一单一件，开启时未传上限默认 1；显式提交大于 1 返回业务码 `1050001208` 和 `msg="当前未开放一个订单购买多个商品"`，不提交任何商品变更。显式关闭时 `maxQuantity` 继续采用通用数量区间规则。编辑已开启的 SKU 时，开关和上限都未提交则保留存量上限，不迁移历史配置；只提交上限时仍按存量开关校验。每人限购周期及数量独立处理，不参与每订单限购判断。
-* Swagger 对接说明与运行契约保持一致：复合 POST/PUT 保留完整示例（d32），另提供只开启每单限购、不提交 `phoneBindLimit*` 的可联调请求示例，并在 HTTP 200 下区分成功与业务拒绝示例，保留成功返回类型。详情 GET 指引按 `data.skus[]` 回显；根级限购标识仅取首个 SKU，不能覆盖其他 SKU 的原值。请求与详情字段说明注明开关优先级、数量位置及历史兼容，不变更请求结构、业务逻辑或权限。
+禅道 #241 只调整管理端商品新增、编辑与详情回显，替代 d35 中每单/每人配置的旧保存和回显口径。商品保存继续维护请求内 SKU 的既有兼容配置，新规格继承已确定的 SPU 开关。图片别名和独立绑定手机号规则不变，不改变订单接口、履约校验、受理锁或以 SKU 为维度的额度统计。
+
+* 禅道 #241：保留复合新增 POST、编辑 PUT 和详情 GET。两个表单开关在 SPU 根级读写，每单用 `orderLimitEnabled` / `orderLimitQuantity`，每人用 `userLimitEnabled` / `userLimitPeriod` / `userLimitQuantity`。SPU 的 `maxQuantity` 仍是通用数量字段。每单开启未传数量默认 1，超 1 整单拒绝，返回 `1050001208` 和 `msg="当前未开放一个订单购买多个商品"`；显式关闭忽略数量，编辑省略开关保留原设置。新写法不使用 `phoneBindLimit*`。
+* 根级显式开关优先于旧 SKU 配置。未传 `orderLimitQuantity` 的旧请求仍校验每单开启时的旧 `skus[].maxQuantity`；显式传根级 `orderLimitQuantity` 且开启时，以根级数量写入请求内 SKU 的兼容上限。关闭时 `skus[].maxQuantity` 保持原通用数量语义。未提交根级规则时，显式旧 SKU 限购值一致才可归一为 SPU 规则（旧请求省略的行不表达新规则）；新建/已归一商品上的不一致旧请求拒绝。详情使用根级权威规则，不从首个 SKU 推断；兼容 SKU 字段继续回显 SKU 自身值。
+* Liquibase 仅将未归档 SKU 一致且合法的值回填到 SPU 商品配置，两项分别判定：关闭忽略残留，启用的每单数量必须为 1，启用的每人周期及数量必须有效。未归档 SPU 没有可用规格时关闭；历史有差异或非法规则时对应根级布尔值为空并用 `orderLimitReviewRequired` / `userLimitReviewRequired` 标为待确认，SKU 详情保留历史值供运营核对。旧前端把空开关强制转成 `false`，因此普通保存不覆盖待确认项的原开关、周期或上限；运营确认时同时提交 `confirmPurchaseLimits: true` 与对应根级布尔值（开启时同时传适用参数），未提交根级开关的另一项保持待确认。不改写历史订单，也不把手机号规则迁成每单。发版时先停旧版本目录写入，再执行增量并切换到新写入逻辑，避免回填后旧进程只更新 SKU。
+* Swagger 的三个操作须说明根级字段、回显、旧字段迁移、待确认处理与原有 `1050001208` 业务响应；权限和成功返回类型不变。
 * `userLimitPeriod` 与 `phoneBindLimitPeriod` 仅允许 `LIFETIME`、`YEAR`、`MONTH`、`WEEK`、`DAY`。
   每人限购或绑定手机号限购开启时，各自的周期和正整数上限必填；关闭时忽略请求中残留的周期/数量并规范化为空（d37）。绑定手机号限购
   仅允许 `DIRECT_RECHARGE` 与 `ACCOUNT_BOUND_BENEFIT`。存量未携带新字段的编辑请求保留原配置，避免兼容

@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableField;
@@ -57,6 +58,19 @@ public class PlatformSpuDO {
     private Long minQuantity;
     /** SPU默认单次最高限购量 */
     private Long maxQuantity;
+    /** SPU每单限购开关，NULL表示历史规则待确认。 */
+    private Boolean orderLimitEnabled;
+    /** SPU每单限购数量。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long orderLimitQuantity;
+    /** SPU每人限购开关，NULL表示历史规则待确认。 */
+    private Boolean userLimitEnabled;
+    /** SPU每人限购周期。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String userLimitPeriod;
+    /** SPU每人每周期限购数量。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long userLimitQuantity;
     @Version
     private Long version;
     private Long createdBy;

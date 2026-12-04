@@ -633,6 +633,12 @@ class ProductCatalogCommandServiceTest {
     @Test
     void omittedPurchaseLimitFieldsPreserveExistingSkuConfiguration() {
         givenUpdateWithOneOmittedSku(true);
+        PlatformSpuDO spu = spuMapper.selectByCodeForUpdate(SPU_CODE);
+        spu.setOrderLimitEnabled(null);
+        spu.setOrderLimitQuantity(null);
+        spu.setUserLimitEnabled(null);
+        spu.setUserLimitPeriod(null);
+        spu.setUserLimitQuantity(null);
         var line = new ProductCatalogCommandService.SaveSkuLine("SKU_KEEP", "保留SKU",
                 FulfillmentType.CARD_CODE_SECRET.code(), 100L, 0L, 0L, 1L, null, null);
 
@@ -746,6 +752,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -775,6 +782,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -805,6 +813,7 @@ class ProductCatalogCommandServiceTest {
         PlatformSkuDO omitted = givenUpdateWithOneOmittedSku();
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -836,6 +845,7 @@ class ProductCatalogCommandServiceTest {
         omitted.setStatus(CatalogEntityStatus.DRAFT.getCode());
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.DIRECT_RECHARGE.code())
+                .orderLimitEnabled(false).userLimitEnabled(false)
                 .status(CatalogEntityStatus.DRAFT.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         PlatformSkuDO keep = PlatformSkuDO.builder().id(10L).spuId(1L).skuCode("SKU_KEEP")
@@ -1107,6 +1117,8 @@ class ProductCatalogCommandServiceTest {
         when(clock.now()).thenReturn(now);
         PlatformSpuDO spu = PlatformSpuDO.builder().id(1L).spuCode(SPU_CODE)
                 .fulfillmentType(FulfillmentType.CARD_CODE_SECRET.code())
+                .orderLimitEnabled(orderLimitEnabled).orderLimitQuantity(orderLimitEnabled ? 1L : null)
+                .userLimitEnabled(true).userLimitPeriod("MONTH").userLimitQuantity(2L)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build();
         when(spuMapper.selectByCodeForUpdate(SPU_CODE)).thenReturn(spu);
         when(spuMapper.updateById(any(PlatformSpuDO.class))).thenReturn(1);
