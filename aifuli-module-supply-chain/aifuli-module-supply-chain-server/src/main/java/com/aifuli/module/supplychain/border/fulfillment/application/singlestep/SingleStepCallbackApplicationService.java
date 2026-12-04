@@ -8,6 +8,8 @@ import com.aifuli.module.supplychain.border.fulfillment.domain.*;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.SingleStepCheckpoint;
 import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapper;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
+import com.aifuli.module.supplychain.supplieradapter.hncsw.HnCswCallbackParser;
+import com.aifuli.module.supplychain.supplieradapter.hncsw.HnCswSupplierAdapter;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueCallbackParser;
 import com.aifuli.module.supplychain.supplieradapter.renyue.RenyueSupplierAdapter;
 import com.aifuli.module.supplychain.supplieradapter.szcard.SzCardCallbackParser;
@@ -22,7 +24,7 @@ import java.util.HexFormat;
 import static com.aifuli.module.supplychain.border.fulfillment.domain.SingleStepCallbackException.Code.*;
 
 /**
- * 单步回调事务外编排：仁跃原始报文经冻结原单材料认证，再委派认证后事实的Inbox/资金核心。
+ * 单步回调事务外编排：各协议使用冻结原单材料独立认证，再委派共享的Inbox/资金核心。
  * 不认领外呼、不占查询预算；成功保护与结果分别提交，HTTP边界只能在本入口正常返回后ACK。
  * 设计：docs/superpowers/specs/2026-10-15-renyue-qnm-szcard-detailed-design.md#513-临时本地认证与http闭环合同2026-10-18用户批准
  * 与同文档§7.7「T04回调公共核心切片」。
@@ -53,17 +55,27 @@ public class SingleStepCallbackApplicationService {
     public void handleRenyue(Long connectorVersionId, java.io.InputStream body, String traceId) {
         if (connectorVersionId == null || connectorVersionId <= 0) throw new SingleStepCallbackException(INVALID_CALLBACK);
         var fields = RenyueCallbackParser.readForm(body);
-        handleOriginal(connectorVersionId, fields.get("StoreNo"), RenyueSupplierAdapter.TYPE, fields, traceId);
+        handle(authenticate(connectorVersionId, fields.get("StoreNo"), RenyueSupplierAdapter.TYPE, traceId,
+                (ticket, frozen) -> RenyueCallbackParser.parse(fields, ticket, frozen, clock.now())), traceId);
     }
 
     /** 年年卡路径固定关联原单版本，验签及 Inbox 提交顺序见详细设计 §6。 */
     public void handleSzCard(Long connectorVersionId, java.io.InputStream body, String traceId) {
         if (connectorVersionId == null || connectorVersionId <= 0) throw new SingleStepCallbackException(INVALID_CALLBACK);
         var fields = SzCardCallbackParser.readJson(body);
-        handleOriginal(connectorVersionId, fields.get("euserOrderNo"), SzCardCallbackParser.TYPE, fields, traceId);
+        handle(authenticate(connectorVersionId, fields.get("euserOrderNo"), SzCardCallbackParser.TYPE, traceId,
+                (ticket, frozen) -> SzCardCallbackParser.parse(fields, ticket, frozen, clock.now())), traceId);
     }
 
-    private void handleOriginal(Long connectorVersionId, String billno, String adapterType, java.util.Map<String, String> fields, String traceId) {
+    /** 湖南只认已提交的同向终态；拒绝结论在原事务提交后交给 HTTP 层。设计见湖南详细设计 §5。 */
+    public SingleStepCallbackInbox.Result handleHnCsw(long connectorVersionId, java.io.InputStream body, String traceId) throws java.io.IOException {
+        var fields = HnCswCallbackParser.read(body);
+        return handle(authenticate(connectorVersionId, fields.get("agt_sn").textValue(), HnCswSupplierAdapter.TYPE, traceId,
+                (ticket, frozen) -> HnCswCallbackParser.parse(fields, ticket, frozen, clock.now())), traceId);
+    }
+
+    private SingleStepSupplierFact authenticate(long connectorVersionId, String billno, String adapterType, String traceId,
+            java.util.function.BiFunction<OperationTicket, SingleStepCheckpoint, SingleStepSupplierFact> parser) {
         var candidates = bOrders.selectList(new LambdaQueryWrapper<BOrderDO>()
                 .eq(BOrderDO::getConnectorVersionId, connectorVersionId).eq(BOrderDO::getBillno, billno).last("LIMIT 2"));
         if (candidates.size() != 1) throw new SingleStepCallbackException(CALLBACK_NOT_FOUND);
@@ -86,13 +98,12 @@ public class SingleStepCallbackApplicationService {
                     bo.getSupplierId(), connectorVersionId, bo.getOfferVersionId(), HexFormat.of().formatHex(op.getConfigDigest()));
             var frozen = codec.decrypt(new SingleStepCheckpointCodec.Stored(op.getCheckpointSchemaVersion(),
                     op.getCheckpointKeyVersion(), op.getCheckpointCiphertext()), binding);
-            handle(SzCardCallbackParser.TYPE.equals(adapterType) ? SzCardCallbackParser.parse(fields, ticket, frozen, clock.now())
-                    : RenyueCallbackParser.parse(fields, ticket, frozen, clock.now()), traceId);
+            return parser.apply(ticket, frozen);
         }
     }
 
     /** 原冻结配置核验在锁外；成功保护先提交，只有Inbox插入争用才重试整个结果事务。设计同§7.7。 */
-    public void handle(SingleStepSupplierFact fact, String traceId) {
+    public SingleStepCallbackInbox.Result handle(SingleStepSupplierFact fact, String traceId) {
         if (fact.source() != SingleStepSupplierFact.Source.CALLBACK
                 || fact.verification() != SingleStepSupplierFact.Verification.VERIFIED
                 || fact.observation() == SingleStepSupplierFact.Observation.NOT_FOUND
@@ -116,8 +127,7 @@ public class SingleStepCallbackApplicationService {
         lifecycle.observeCallbackSuccess(prepared.fact(), traceId);
         for (int attempt = 1; ; attempt++) {
             try {
-                lifecycle.applyCallback(prepared, traceId);
-                return;
+                return lifecycle.applyCallback(prepared, traceId);
             } catch (SingleStepCallbackInbox.ClaimRace race) {
                 if (attempt >= MAX_CLAIM_ATTEMPTS) throw race;
             }

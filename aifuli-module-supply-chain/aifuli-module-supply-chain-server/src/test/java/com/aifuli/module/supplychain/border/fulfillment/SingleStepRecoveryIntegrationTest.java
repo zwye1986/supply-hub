@@ -9,6 +9,9 @@ import com.aifuli.module.supplychain.border.fulfillment.domain.*;
 import com.aifuli.module.supplychain.border.fulfillment.domain.singlestep.*;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.supplieradapter.CompositeOperationExecutor;
+import com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadataRegistry;
+import com.aifuli.module.supplychain.supplieradapter.metadata.QnmGameOrderV1Metadata;
+import com.aifuli.module.supplychain.infrastructure.security.AdapterTypeAllowList;
 import com.aifuli.module.supplychain.infrastructure.timer.TimerTaskContext;
 import com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,9 +30,105 @@ import static org.assertj.core.api.Assertions.*;
 /** 公开受理与Timer入口的真实MySQL恢复合同；不向真实供应商发请求。 */
 class SingleStepRecoveryIntegrationTest {
     private final SingleStepFrozenConfigurationIntegrationTest fixture = new SingleStepFrozenConfigurationIntegrationTest();
+    private String adapterType = SingleStepFrozenConfigurationIntegrationTest.TYPE;
 
-    @BeforeEach void start() { fixture.startWith(ExecutionConfig.class); }
+    @BeforeEach void start() { fixture.startWith(ExecutionConfig.class, LookupPolicyConfig.class); }
     @AfterEach void stop() { fixture.stop(); }
+
+    @Test void hunanOriginalOfferVersionCannotBeSubstitutedForReleaseOrDispatch() {
+        acceptHunan("HN-BOUND-OFFER");
+        var frozen = runtime().frozen();
+        var original = frozen.binding();
+        var otherId = RechargeFrequencyAcceptanceIntegrationTest.cloneRow(fixture.jdbc, "sc_supplier_offer_version", original.offerVersionId(),
+                java.util.Map.of("version_no", 2));
+        var other = new SingleStepCheckpoint.Binding(original.operationNo(), original.bOrderId(), original.adapterType(), original.adapterStepCode(),
+                original.supplierId(), original.connectorVersionId(), otherId, original.configDigest());
+        var resolver = fixture.context.getBean(com.aifuli.module.supplychain.supplieradapter.metadata.PublishedConnectorConfigurationResolver.class);
+        assertThat(resolver.resolveForExistingOrder(frozen).offer().getId()).isEqualTo(original.offerVersionId());
+        var substituted = new SingleStepCheckpoint(1, other, frozen.business(), frozen.credentialIdentity(), frozen.recoveryContract());
+        assertThatThrownBy(() -> resolver.resolveForExistingOrder(substituted)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> lifecycle().claim(original.operationNo(), SingleStepAction.CREATE, 0, other, "wrong-offer"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(operation().getBusinessSendPossibleAt()).isNull();
+        held();
+    }
+
+    @Test void fundsOwnerRejectsExplicitNotFoundClosureForHunanEvenWithThreeAuthenticatedFacts() {
+        acceptHunan("HN-FUNDS-GUARD");
+        lifecycle().networkUnknown(claim(SingleStepAction.CREATE), "unknown");
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(fixture.context.getBean("supplyChainTransactionManager",
+                org.springframework.transaction.PlatformTransactionManager.class));
+        var orders = fixture.context.getBean(com.aifuli.module.supplychain.border.fulfillment.application.SupplierOrderLifecycle.class);
+        var frequency = fixture.context.getBean(com.aifuli.module.supplychain.border.fulfillment.application.RechargeFrequencyLifecycle.class);
+        for (int i = 1; i <= 3; i++) {
+            clock().fixed = operation().getNextRecoverAt();
+            var query = claim(SingleStepAction.QUERY);
+            var observed = fact(query, SingleStepSupplierFact.Observation.NOT_FOUND, clock().now());
+            if (i < 3) runner().applyResult(query, observed, "not-found");
+            else {
+                // 模拟编排层错误地提出旧协议的结单请求：资金所有者自身必须拒绝。
+                var closing = new SingleStepRuntimeCheckpoint(3, runtime().frozen(), new SingleStepRuntimeCheckpoint.Progress(SingleStepAction.QUERY,
+                        query.generation(), false, 3, SingleStepRuntimeCheckpoint.Fact.NOT_FOUND_EXHAUSTED, clock().now()), null,
+                        new SingleStepRuntimeCheckpoint.ResultEvidence(query.generation(), (SingleStepSupplierFact) observed.protocolFact()));
+                Boolean completed = transaction.execute(status -> orders.completeSingleStep(frequency.lockForResult(query.operationNo()), closing, true, "wrong-policy"));
+                assertThat(completed).isFalse();
+            }
+        }
+        held();
+    }
+
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(ints = {1199, 1200, 1201})
+    void hunanThirdNotFoundNeverReleasesAndOnlyAtTwentyMinutesOpensOneCase(int elapsedSeconds) {
+        acceptHunan("HN-THIRD-" + elapsedSeconds);
+        lifecycle().networkUnknown(claim(SingleStepAction.CREATE), "unknown");
+        var marker = operation().getBusinessSendPossibleAt();
+        for (int i = 0; i < 2; i++) {
+            clock().fixed = operation().getNextRecoverAt();
+            var query = claim(SingleStepAction.QUERY);
+            runner().applyResult(query, fact(query, SingleStepSupplierFact.Observation.NOT_FOUND, clock().now()), "not-found");
+        }
+        clock().fixed = marker.plusSeconds(elapsedSeconds);
+        var third = claim(SingleStepAction.QUERY);
+        var result = fact(third, SingleStepSupplierFact.Observation.NOT_FOUND, clock().now());
+        runner().applyResult(third, result, "third");
+        runner().applyResult(third, result, "replay");
+        assertThat(runtime().progress().consecutiveNotFound()).isEqualTo(3);
+        assertThat(operation().getBusinessSendPossibleAt()).isEqualTo(marker);
+        assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_raw_status_observation WHERE external_status='NOT_FOUND'", Long.class)).isEqualTo(3);
+        assertThat(fixture.jdbc.queryForObject("SELECT remaining_amount FROM sc_fund_reservation", Long.class)).isEqualTo(1000);
+        assertThat(terminalEvents()).isZero();
+        held();
+        if (elapsedSeconds < 1200) {
+            assertThat(operation().getNextRecoverAt()).isEqualTo(clock().now().plusSeconds(180));
+            assertThat(fixture.jdbc.queryForObject("SELECT MAX(next_fire_at) FROM sc_timer_task WHERE task_type='SINGLE_STEP_QUERY'", LocalDateTime.class)).isEqualTo(operation().getNextRecoverAt());
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_fulfillment_exception_case", Long.class)).isZero();
+        } else {
+            assertThat(operation().getStatus()).isEqualTo(com.aifuli.module.supplychain.border.order.domain.SupplierOrderOperationStatus.MANUAL.getCode());
+            assertThat(operation().getNextRecoverAt()).isNull();
+            assertThat(fixture.jdbc.queryForList("SELECT reason_code FROM sc_fulfillment_exception_case", String.class)).containsExactly("SINGLE_STEP_NOT_FOUND");
+            assertThat(fixture.jdbc.queryForObject("SELECT COUNT(*) FROM sc_timer_task WHERE task_type='SINGLE_STEP_QUERY'", Long.class)).isEqualTo(3);
+        }
+    }
+
+    @Test void hunanProcessingAfterWindowStillQueriesAndKeepsKnownExternalOrderWhenLaterNotFound() {
+        acceptHunan("HN-PROCESSING");
+        lifecycle().networkUnknown(claim(SingleStepAction.CREATE), "unknown");
+        clock().fixed = operation().getBusinessSendPossibleAt().plusMinutes(20).plusSeconds(1);
+        var query = claim(SingleStepAction.QUERY);
+        var processing = (SingleStepSupplierFact) fact(query, SingleStepSupplierFact.Observation.PROCESSING, clock().now()).protocolFact();
+        var withExternal = new SingleStepSupplierFact(processing.binding(), processing.source(), processing.billno(), processing.targetDigest(),
+                processing.quantity(), processing.verification(), processing.observation(), "original-trade", processing.receivedAt(), processing.payloadDigest(), null, false);
+        runner().applyResult(query, OperationOutcome.builder().outcomeClass(OperationOutcomeClass.RESULT_UNKNOWN).protocolFact(withExternal).build(), "processing");
+        assertThat(operation().getNextRecoverAt()).isEqualTo(clock().now().plusSeconds(600));
+        clock().fixed = operation().getNextRecoverAt();
+        var next = claim(SingleStepAction.QUERY);
+        runner().applyResult(next, fact(next, SingleStepSupplierFact.Observation.NOT_FOUND, clock().now()), "after-exists");
+        assertThat(runtime().progress().trustedExists()).isTrue();
+        assertThat(fixture.jdbc.queryForObject("SELECT external_order_no FROM sc_b_order", String.class)).isEqualTo("original-trade");
+        assertThat(operation().getNextRecoverAt()).isNull();
+        assertThat(fixture.jdbc.queryForList("SELECT reason_code FROM sc_fulfillment_exception_case", String.class)).containsExactly("SINGLE_STEP_NOT_FOUND");
+        held();
+    }
 
     @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void thirdIndependentNotFoundReleasesOriginalPriceOnceEvenOnLastLegalQuery(boolean lastBudget) throws Exception {
@@ -152,8 +251,10 @@ class SingleStepRecoveryIntegrationTest {
         assertThat(executor().creates.get() + executor().queries.get()).isZero();
     }
 
-    @Test void protectedSuccessBlocksThirdNotFoundAndRecoveryFinishesLocallyWithoutAnotherQuery() throws Exception {
-        accept("SUCCESS-BEFORE-THIRD-NF");
+    @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void protectedSuccessBlocksThirdNotFoundAndRecoveryFinishesLocallyWithoutAnotherQuery(boolean hunan) throws Exception {
+        if (hunan) acceptHunan("HN-SUCCESS-BEFORE-THIRD-NF");
+        else accept("SUCCESS-BEFORE-THIRD-NF");
         var created = claim(SingleStepAction.CREATE);
         lifecycle().networkUnknown(created, "create-unknown");
         for (int i = 0; i < 2; i++) {
@@ -161,7 +262,7 @@ class SingleStepRecoveryIntegrationTest {
             var query = claim(SingleStepAction.QUERY);
             runner().applyResult(query, fact(query, SingleStepSupplierFact.Observation.NOT_FOUND, clock().now()), "not-found");
         }
-        clock().fixed = operation().getNextRecoverAt();
+        clock().fixed = hunan ? operation().getBusinessSendPossibleAt().plusMinutes(20) : operation().getNextRecoverAt();
         var third = claim(SingleStepAction.QUERY);
         // 成功观察已提交，而成功结果事务尚未运行；与重复第三次结果并发仍不能释放。
         lifecycle().observeSuccess(created, fact(created, SingleStepSupplierFact.Observation.SUCCESS, created.leaseUntil().minusSeconds(5)), "late-success");
@@ -616,6 +717,18 @@ class SingleStepRecoveryIntegrationTest {
         assertThat(fixture.jdbc.queryForObject("SELECT status FROM sc_fulfillment_operation WHERE operation_no=?", Short.class, rows.get(1))).isZero();
     }
 
+    private void acceptHunan(String orderNo) {
+        adapterType = SingleStepCheckpoint.HN_CSW_ADAPTER_TYPE;
+        fixture.jdbc.update("UPDATE sc_supplier_connector SET adapter_type=?", adapterType);
+        fixture.jdbc.update("UPDATE sc_supplier_connector_version SET callback_path='/callbacks/suppliers/hn-csw/{connectorVersionId}'");
+        var platform = fixture.context.getBean(AdapterMetadataRegistry.class).require(adapterType).merchantQuotaPlatform();
+        if (platform != null) {
+            fixture.context.getBean(com.aifuli.module.supplychain.tradecore.supply.application.MerchantQuotaService.class).configure(
+                    new com.aifuli.module.supplychain.tradecore.supply.application.MerchantQuotaService.Configure(platform, "fixture", 100, 20, null, 1L, "独占测试库湖南恢复"));
+        }
+        accept(orderNo);
+    }
+
     private FulfillmentOperationDO accept(String buyerOrderNo) {
         assertThat(fixture.context.getBean(BuyerFulfillmentCommandFacade.class).acceptFulfillment(FulfillmentAcceptanceIntegrationTest.request(buyerOrderNo)).getReceiptStatus())
                 .isEqualTo(com.aifuli.module.supplychain.api.fulfillment.dto.FulfillmentReceiptStatus.ACCEPTED);
@@ -629,7 +742,7 @@ class SingleStepRecoveryIntegrationTest {
     private SingleStepCheckpoint.Binding binding() {
         var op = operation();
         var bo = fixture.context.getBean(com.aifuli.module.supplychain.border.fulfillment.dal.mysql.BOrderMapper.class).selectById(op.getBOrderId());
-        return new SingleStepCheckpoint.Binding(op.getOperationNo(), bo.getId(), SingleStepFrozenConfigurationIntegrationTest.TYPE,
+        return new SingleStepCheckpoint.Binding(op.getOperationNo(), bo.getId(), adapterType,
                 AdapterStepCode.SEND, bo.getSupplierId(), bo.getConnectorVersionId(), bo.getOfferVersionId(), java.util.HexFormat.of().formatHex(op.getConfigDigest()));
     }
     private SingleStepRuntimeCheckpoint runtime() {
@@ -674,6 +787,22 @@ class SingleStepRecoveryIntegrationTest {
             var futures = new java.util.ArrayList<java.util.concurrent.Future<String>>();
             for (int i = 0; i < 4; i++) futures.add(pool.submit(() -> { gate.await(); return work.call(); }));
             gate.countDown(); for (var future : futures) future.get();
+        }
+    }
+
+    /** 只替换测试夹具的协议身份和恢复合同，不注册湖南生产执行器。 */
+    @Configuration(proxyBeanMethods = false)
+    static class LookupPolicyConfig {
+        @Bean @Primary AdapterMetadataRegistry lookupRegistry() {
+            return new AdapterMetadataRegistry(List.of(new QnmGameOrderV1Metadata(), new SingleStepFrozenConfigurationIntegrationTest.TestMetadata(),
+                    new SingleStepFrozenConfigurationIntegrationTest.TestMetadata() {
+                        @Override public String adapterType() { return SingleStepCheckpoint.HN_CSW_ADAPTER_TYPE; }
+                        @Override public SingleStepCheckpoint.RecoveryContract singleStepRecoveryContract() { return SingleStepCheckpoint.RecoveryContract.hnCsw(); }
+                    }));
+        }
+        @Bean @Primary AdapterTypeAllowList lookupAllowList() {
+            return new AdapterTypeAllowList(new org.springframework.mock.env.MockEnvironment().withProperty("aifuli.supply-chain.connector.allowed-adapter-types",
+                    String.join(",", QnmGameOrderV1Metadata.TYPE, SingleStepFrozenConfigurationIntegrationTest.TYPE, SingleStepCheckpoint.HN_CSW_ADAPTER_TYPE)));
         }
     }
 

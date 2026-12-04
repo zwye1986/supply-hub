@@ -133,12 +133,17 @@ class SingleStepCallbackRestContractTest {
         try (var context = new org.springframework.web.context.support.AnnotationConfigWebApplicationContext()) {
             context.setServletContext(new org.springframework.mock.web.MockServletContext()); context.register(Security.class); context.refresh();
             var filter = context.getBean("springSecurityFilterChain", jakarta.servlet.Filter.class);
-            var secured = MockMvcBuilders.standaloneSetup(new SingleStepSupplierCallbackController(application)).addFilters(filter).build();
+            var secured = MockMvcBuilders.standaloneSetup(new SingleStepSupplierCallbackController(application),
+                    new com.aifuli.module.supplychain.interfaceapi.callback.HnCswCallbackController(application)).addFilters(filter).build();
             secured.perform(post("/callbacks/suppliers/renyue/5").contentType(MediaType.APPLICATION_FORM_URLENCODED)).andExpect(status().isOk());
-            for (String path : java.util.List.of("/callbacks/suppliers/renyue/5/extra", "/callbacks/suppliers/renyue", "/admin-api/supply-chain/supplier")) {
+            secured.perform(post("/callbacks/suppliers/hn-csw/5").contentType(MediaType.TEXT_PLAIN))
+                    .andExpect(status().isBadRequest()).andExpect(content().string("{\"code\":1}"));
+            for (String path : java.util.List.of("/callbacks/suppliers/renyue/5/extra", "/callbacks/suppliers/renyue",
+                    "/callbacks/suppliers/hn-csw/5/extra", "/callbacks/suppliers/hn-csw", "/admin-api/supply-chain/supplier")) {
                 assertThat(secured.perform(post(path)).andReturn().getResponse().getStatus()).isIn(401, 403);
             }
             assertThat(secured.perform(get("/callbacks/suppliers/renyue/5")).andReturn().getResponse().getStatus()).isIn(401, 403);
+            assertThat(secured.perform(get("/callbacks/suppliers/hn-csw/5")).andReturn().getResponse().getStatus()).isIn(401, 403);
         }
     }
     @org.springframework.context.annotation.Configuration(proxyBeanMethods = false)
