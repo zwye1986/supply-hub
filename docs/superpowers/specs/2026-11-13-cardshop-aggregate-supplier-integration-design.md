@@ -308,6 +308,14 @@ HTTP严格单次请求、禁止自动重试及重定向，沿用出站URL策略�
 
 **T7验证结果（2026-11-15）：** `CardshopFulfillmentConfiguration`默认不装配任何卡管组件；已有Registry/Composite及冻结凭据解析器直接复用。MockWebServer实测创建/查询路径、AES签名与响应、401及发送后超时不重放；隔离Redis实测双节点只认证一次、旧token条件失效、TTL耗尽/永久TTL拒绝及环境隔离。三种资产原值及未知有效期仅形成内部事实，未落生产资产表。532项定向回归与JDK21打包通过，完整命令和限制见`docs/集成测试.md` T7记录。
 
+#### 6.1.1 卡管指定 HTTPS 端点内网接入
+
+中台到卡管的公网入口可能不可达，但经内网可到达同一域名的 TLS 入口。不改全局 DNS、不在连接器草稿或凭据中传递内网地址，也不扩展共用 `SupplierEndpointPolicy` 的私网权限。
+
+- 运维通过 `aifuli.supply-chain.cardshop-fulfillment.private-endpoint`（单个 HTTPS 域名及可选端口，默认 443，无业务路径）和 `aifuli.supply-chain.cardshop-fulfillment.private-ip`（单个 RFC 1918 IPv4 字面地址）配置唯一映射。默认均未配置，继续走原安全 DNS。仅在卡管组件装配时读取；只填一项、有路径或非 HTTPS、使用 IP 作为域名、目标不是 RFC 1918，或域名未通过原出站白名单时，拒绝启动，不忽略错误、不自动回退。修改需重启对应中台实例。
+- 请求仍先校验 `baseUrl` 与拼接后的 URL；仅卡管 `CardshopHttpClient` 对最终请求的 HTTPS 域名和有效端口均精确匹配时，将拨号地址替换为唯一配置值。不匹配（含子域或其他端口）继续走原 DNS 并拒绝私网、回环、链路本地等原有禁止结果。匹配后连接或握手失败不回退系统 DNS。连接器基址、Host、TLS SNI、默认信任链及服务端主机名校验不变，共享 Token 身份也不变。
+- 保留禁用代理、重定向、自动重试及单次 POST；不新增适配器/API、日志字段或凭据流转。其他供应商、华昇取 Token 和入站策略均不变。此次只做本地交付与验证，不改生产配置、不启用供给；实际出口与 A41 鉴权按 T12 分别验收。
+
 ### 6.2 原单查询和崩溃恢复
 
 在现有PersistentTimer上新增 `CARDSHOP_ORDER_RECOVER`任务类型及卡管专用handler/service，不复用华昇专用任务或假设通用EXECUTE会恢复。

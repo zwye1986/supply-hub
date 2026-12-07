@@ -10,6 +10,7 @@ import org.redisson.api.RedissonClient;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
@@ -20,9 +21,14 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 @Configuration(proxyBeanMethods = false)
 @ConditionalOnProperty(name="aifuli.supply-chain.cardshop-fulfillment.enabled", havingValue="true", matchIfMissing=false)
 public class CardshopFulfillmentConfiguration {
+    private static final String CONFIG_PREFIX = "aifuli.supply-chain.cardshop-fulfillment.";
+
     @Bean public CardshopOrderV1Metadata cardshopOrderV1Metadata() { return new CardshopOrderV1Metadata(); }
     @Bean public CardshopProtocol cardshopProtocol() { return new CardshopProtocol(); }
-    @Bean public CardshopHttpClient cardshopHttpClient(SupplierEndpointPolicy policy) { return new CardshopHttpClient(policy); }
+    @Bean public CardshopHttpClient cardshopHttpClient(SupplierEndpointPolicy policy, Environment environment) {
+        return new CardshopHttpClient(policy, environment.getProperty(CONFIG_PREFIX + "private-endpoint"),
+                environment.getProperty(CONFIG_PREFIX + "private-ip"));
+    }
     @Bean public CardshopTokenManager cardshopTokenManager(StringRedisTemplate redis, RedissonClient redisson, CardshopHttpClient http) {
         return new CardshopTokenManager(redis,redisson,http);
     }

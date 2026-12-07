@@ -9,6 +9,8 @@ import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.net.InetAddresses;
+import com.google.common.net.InternetDomainName;
 import okhttp3.Authenticator;
 import okhttp3.CookieJar;
 import okhttp3.Dns;
@@ -23,10 +25,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.net.Inet4Address;
 import java.net.Proxy;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -45,9 +50,20 @@ public final class CardshopHttpClient {
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     private final SupplierEndpointPolicy policy;
     private final OkHttpClient client;
+    private final PrivateRoute privateRoute;
 
     public CardshopHttpClient(SupplierEndpointPolicy policy) {
+        this(policy, null, null);
+    }
+
+    /**
+     * 两项配置均缺省时保留原出站方式；内网路由配错时拒绝装配，不自动回退。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#611-卡管指定-https-端点内网接入。
+     */
+    public CardshopHttpClient(SupplierEndpointPolicy policy, String privateEndpoint, String privateIp) {
         this.policy = policy;
+        this.privateRoute = privateEndpoint == null && privateIp == null ? null
+                : privateRoute(policy, privateEndpoint, privateIp);
         this.client = configured(new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(host -> {
             var addresses = Dns.SYSTEM.lookup(host);
             for (var address : addresses) {
@@ -66,6 +82,33 @@ public final class CardshopHttpClient {
     private CardshopHttpClient(SupplierEndpointPolicy policy, OkHttpClient fixtureClient) {
         this.policy = policy;
         this.client = configured(fixtureClient.newBuilder()).build();
+        this.privateRoute = null;
+    }
+
+    private static PrivateRoute privateRoute(SupplierEndpointPolicy policy, String endpoint, String ip) {
+        if (endpoint == null || ip == null) {
+            throw new IllegalArgumentException("Cardshop private-endpoint and private-ip must be configured together");
+        }
+        policy.validate(endpoint);
+        var uri = URI.create(endpoint);
+        if (!InternetDomainName.isValid(uri.getHost()) || uri.getRawAuthority().endsWith(":")
+                || !(uri.getRawPath().isEmpty() || "/".equals(uri.getRawPath()))) {
+            throw new IllegalArgumentException("Cardshop private-endpoint must be an HTTPS domain origin");
+        }
+        var origin = HttpUrl.get(endpoint);
+        var address = InetAddresses.forString(ip);
+        if (!(address instanceof Inet4Address) || !address.isSiteLocalAddress() || !address.getHostAddress().equals(ip)) {
+            throw new IllegalArgumentException("Cardshop private-ip must be a canonical RFC 1918 IPv4 literal");
+        }
+        // 内网客户端只收一个 origin，与常规出口隔离连接池；仅替换拨号地址，仍由原域名完成 Host/SNI 和 TLS 校验。
+        var pinnedClient = configured(new OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(host -> List.of(address))).build();
+        return new PrivateRoute(origin, pinnedClient);
+    }
+
+    private record PrivateRoute(HttpUrl origin, OkHttpClient client) {
+        boolean matches(HttpUrl url) {
+            return origin.scheme().equals(url.scheme()) && origin.host().equals(url.host()) && origin.port() == url.port();
+        }
     }
 
     private static OkHttpClient.Builder configured(OkHttpClient.Builder builder) {
@@ -104,9 +147,11 @@ public final class CardshopHttpClient {
             @Override public boolean isOneShot() { return true; }
             @Override public void writeTo(BufferedSink sink) throws IOException { sink.write(requestBytes); }
         };
-        var request = new Request.Builder().url(HttpUrl.get(url)).post(requestBody).header("trace-id", traceId);
+        var httpUrl = HttpUrl.get(url);
+        var request = new Request.Builder().url(httpUrl).post(requestBody).header("trace-id", traceId);
         if (bearerToken != null) request.header("Authorization", "Bearer " + bearerToken);
-        var callClient = client.newBuilder().connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        var transport = privateRoute != null && privateRoute.matches(httpUrl) ? privateRoute.client() : client;
+        var callClient = transport.newBuilder().connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                 .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).writeTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build();
         SupplierCallEvidenceService.Call evidence;
         try {
