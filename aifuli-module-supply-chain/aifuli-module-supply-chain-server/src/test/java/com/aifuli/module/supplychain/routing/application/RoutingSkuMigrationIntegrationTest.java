@@ -19,6 +19,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.util.Arrays;
 import java.util.List;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -111,8 +112,7 @@ class RoutingSkuMigrationIntegrationTest {
         assertThat(jdbc.queryForList("SELECT DISTINCT product_mode FROM sc_std_routing_rule", String.class))
                 .containsExactly("ALL");
         migrate(schema, null);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class))
-                .isEqualTo(CHANGESETS_THROUGH_071 + 13);
+        assertMasterChangeSetsApplied(jdbc);
     }
 
     private static void assertSeed(JdbcTemplate jdbc) {

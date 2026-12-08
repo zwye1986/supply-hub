@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.LocalDateTime;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -83,7 +84,8 @@ class SupplyChainDatabaseLocalTimeMigrationIntegrationTest {
         // 061新增Outbox/Timer身份账本2表，063新增项目能力审计1表；
         // 完整迁移含 148 张业务表，021 基线含 102 张。
         assertThat(businessTableCount(jdbc)).isEqualTo(businessTableCountBefore + 46);
-        assertThat(changeSetCount(jdbc)).isEqualTo(86L);
+        assertMasterChangeSetsApplied(jdbc);
+        long changeSetsAfterUpgrade = changeSetCount(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID = '022-database-local-time'
                 """, Long.class)).isEqualTo(1L);
@@ -108,7 +110,7 @@ class SupplyChainDatabaseLocalTimeMigrationIntegrationTest {
 
         updateRemaining(dataSource);
 
-        assertThat(changeSetCount(jdbc)).isEqualTo(86L);
+        assertThat(changeSetCount(jdbc)).isEqualTo(changeSetsAfterUpgrade);
         assertThat(brandCreatedAt(jdbc)).isEqualTo(SHANGHAI_WALL_TIME);
     }
 

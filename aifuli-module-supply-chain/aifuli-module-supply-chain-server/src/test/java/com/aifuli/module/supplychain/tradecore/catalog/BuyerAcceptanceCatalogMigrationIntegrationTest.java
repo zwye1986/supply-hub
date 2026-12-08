@@ -9,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.containers.MySQLContainer;
 import javax.sql.DataSource;
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.*;
 
 /** 060真实升级与重启幂等，存量MANUAL字节/价/生命周期不得回填；见桥接设计§4/§13.2。 */
@@ -34,8 +35,8 @@ class BuyerAcceptanceCatalogMigrationIntegrationTest {
             assertThat(priceAfter.remove("source_buyer_pricing_version_id")).isNull();
             assertThat(priceAfter.remove("commercial_snapshot_digest")).isNull();
             assertThat(priceAfter).isEqualTo(priceBefore);
+            assertMasterChangeSetsApplied(jdbc);
             var checksums = jdbc.queryForList("SELECT ID,MD5SUM FROM DATABASECHANGELOG ORDER BY ORDEREXECUTED");
-            assertThat(checksums).hasSize(86);
             update(source, null);
             assertThat(jdbc.queryForList("SELECT ID,MD5SUM FROM DATABASECHANGELOG ORDER BY ORDEREXECUTED")).isEqualTo(checksums);
             assertThatThrownBy(() -> jdbc.update("UPDATE sc_buyer_listing SET management_mode='AUTO_SELECTION' WHERE id=901"))

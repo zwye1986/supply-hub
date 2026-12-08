@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -25,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class DevMergeMigrationIntegrationTest {
     private static final String MASTER = "db/changelog/db.changelog-master.yaml";
+    private static final String HISTORICAL_COMMON_TAIL = "077-supplier-call-table-metadata";
     private static final String ALIGNMENT = "072-merge-case-action-time-comments-alignment";
     private static final Set<String> BRANCH_ADDITIONS = Set.of(ALIGNMENT, "068-case-action-time-comments",
             "069-single-step-merchant-quota", "070-merchant-quota-audit");
@@ -52,7 +54,7 @@ class DevMergeMigrationIntegrationTest {
                     SELECT COLUMN_COMMENT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
                       AND TABLE_NAME='sc_fulfillment_case_action' AND COLUMN_NAME='fresh_until'
                     """, String.class)).isEqualTo("核实结果可用于失败确认或原单取卡的截止时间，Asia/Shanghai");
-            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(86L);
+            assertMasterChangeSetsApplied(jdbc);
             assertThat(checksums(jdbc)).containsAllEntriesOf(oldChecksums);
             assertThat(jdbc.queryForObject("SELECT fresh_until FROM sc_fulfillment_case_action WHERE action_no='merge-old-action'", LocalDateTime.class))
                     .isEqualTo(originalTime);
@@ -70,7 +72,14 @@ class DevMergeMigrationIntegrationTest {
         try (var connection = DriverManager.getConnection(mysql.getJdbcUrl(), mysql.getUsername(), mysql.getPassword());
              var resources = new ClassLoaderResourceAccessor();
              var migration = new Liquibase(MASTER, resources, new JdbcConnection(connection))) {
-            migration.getDatabaseChangeLog().getChangeSets().removeIf(change -> excluded.contains(change.getId()));
+            if (!excluded.isEmpty()) {
+                // 077 后追加的变更可能依赖合并后的表，不能混入尚未合并的历史分支。
+                var changeSets = migration.getDatabaseChangeLog().getChangeSets();
+                var tail = changeSets.stream().filter(change -> HISTORICAL_COMMON_TAIL.equals(change.getId()))
+                        .findFirst().orElseThrow();
+                changeSets.subList(changeSets.indexOf(tail) + 1, changeSets.size()).clear();
+                changeSets.removeIf(change -> excluded.contains(change.getId()));
+            }
             migration.update(new Contexts(), new LabelExpression());
         }
     }

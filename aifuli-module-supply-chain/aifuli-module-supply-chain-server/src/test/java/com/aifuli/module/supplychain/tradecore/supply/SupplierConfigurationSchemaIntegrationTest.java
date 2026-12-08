@@ -18,6 +18,7 @@ import javax.sql.DataSource;
 import java.sql.Connection;
 import java.time.LocalDateTime;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -71,7 +72,7 @@ class SupplierConfigurationSchemaIntegrationTest {
                 assertThat(jdbc.queryForObject("SELECT external_sku_code FROM sc_supplier_offer "
                         + "WHERE offer_no = 'OFR_PRE_057'", String.class)).isEqualTo("EXT-PRE-057");
                 insertOffer(900_051L, "OFR_POST_057", "EXT-PRE-057");
-                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(86L);
+                assertMasterChangeSetsApplied(jdbc);
             }
         }
     }

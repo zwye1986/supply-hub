@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.MySQLContainer;
 
 import javax.sql.DataSource;
@@ -20,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -48,10 +50,12 @@ class SupplyChainLiquibaseIntegrationTest {
     }
 
     @Test
-    void migratesAnEmptyDatabaseAndIsIdempotentOnSecondStartup() throws SQLException {
+    void migratesAnEmptyDatabaseAndIsIdempotentOnSecondStartup() throws Exception {
         DatabaseSnapshot firstStartup;
         try (ConfigurableApplicationContext firstContext = applicationContext()) {
-            firstStartup = snapshot(firstContext.getBean("supplyChainDataSource", DataSource.class));
+            var dataSource = firstContext.getBean("supplyChainDataSource", DataSource.class);
+            assertMasterChangeSetsApplied(new JdbcTemplate(dataSource));
+            firstStartup = snapshot(dataSource);
         }
 
         assertThat(firstStartup.tableNames())
@@ -210,8 +214,6 @@ class SupplyChainLiquibaseIntegrationTest {
                 "expire_at:DATETIME:-:3:NO");
         assertThat(firstStartup.projectAuthNoncePrimaryKeyColumns())
                 .containsExactly("app_id", "nonce");
-        // 按完整 ID 统计，包含 SPU 限购列与一致规则回填两个变更集。
-        assertThat(firstStartup.changeSetCount()).isEqualTo(88L);
         assertThat(firstStartup.uniqueIndexes())
                 .contains("sc_instore_payment_flow.uk_sc_instore_flow_order",
                         "sc_instore_channel_user_binding.uk_sc_instore_user_binding_project",

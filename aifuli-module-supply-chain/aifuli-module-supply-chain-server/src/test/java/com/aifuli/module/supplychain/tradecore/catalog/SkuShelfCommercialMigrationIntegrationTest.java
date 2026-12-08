@@ -16,6 +16,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.util.List;
 import java.util.Map;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -115,12 +116,25 @@ class SkuShelfCommercialMigrationIntegrationTest {
             if (entry.getKey().startsWith("sc_supplier_offer")) {
                 after.forEach(row -> assertThat(row.remove("commercial_revision")).isNull());
             }
+            if (entry.getKey().equals("sc_platform_spu")) {
+                for (var row : after) {
+                    // 078 只回填未归档父商品；夹具中的旧 SKU 均未开启限购。
+                    Boolean expectedEnabled = Long.valueOf(5).equals(row.get("id")) ? null : Boolean.FALSE;
+                    assertThat(row).containsKeys("order_limit_enabled", "order_limit_quantity",
+                            "user_limit_enabled", "user_limit_period", "user_limit_quantity");
+                    assertThat(row.remove("order_limit_enabled")).isEqualTo(expectedEnabled);
+                    assertThat(row.remove("user_limit_enabled")).isEqualTo(expectedEnabled);
+                    assertThat(row.remove("order_limit_quantity")).isNull();
+                    assertThat(row.remove("user_limit_period")).isNull();
+                    assertThat(row.remove("user_limit_quantity")).isNull();
+                }
+            }
             assertThat(after).as("历史事实逐字段不变：%s", entry.getKey()).isEqualTo(entry.getValue());
         }
         List<Map<String, Object>> upgraded = jdbc.queryForList("SELECT * FROM sc_platform_sku ORDER BY id");
         migrate(null);
         assertThat(jdbc.queryForList("SELECT * FROM sc_platform_sku ORDER BY id")).isEqualTo(upgraded);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class)).isEqualTo(86L);
+        assertMasterChangeSetsApplied(jdbc);
         assertThat(jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
                   AND TABLE_NAME='sc_supplier_offer_version' AND IS_NULLABLE='NO'

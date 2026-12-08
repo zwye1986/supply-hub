@@ -53,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static com.aifuli.module.supplychain.testsupport.LiquibaseLedgerAssertions.assertMasterChangeSetsApplied;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -66,8 +67,6 @@ class MoviePricingSchemaIntegrationTest {
     /** MySQL 对唯一约束及 CHECK 的稳定错误编号，仅用于验证真实数据库完整性。 */
     private static final int DUPLICATE_KEY = 1062;
     private static final int CHECK_VIOLATED = 3819;
-    /** 完整主清单变更集数量，含两个独立的 074 changeSet。 */
-    private static final long EXPECTED_CHANGESET_COUNT = 86L;
     private static final String MASTER_CHANGELOG = "db/changelog/db.changelog-master.yaml";
     /** 必须启用 USE_BIG_DECIMAL_FOR_FLOATS，避免 readTree 把相差一分钱的超大浮点数判为相等。 */
     private static final ObjectMapper JSON = new ObjectMapper()
@@ -99,8 +98,7 @@ class MoviePricingSchemaIntegrationTest {
                 liquibase.update(new Contexts(), new LabelExpression());
                 liquibase.update(new Contexts(), new LabelExpression());
 
-                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM DATABASECHANGELOG", Long.class))
-                        .isEqualTo(EXPECTED_CHANGESET_COUNT);
+                assertMasterChangeSetsApplied(jdbc);
                 assertThat(jdbc.queryForObject(
                         "SELECT COUNT(*) FROM DATABASECHANGELOG WHERE ID='073-movie-pricing-template' AND EXECTYPE='EXECUTED'",
                         Long.class)).isEqualTo(1L);
