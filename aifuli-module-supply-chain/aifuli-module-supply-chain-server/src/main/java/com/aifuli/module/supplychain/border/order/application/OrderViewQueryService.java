@@ -1,5 +1,6 @@
 package com.aifuli.module.supplychain.border.order.application;
 
+import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopAssetCodec;
 import com.aifuli.module.supplychain.infrastructure.audit.SupplierCallEvidenceService;
 
 import com.aifuli.framework.common.pojo.PageParam;
@@ -529,11 +530,13 @@ public class OrderViewQueryService {
             }
             DecodedAsset decoded = decryptAsset(order, asset, userId, now);
             JsonNode payload = decoded.payload();
+            CardshopAssetCodec.StoredAsset cardshop = decoded.cardshop();
             recordAdminAudit(order, asset, userId, SensitiveAccessAuditResultStatus.SUCCESS.getCode(),
                     "ADMIN_PLAINTEXT_VIEW", now);
             switch (asset.getAssetType() == null ? "" : asset.getAssetType()) {
                 case "CARD_CODE_SECRET" -> cardInfos.add(new CardInfo(
-                        text(payload, "cardCode"), text(payload, "cardSecret"),
+                        cardshop == null ? text(payload, "cardCode") : cardshop.primary(),
+                        cardshop == null ? text(payload, "cardSecret") : cardshop.secret(),
                         asset.getValidFrom(), asset.getValidUntil(),
                         decoded.card() == null ? null : decoded.card().validTimeRaw(),
                         decoded.card() == null ? null : decoded.card().validTimeState(),
@@ -544,8 +547,8 @@ public class OrderViewQueryService {
                         order.getFulfillmentAccountValue(),
                         text(payload, "voucherCode"),
                         asset.getAssetNo()));
-                case "VOUCHER_CODE" -> ticketCodes.add(text(payload, "voucherCode"));
-                case "VOUCHER_URL" -> pickupCodes.add(text(payload, "voucherUrl"));
+                case "VOUCHER_CODE" -> ticketCodes.add(cardshop == null ? text(payload, "voucherCode") : cardshop.primary());
+                case "VOUCHER_URL" -> pickupCodes.add(cardshop == null ? text(payload, "voucherUrl") : cardshop.primary());
                 default -> log.warn("订单前端契约详情遇到未知资产类型 orderNo={} assetType={}",
                         order.getOrderNo(), asset.getAssetType());
             }
@@ -555,8 +558,8 @@ public class OrderViewQueryService {
     }
 
     /**
-     * 解密边界先校验华昇封闭载荷再返回投影，失败写FAILED审计；finally擦除明文字节。
-     * 设计：docs/superpowers/specs/2026-10-09-huasheng-type201-production-closure-design.md#72-task7授权查询与有效期展示契约。
+     * 先校验供应商封闭载荷再投影，失败写FAILED审计；finally擦除明文字节。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#管理详情与批量导出读取-v1。
      */
     private DecodedAsset decryptAsset(SupplyChainOrderDO order, FulfillmentAssetDO asset, Long userId,
                                   LocalDateTime now) {
@@ -576,13 +579,19 @@ public class OrderViewQueryService {
                     .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
                     .readTree(decrypted);
             if (payload == null || !payload.isObject()) throw new IllegalArgumentException("资产载荷须为对象");
+            if (CardshopAssetCodec.hasStoredPayloadMarker(payload)) {
+                var cardshop = new CardshopAssetCodec().readStoredPayload(decrypted,
+                        asset.getSequenceNo(), asset.getAssetType(), asset.getExternalAssetId(),
+                        asset.getValidFrom(), asset.getValidUntil());
+                return new DecodedAsset(null, null, cardshop);
+            }
             HuashengType201AssetCodec.StoredCard card = null;
             if (payload.has("payloadSchemaVersion") || payload.has("supplierPayload")) {
                 card = new HuashengType201AssetCodec().readStoredPayload(decrypted,
                         asset.getSequenceNo(), asset.getAssetType(), asset.getExternalAssetId(),
                         asset.getValidFrom(), asset.getValidUntil());
             }
-            return new DecodedAsset(payload, card);
+            return new DecodedAsset(payload, card, null);
         } catch (Exception e) {
             recordAdminAudit(order, asset, userId, SensitiveAccessAuditResultStatus.FAILED.getCode(),
                     "PAYLOAD_CORRUPTED", now);
@@ -594,7 +603,8 @@ public class OrderViewQueryService {
     }
 
     /** 严格校验后的内部投影；不允许记录整个载荷。设计见生产闭环设计 §7.2。 */
-    private record DecodedAsset(JsonNode payload, HuashengType201AssetCodec.StoredCard card) {
+    private record DecodedAsset(JsonNode payload, HuashengType201AssetCodec.StoredCard card,
+                                CardshopAssetCodec.StoredAsset cardshop) {
         @Override public String toString() { return "DecodedAsset[redacted]"; }
     }
 

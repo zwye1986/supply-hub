@@ -41,6 +41,11 @@ public final class CardshopAssetCodec {
                                             .build())
                             .build());
 
+    /** 任一版本标记出现即走严格卡管解码，禁止损坏载荷降级成旧格式。 */
+    public static boolean hasStoredPayloadMarker(JsonNode payload) {
+        return payload.has("cardshopPayloadVersion") || payload.has("cardshopAsset");
+    }
+
     /** 校验原始资产并生成显式卡管事实；payload副本由本方法擦除，不承担资金终结资格。 */
     public OperationAssetFact toFact(JsonNode asset) {
         ObjectNode root = JSON.createObjectNode().put("cardshopPayloadVersion", 1);

@@ -78,8 +78,7 @@ public class ProjectStandardAssetPayloadDecoder {
             if (payload == null || !payload.isObject())
                 throw new IllegalArgumentException("资产载荷须为对象");
             var dto = new ProjectStandardOrderAssetRespDTO();
-            boolean cardshop =
-                    payload.has("cardshopPayloadVersion") || payload.has("cardshopAsset");
+            boolean cardshop = CardshopAssetCodec.hasStoredPayloadMarker(payload);
             if (cardshop) {
                 var value =
                         new CardshopAssetCodec()

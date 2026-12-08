@@ -4,15 +4,20 @@ import com.aifuli.framework.common.pojo.PageParam;
 import com.aifuli.framework.common.pojo.PageResult;
 import com.aifuli.module.supplychain.api.order.dto.SupplyChainOrderStatus;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.BOrderDO;
+import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentAssetDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.dataobject.FulfillmentRequestDO;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.BOrderMapper;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentAssetMapper;
 import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.FulfillmentRequestMapper;
+import com.aifuli.module.supplychain.border.fulfillment.dal.mysql.SensitiveAccessAuditMapper;
+import com.aifuli.module.supplychain.border.fulfillment.domain.FulfillmentAssetStatus;
 import com.aifuli.module.supplychain.border.order.dal.dataobject.SupplyChainOrderDO;
 import com.aifuli.module.supplychain.border.order.dal.mysql.OrderStatusLogMapper;
 import com.aifuli.module.supplychain.border.order.dal.mysql.SupplyChainOrderMapper;
 import com.aifuli.module.supplychain.border.order.domain.BOrderFulfillmentStatus;
 import com.aifuli.module.supplychain.border.order.domain.SupplyChainOrderTypes;
+import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
+import com.aifuli.module.supplychain.infrastructure.security.EnvelopeCryptoPort;
 import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerSkuPricingVersionDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
@@ -38,6 +43,8 @@ import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
 
@@ -56,6 +63,9 @@ class OrderViewQueryServiceTest {
     @Mock SupplierMapper suppliers;
     @Mock FulfillmentRequestMapper requests;
     @Mock FulfillmentAssetMapper assets;
+    @Mock EnvelopeCryptoPort envelopeCrypto;
+    @Mock SensitiveAccessAuditMapper auditMapper;
+    @Mock BusinessNoGenerator businessNoGenerator;
     @Mock SupplyChainDatabaseClock clock;
     @Mock OrderFailureViewQuery failureViews;
     @Mock OrderStatusLogMapper statusLogs;
@@ -67,6 +77,48 @@ class OrderViewQueryServiceTest {
     @InjectMocks OrderViewQueryService service;
 
     @Spy private final ObjectMapper json = new ObjectMapper().findAndRegisterModules();
+
+    @ParameterizedTest
+    @CsvSource({"LEGACY,cardInfos,old-no,old-secret", "CARD_CODE_SECRET,cardInfos,v1-no,v1-secret",
+            "VOUCHER_CODE,ticketCodes,v1-code,", "VOUCHER_URL,pickupCodes,https://example.invalid/redeem?a=1,"})
+    void platformDetailReadsV1AndLegacyFulfillmentAssets(String type, String field, String value, String secret) {
+        String storedType = "LEGACY".equals(type) ? "CARD_CODE_SECRET" : type;
+        LocalDateTime expiry = LocalDateTime.of(2029, 9, 8, 0, 0);
+        String payload = switch (type) {
+            case "LEGACY" -> """
+                    {"cardCode":"old-no","cardSecret":"old-secret"}
+                    """;
+            default -> """
+                    {"cardshopPayloadVersion":1,"cardshopAsset":{
+                      "sequence_no":1,"asset_id":"test-owner:1","asset_type":"%s","delivery_schema_version":"1",
+                      "card_code":%s,"card_secret":%s,"voucher_code":%s,"voucher_url":%s,
+                      "validity_unknown":false,"valid_until":"2029-09-07T16:00:00Z","validity_rule":"单卡有效期"}}
+                    """.formatted(type, "CARD_CODE_SECRET".equals(type) ? "\"v1-no\"" : "null",
+                    "CARD_CODE_SECRET".equals(type) ? "\"v1-secret\"" : "null",
+                    "VOUCHER_CODE".equals(type) ? "\"v1-code\"" : "null",
+                    "VOUCHER_URL".equals(type) ? "\"https://example.invalid/redeem?a=1\"" : "null");
+        };
+        when(orders.selectByOrderNo("PLATFORM_A")).thenReturn(order(1L, "PLATFORM_A", "BUYER_A"));
+        when(requests.selectByOrderId(1L)).thenReturn(FulfillmentRequestDO.builder().id(2L).build());
+        byte[] ciphertext = {1};
+        when(assets.selectListByFulfillmentRequestId(2L)).thenReturn(List.of(FulfillmentAssetDO.builder()
+                .id(3L).bOrderId(11L).sequenceNo(1).assetType(storedType).externalAssetId("test-owner:1")
+                .validUntil(expiry).encryptedPayload(ciphertext).keyVersion("test")
+                .lifecycleStatus(FulfillmentAssetStatus.AVAILABLE.getCode()).build()));
+        when(envelopeCrypto.decrypt(ciphertext, "test", ("11|1|" + storedType).getBytes(StandardCharsets.UTF_8)))
+                .thenReturn(payload.getBytes(StandardCharsets.UTF_8));
+
+        var item = service.get("PLATFORM_A", "PLATFORM", 9001L).items().getFirst();
+        if ("cardInfos".equals(field)) {
+            assertThat(item.cardInfos()).singleElement().satisfies(card -> {
+                assertThat(card.cardCode()).isEqualTo(value);
+                assertThat(card.cardSecret()).isEqualTo(secret);
+                assertThat(card.validUntil()).isEqualTo(expiry);
+            });
+        } else {
+            assertThat("ticketCodes".equals(field) ? item.ticketCode() : item.pickupCode()).containsExactly(value);
+        }
+    }
 
     @Test
     void pageKeepsEachBuyerNumberIncludingOrdersWithoutAttemptsAndMissingNumbers() {
