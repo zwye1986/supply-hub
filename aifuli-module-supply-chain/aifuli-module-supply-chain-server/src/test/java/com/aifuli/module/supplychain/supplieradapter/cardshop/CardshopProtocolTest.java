@@ -64,6 +64,17 @@ class CardshopProtocolTest {
         assertThat(rejected.protocolFact()).isNull();
     }
     private ObjectNode success() throws Exception { return (ObjectNode) vectors().get("orders").get(5).get("response").deepCopy(); }
+    @Test void higherAndLowerCardshopChargesAreAcceptedWithoutChangingTheReferencePrice() throws Exception {
+        for (long charged : new long[]{9800, 10900}) {
+            var response = success();
+            var order = (ObjectNode) response.get("order");
+            String amount = Long.toString(charged);
+            order.put("unit_price_fen", amount).put("total_price_fen", amount).put("charged_amount_fen", amount);
+            var outcome = protocol.parse(ticket(), response);
+            assertThat(outcome.outcomeClass()).as("actual charge %s", charged).isEqualTo(OperationOutcomeClass.SUCCEEDED);
+            assertThat(outcome.reportedSettlementAmount()).isEqualTo(charged);
+        }
+    }
     @Test void initialCommittedAcceptanceUsesVersionZeroAndStillRequiresAllFundingFacts() throws Exception {
         var body = success();
         var order = (ObjectNode) body.get("order");

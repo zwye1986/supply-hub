@@ -3,11 +3,13 @@ package com.aifuli.module.supplychain.interfaceapi.open.project;
 import com.aifuli.module.supplychain.api.auth.ProjectAuthOperations;
 import com.aifuli.module.supplychain.border.fulfillment.application.FulfillmentOperationExecuteHandler;
 import com.aifuli.module.supplychain.border.fulfillment.application.cardshop.CardshopRecoveryTimerHandler;
+import com.aifuli.module.supplychain.border.order.domain.BOrderSettlementStatus;
 import com.aifuli.module.supplychain.infrastructure.timer.TimerTaskContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -26,10 +28,9 @@ class CardshopEndToEndIntegrationTest {
     private static final String ORDERS = ProjectAuthOperations.STANDARD_ORDERS_PATH;
     private CardshopEndToEndFixture fixture;
 
-    @BeforeEach
-    void start() throws Exception {
+    private void start(long frozenSupplierQuoteFen) throws Exception {
         fixture = new CardshopEndToEndFixture();
-        fixture.start();
+        fixture.start(frozenSupplierQuoteFen);
     }
 
     @AfterEach
@@ -37,8 +38,10 @@ class CardshopEndToEndIntegrationTest {
         if (fixture != null) fixture.close();
     }
 
-    @Test
-    void signedOrderDeliversOriginalStockAssetAndSettlesOnceAcrossRestartAndDuplicateMessages() throws Exception {
+    @ParameterizedTest
+    @ValueSource(longs = {10_000, 10_500})
+    void signedOrderDeliversOriginalStockAssetAndSettlesOnceAcrossRestartAndDuplicateMessages(long frozenSupplierQuoteFen) throws Exception {
+        start(frozenSupplierQuoteFen);
         // 两端均使用合成卡；比较只断言boolean，失败报告也不能回显卡原值。
         String cardCode = "  T11-CARD-001 \n";
         String cardSecret = " T11-SECRET-001  ";
@@ -53,7 +56,13 @@ class CardshopEndToEndIntegrationTest {
         assertThat(fixture.scalar("SELECT buyer_settlement_amount FROM sc_supply_chain_order WHERE order_no=?", order.orderNo()))
                 .isEqualTo(BUYER_SETTLEMENT_FEN);
         assertThat(fixture.scalar("SELECT expected_supplier_settlement_amount FROM sc_b_order WHERE order_id=?", order.orderId()))
+                .isEqualTo(frozenSupplierQuoteFen);
+        assertThat(fixture.scalar("SELECT reported_supplier_settlement_amount FROM sc_b_order WHERE order_id=?", order.orderId()))
                 .isEqualTo(SUPPLIER_SETTLEMENT_FEN);
+        assertThat(fixture.scalar("SELECT confirmed_supplier_settlement_amount FROM sc_b_order WHERE order_id=?", order.orderId()))
+                .isEqualTo(SUPPLIER_SETTLEMENT_FEN);
+        assertThat(fixture.scalar("SELECT settlement_status FROM sc_b_order WHERE order_id=?", order.orderId()))
+                .isEqualTo(BOrderSettlementStatus.MATCHED.getCode());
         assertCardshopMoney(CARD_SHOP_OPENING_FEN - SUPPLIER_SETTLEMENT_FEN, 1, 0, 1);
         assertOriginalIdentity(order);
         assertAuthorizedAsset(order, cardCode, cardSecret);
@@ -80,6 +89,7 @@ class CardshopEndToEndIntegrationTest {
 
     @Test
     void failedStockOrderKeepsBuyerReservationUntilRealRefundTransactionAndReceiptCommit() throws Exception {
+        start(10_000);
         // 卡管初始无库存，两条真实stock候选均失败；退款worker由卡管测试进程暂停。
         Order order = create("T11-REFUND");
         execute(order);
@@ -125,6 +135,7 @@ class CardshopEndToEndIntegrationTest {
 
     @Test
     void lostCreateResponseOnlyQueriesOriginalOrderAndNeverPurchasesASecondCard() throws Exception {
+        start(SUPPLIER_SETTLEMENT_FEN);
         fixture.control("/__test/stock", Map.of("productId", "child-1", "cardCode", "T11-LOST-CARD", "cardSecret", "T11-LOST-SECRET"));
         fixture.dropNextCreateResponse();
         Order order = create("T11-LOST");
@@ -147,6 +158,7 @@ class CardshopEndToEndIntegrationTest {
 
     @Test
     void definiteFirstStockFailureMovesToSecondRealStockCandidateWithoutSecondCharge() throws Exception {
+        start(SUPPLIER_SETTLEMENT_FEN);
         // 两条候选都是真实stock实现，不是第二个外部渠道的认证或灰度证据。
         fixture.control("/__test/stock", Map.of("productId", "child-2", "cardCode", "T11-FALLBACK-CARD", "cardSecret", "T11-FALLBACK-SECRET"));
         Order order = create("T11-FALLBACK");

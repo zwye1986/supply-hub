@@ -110,7 +110,7 @@ final class CardshopEndToEndFixture implements AutoCloseable {
     private final AtomicBoolean dropCreate = new AtomicBoolean();
     private volatile JsonNode supplierIdentity;
 
-    void start() throws Exception {
+    void start(long frozenSupplierQuoteFen) throws Exception {
         if (Runtime.version().feature() != 21) throw new IllegalStateException("T11中台必须使用JDK21");
         if (System.getProperty("supply-chain.test.jdbc-url") != null) {
             throw new IllegalStateException("T11禁止连接外部或共享数据库");
@@ -135,7 +135,7 @@ final class CardshopEndToEndFixture implements AutoCloseable {
         launchCardshop(classpathFile);
         startProxy();
         restartSupplyChain();
-        seed();
+        seed(frozenSupplierQuoteFen);
     }
 
     private void launchCardshop(Path classpathFile) throws Exception {
@@ -291,7 +291,7 @@ final class CardshopEndToEndFixture implements AutoCloseable {
     int queryCalls() { return queries.get(); }
     JsonNode supplierIdentity() { return Objects.requireNonNull(supplierIdentity, "尚无卡管原单HTTP响应"); }
 
-    private void seed() {
+    private void seed(long frozenSupplierQuoteFen) {
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC).withNano(0);
         buyerCode = server.getBean(BuyerCommandService.class).createBuyer(new BuyerCommandService.CreateBuyerCommand(
                 null, "T11采购商", "T11采购商", null, null, SOURCE, TENANT, now.minusMinutes(5), 1L));
@@ -332,7 +332,7 @@ final class CardshopEndToEndFixture implements AutoCloseable {
         availability.setEvaluatedAt(now); availability.setBasisVersion(availability.getBasisVersion() + 1); availability.setUpdatedAt(now);
         availabilityMapper.updateById(availability);
 
-        seedSupplier(server.getBean(PlatformSkuMapper.class).selectByCode(SKU), now);
+        seedSupplier(server.getBean(PlatformSkuMapper.class).selectByCode(SKU), now, frozenSupplierQuoteFen);
         FormulaRule direct = new FormulaRule(PriceMode.DIRECT_MARKET_PRICE, null, null, null, null);
         PricingConfig prices = new PricingConfig(direct, direct,
                 new ServiceFeeRule(BigDecimal.ONE, FixedOperator.MULTIPLY, BigDecimal.ZERO, true, null),
@@ -349,7 +349,7 @@ final class CardshopEndToEndFixture implements AutoCloseable {
                 jdbc.queryForObject("SELECT NOW(3)", LocalDateTime.class));
     }
 
-    private void seedSupplier(PlatformSkuDO sku, LocalDateTime now) {
+    private void seedSupplier(PlatformSkuDO sku, LocalDateTime now, long frozenSupplierQuoteFen) {
         var supplier = SupplierDO.builder().supplierCode("CARDSHOP_T11").supplierName("T11卡管").shortName("T11")
                 .supplierType("STANDARD_SUPPLIER").status((short) 10).version(0L).createdBy(1L).createdAt(now).updatedBy(1L).updatedAt(now).build();
         server.getBean(SupplierMapper.class).insert(supplier);
@@ -390,7 +390,7 @@ final class CardshopEndToEndFixture implements AutoCloseable {
         offer.setStatus(com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus.PUBLISHED.getCode());
         server.getBean(SupplierOfferMapper.class).insert(offer);
         var offerVersion = SupplierOfferVersionDO.builder().offerId(offer.getId()).versionNo(1).externalSkuCode(ready.path("productId").asText())
-                .supplierSettlementUnitPrice(10_300L).currency("CNY").connectorVersionId(version.getId()).inventorySourceId(inventory.getId())
+                .supplierSettlementUnitPrice(frozenSupplierQuoteFen).currency("CNY").connectorVersionId(version.getId()).inventorySourceId(inventory.getId())
                 .minQuantity(1L).maxQuantity(1L).quantityStep(1L).primaryCapabilityCode("ISSUE_ASSET").completionMode("QUERY")
                 .createIdempotencyMode("DEDUP_ONLY").unknownResultPolicy("QUERY_ORDER").partialDeliveryMode("FORBIDDEN").resultMultiplicity("SINGLE")
                 .fulfillmentConfigSchemaVersion(1).fulfillmentConfigJson("{}").validFrom(now.minusHours(1)).publishReason("T11独占HTTP联调")

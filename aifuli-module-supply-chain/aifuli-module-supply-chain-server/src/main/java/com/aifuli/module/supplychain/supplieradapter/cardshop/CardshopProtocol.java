@@ -99,18 +99,18 @@ public final class CardshopProtocol {
             String paymentId = nullableText(order,"payment_record_id"), refundId = nullableText(order,"refund_record_id");
             var assets = order.get("assets"); require(assets!=null && assets.isArray());
             var fact = new CardshopOrderFact(orderSn,ticket.billno(),version,state,closed,delivered,charge,charged,refunded,paymentId,refundId);
-            long expected = Objects.requireNonNull(ticket.expectedSupplierSettlementAmount());
             if (STATE_REJECTED.equals(state)) {
                 require(closed && delivered==0 && assets.isEmpty() && CHARGE_NOT_CHARGED.equals(charge)
                         && charged==0 && refunded==0 && paymentId==null && refundId==null
                         && nullableText(order,"unit_price_fen")==null && nullableText(order,"total_price_fen")==null);
                 return outcome(OperationOutcomeClass.REJECTED,fact,List.of(),null);
             }
-            require(decimal(order,"unit_price_fen")==expected && decimal(order,"total_price_fen")==expected
-                    && charged==expected && paymentId!=null && !paymentId.isBlank());
+            // V1 固定单张，只核对卡管成交价与实扣，不与中台参考价比较。设计 §3.2。
+            require(charged>0 && decimal(order,"unit_price_fen")==charged && decimal(order,"total_price_fen")==charged
+                    && paymentId!=null && !paymentId.isBlank());
             if (STATE_SUCCEEDED.equals(state)) {
                 require(closed && delivered==1 && CHARGE_CHARGED.equals(charge) && refunded==0 && refundId==null && assets.size()==1);
-                return outcome(OperationOutcomeClass.SUCCEEDED,fact,List.of(asset(assets.get(0))),expected);
+                return outcome(OperationOutcomeClass.SUCCEEDED,fact,List.of(asset(assets.get(0))),charged);
             }
             require(delivered==0 && assets.isEmpty());
             if (STATE_FAILED_FINAL.equals(state)) {

@@ -85,7 +85,9 @@
 
 金额统一为 CNY 整数分；协议使用十进制字符串，Java使用long精确运算，不使用浮点数。示例：单价 `"9800"`、数量1、总价 `"9800"` 表示98元，不代表实际商品售价。
 
-中台传 `expected_unit_price_fen` 和 `expected_total_price_fen`，必须等于卡管本次冻结价及精确乘积，涨价、降价均不自动接受。价格变化返回 `PRICE_CHANGED`，不扣款、不出库；运营发布新供给后走新的业务尝试，不能改写原请求参数。
+**独立结算（2026-12-07 确认）：** 中台按自己的冻结采购商金额预占、实扣或释放；中台冻结供应报价保留为报价快照，不覆盖卡管实际成本。卡管按受理时冻结的有效授权价扣款，失败按原实扣额退款。卡管价格高于或低于中台冻结供应报价均不阻断受理或履约；仍按卡管实际价格校验授权、价格下限、额度和余额。
+
+`expected_unit_price_fen` 和 `expected_total_price_fen` 原样保留在 V1 请求、签名、持久快照及幂等指纹中，仅作为中台参考，不与卡管本次成交价比较。历史 `PRICE_CHANGED` 拒绝仍按原单返回，不重开；同一外单号不得改写原请求参数。卡管成功事实的有效单价、总价与实扣金额必须一致。中台 B 单同时保留原冻结报价及已核实的卡管实际成本，`MATCHED` 表示卡管实扣账证已核实，不表示与中台旧报价相等。已支付快照不得改变实扣额或支付流水；仅当原单永久停发、零交付且按实际扣款全额到账时才释放采购商预占。
 
 卡管同一机构外单的重复请求先匹配已保存的业务指纹，再读取原结果；不得因为当前价格或授权发生变化而重新拒绝已受理订单。
 
@@ -100,7 +102,7 @@
 | `/cardapi/auth/getToken` | POST | 普通机构认证 | 复用；补必要的凭据日志保护和明确过期信息 |
 | `/cardapi/auth/getBalance` | POST | 人工核对机构可用余额 | 复用原协议；非下单前置条件，不据缓存余额替代扣款检查 |
 | `/cardapi/supply/v1/product/list` | POST | 本机构开放商品、单价和交付契约 | 新增，分页只读，无内部渠道和精确聚合库存承诺 |
-| `/cardapi/supply/v1/order/create` | POST | 永久幂等创建并受理 | 新增，单张、严格价格匹配 |
+| `/cardapi/supply/v1/order/create` | POST | 永久幂等创建并受理 | 单张，卡管按机构授权价独立结算 |
 | `/cardapi/supply/v1/order/query` | POST | 唯一订单的履约、交付及资金事实 | 新增，只读；不触发下单、重试或退款 |
 
 不新增退款或成功卡回库API。卡管对其已确认最终失败的订单内部退回机构余额，中台通过query读取结果。旧创建/查询协议保持不变；新协议订单禁止被旧写入口当作普通旧单再次执行。
@@ -127,7 +129,7 @@
 
 ### 4.3 商品列表
 
-请求：通用字段、`page_no`（从1起）、`page_size`（1至100）、sign。按对外父商品编号确定性排序，返回 `page_no`、`page_size`、`total`、`items`。配置变化期间分页不是快照，人工核对后仍以下单价格校验为准。
+请求：通用字段、`page_no`（从1起）、`page_size`（1至100）、sign。按对外父商品编号确定性排序，返回 `page_no`、`page_size`、`total`、`items`。配置变化期间分页不是快照，卡管实际扣款以受理时的有效授权价为准。
 
 #### T3实施补充：认证配置和受理边界
 
@@ -149,14 +151,14 @@ items必需字段：`product_id`、`product_name`、`currency`、`unit_price_fen
 | `out_order_sn` | 中台冻结的卡管外单号，来源为该BOrder的billno，不使用采购商可能重复的订单号 |
 | `order_sn` | 卡管聚合订单唯一编号；即使最终拒绝也能稳定查询 |
 | `product_id` / `quantity` / `currency` | 与首次请求完全一致，首期quantity=1 |
-| `unit_price_fen` / `total_price_fen` | 冻结成交价；价格拒绝的订单为null，不能伪装已成交 |
+| `unit_price_fen` / `total_price_fen` | 卡管冻结成交价；未扣款拒绝的订单为null，不能伪装已成交 |
 | `state` | `REJECTED`、`ACCEPTED`、`PROCESSING`、`SUCCEEDED`、`FAILED_FINAL`、`MANUAL` |
 | `delivery_closed` | 是否已永久禁止任何进一步交付；REJECTED/FAILED_FINAL必须true |
 | `delivered_quantity` | 已确认交付数；成功必须为1，拒绝/最终失败必须为0 |
 | `charge_state` | `NOT_CHARGED`、`CHARGED`、`REFUND_PENDING`、`REFUNDED`、`RECONCILE_REQUIRED` |
 | `charged_amount_fen` / `refunded_amount_fen` | 已入账的累计扣款/退款；不是计划金额 |
 | `payment_record_id` / `refund_record_id` | 机构流水凭证；未发生对应事实时为null |
-| `error_code` | 稳定业务原因，例如PRICE_CHANGED、INSUFFICIENT_BALANCE、NO_ELIGIBLE_PRODUCT |
+| `error_code` | 稳定业务原因，例如 INSUFFICIENT_BALANCE、NO_ELIGIBLE_PRODUCT；PRICE_CHANGED 仅保留历史结果 |
 | `version` / `updated_at` | 聚合状态版本及带时区时间；版本从0开始单调递增，0是已提交首次受理快照而非缺失 |
 | `assets` | 成功时完整的一张资产，其他状态为空；字段见第8章 |
 
@@ -169,13 +171,13 @@ items必需字段：`product_id`、`product_name`、`currency`、`unit_price_fen
 | 卡管可信事实 | 中台OperationOutcome | 后续 |
 | --- | --- | --- |
 | ACCEPTED / PROCESSING | ACCEPTED | 保留同BOrder，持久查单 |
-| SUCCEEDED，1张完整可解码资产，订单身份/币种/金额匹配，CHARGED | SUCCEEDED | 原子入资产、确认费用并推进订单 |
+| SUCCEEDED，1张完整可解码资产，订单身份/币种正确、卡管成交价与实扣匹配，CHARGED | SUCCEEDED | 原子入资产、记录卡管实际供应成本，按采购商原预占结算并推进订单 |
 | REJECTED，delivery_closed=true，交付0，NOT_CHARGED且扣退款均0 | REJECTED | 结束本次请求并释放中台预占 |
 | FAILED_FINAL，delivery_closed=true，交付0，REFUNDED且全额退回已扣款 | REJECTED | 结束本次请求并释放中台预占 |
 | FAILED_FINAL但仍REFUND_PENDING | RESULT_UNKNOWN | 协议事实保留“交付已关闭、退款待完成”，继续查资金，不重新下单 |
 | FAILED_FINAL，delivery_closed=true，交付0，RECONCILE_REQUIRED且退款0/无退款流水 | MANUAL_REQUIRED | 账证冲突未退款：保存完整协议事实并持续可见（supplierChargeState=RECONCILE_REQUIRED），保留预占，开Case人工对账，不伪造退款凭证 |
 | NOT_FOUND、网络超时、5xx、响应损坏/解密失败 | RESULT_UNKNOWN | 查同一外单；不换号、不创建新单 |
-| MANUAL、金额不符、资产残缺、状态互相矛盾、IDEMPOTENCY_CONFLICT | MANUAL_REQUIRED | 保存观察、阻止新增交付，进入原单核实 |
+| MANUAL、卡管自身账证不符、资产残缺、状态互相矛盾、IDEMPOTENCY_CONFLICT | MANUAL_REQUIRED | 保存观察、阻止新增交付，进入原单核实；中台与卡管价差本身不转人工 |
 | 认证/验签错误、旧511/512等无新协议事实的返回 | 不作为REJECTED | 确定未发出创建时可停止待运维；已有发送可能时查原单/人工核实 |
 
 人工核实收到与请求外单绑定、协议版本正确且 `order=null` 的 `NOT_FOUND` 时，动作历史通过 `externalSupplierStatus` 保留该观察，动作仍为 `UNKNOWN`。通信未知不设置该观察，两个场景均保留预占并允许再次核实。
@@ -214,7 +216,7 @@ request_digest对业务字段的规范化JSON做SHA-256：机构身份、协议�
 ### 5.2 受理短事务
 
 1. 在入口完成鉴权、请求格式及完整验签；查永久身份。同指纹返回现有快照，不经过扣款/预减库存。
-2. 新请求进入卡管主库事务：确定唯一机构外单身份，读取有效授权候选和机构账户，校验价格、数量、既有额度规则和可售契约。并发创建由唯一键裁决，冲突事务回滚后读取原记录。
+2. 新请求进入卡管主库事务：确定唯一机构外单身份，读取有效授权候选和机构账户，校验卡管授权价下限、数量、既有额度规则和可售契约。并发创建由唯一键裁决，冲突事务回滚后读取原记录。
 3. 业务拒绝写永久REJECTED快照，交付关闭且零扣款；未知数据库故障不伪造成业务拒绝。
 4. 通过后创建稳定的mc_order归属，执行带余额条件的原子扣款并检查影响行数为1，写机构支付流水；记录冻结价、候选快照、ACCEPTED及DISPATCH任务。上述任何一步失败均回滚，不允许账减了但订单/流水未写。
 5. 提交后返回受理并唤醒派发；进程在提交后、MQ前退出时由持久扫描恢复。事务内不调用渠道HTTP、不等待MQ结果。

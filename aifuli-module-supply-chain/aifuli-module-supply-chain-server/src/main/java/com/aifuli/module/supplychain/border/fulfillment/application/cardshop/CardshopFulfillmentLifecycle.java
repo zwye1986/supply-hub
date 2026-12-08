@@ -196,24 +196,27 @@ public class CardshopFulfillmentLifecycle {
                 .createdAt(now).updatedAt(now).version(0L).build());
     }
 
-    /** 单一资金判据边界，不能把FAILED_FINAL或HTTP200直接映射成REJECTED。 */
+    /**
+     * 按卡管实际扣款核对付款和全额退款，不用中台供应报价替代实扣证据。
+     * 设计：docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#32-价格口径。
+     */
     public static OperationOutcome classify(BOrderDO bo, OperationOutcome outcome) {
         if (!(outcome.protocolFact() instanceof CardshopOrderFact f) || f.version() < 0
                 || f.orderSn() == null || f.orderSn().isBlank() || !Objects.equals(f.outOrderSn(), bo.getBillno())
                 || !Objects.equals(outcome.externalOrderNo(), f.orderSn())
                 || (bo.getExternalOrderNo() != null && !Objects.equals(bo.getExternalOrderNo(), f.orderSn()))) return manual();
-        long expected = bo.getExpectedSupplierSettlementAmount();
+        long charged = f.chargedAmountFen();
         boolean noAssets = outcome.assets().isEmpty() && f.deliveredQuantity() == 0;
         boolean rejected = STATE_REJECTED.equals(f.state()) && f.deliveryClosed() && noAssets
                 && CHARGE_NOT_CHARGED.equals(f.chargeState()) && f.chargedAmountFen() == 0 && f.refundedAmountFen() == 0
                 && f.paymentRecordId() == null && f.refundRecordId() == null;
-        boolean paid = f.chargedAmountFen() == expected && f.paymentRecordId() != null && !f.paymentRecordId().isBlank();
+        boolean paid = charged > 0 && f.paymentRecordId() != null && !f.paymentRecordId().isBlank();
         boolean refunded = STATE_FAILED_FINAL.equals(f.state()) && f.deliveryClosed() && noAssets && paid
-                && CHARGE_REFUNDED.equals(f.chargeState()) && f.refundedAmountFen() == expected
+                && CHARGE_REFUNDED.equals(f.chargeState()) && f.refundedAmountFen() == charged
                 && f.refundRecordId() != null && !f.refundRecordId().isBlank();
         boolean success = STATE_SUCCEEDED.equals(f.state()) && f.deliveryClosed() && paid && f.deliveredQuantity() == 1
                 && CHARGE_CHARGED.equals(f.chargeState()) && f.refundedAmountFen() == 0 && f.refundRecordId() == null
-                && outcome.assets().size() == 1 && Objects.equals(outcome.reportedSettlementAmount(), expected);
+                && outcome.assets().size() == 1 && Objects.equals(outcome.reportedSettlementAmount(), charged);
         if (success) {
             byte[] verified = null;
             try { verified = new CardshopAssetCodec().validate(outcome.assets().getFirst()); }
@@ -226,7 +229,7 @@ public class CardshopFulfillmentLifecycle {
                 && noAssets && paid && CHARGE_CHARGED.equals(f.chargeState()) && f.refundedAmountFen() == 0 && f.refundRecordId() == null;
         OperationOutcomeClass result = success ? OperationOutcomeClass.SUCCEEDED : rejected || refunded ? OperationOutcomeClass.REJECTED
                 : pending ? OperationOutcomeClass.RESULT_UNKNOWN : accepted ? OperationOutcomeClass.ACCEPTED : OperationOutcomeClass.MANUAL_REQUIRED;
-        return new OperationOutcome(result, f.orderSn(), success ? expected : null, null, null,
+        return new OperationOutcome(result, f.orderSn(), success ? charged : null, null, null,
                 success ? outcome.assets() : java.util.List.of(), null, null, null, f);
     }
 
