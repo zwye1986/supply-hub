@@ -4,6 +4,8 @@
 >
 > 状态：已落地（2026-09-04）。Gateway 端口为现网 **+1000**（`59080` 起）。
 >
+> 2026-12-10 已批准 pro143 四基础服务非 root 试点，执行口径见「[非 root 试点](#非-root-试点)」。此前各节保留原 Compose 设计与现场基线；试点不适用于 pro106、供应链服务或共享中间件。
+>
 > 2026-09-07 变更：supplyhub 测试栈**移除 `pay`、`erp`、`mall`、`statistics` 四服务**，仅保留 `gateway`、`system`、`infra`、`member` 四服务。原因：supplyhub 栈不需要商城核心（product/promotion/trade）、支付、ERP、统计能力，只承担供应链管理端联调与 system/infra/member 基座。
 >
 > 同日后续：代码所有权迁到独立仓 `supply-hub` 后，本仓库不再构建现网 `58080`，gateway yaml **删除** mall/pay/erp/statistics 路由（收回此前「与 mall-pro 共用源码故保留路由」的约束）。现网 systemd 继续只从 `aifuli-mall-pro` 发版。详见 `docs/superpowers/specs/2026-09-07-supply-hub-repo-split-design.md`。
@@ -12,6 +14,12 @@
 > - `script/deploy/aifuli-test/测试环境部署与版本发布手册.md`（现网 systemd + Nginx）
 > - `docs/superpowers/specs/2026-08-24-rtmart-entry-adapter-pro143-deployment-design.md`（供应链 Compose / host 网络）
 > - 分支 `dev-0812-sc` 上的聚合 mall-server 与供应链管理端 REST
+
+## 非 root 试点
+
+pro143 未安装项目可用的 rootless Docker，四个基础服务使用宿主机网络。试点不为四个服务替换或调整共享 Docker，改由 `supplychain` 的 **systemd 用户实例**运行冻结的原镜像 JAR 和 Java 21 运行时。根账号只准备隔离目录、`/sbin/nologin` 系统账号、用户管理器，以及退役旧容器；制品落位、用户服务启动和启用以 `supplychain` 执行。账号不开 SSH、不授予 `sudo` 或 Docker 访问。旧 Docker 发布流程在此主机暂停。
+
+四进程保留 `59081/59082/59087/59080`、测试 Nacos 环境、网关到供应链的本机路由、Redis/ELK 依赖和 JVM 原参数。每个服务的 Java `user.home` 迁到专用目录，Nacos 快照和应用／RASP 文件日志写新目录，旧日志保留，不改其他服务目录和权限。首个服务切换前完成制品指纹、原进程 UID、配置、JRE 和非 root 用户单元预检；按 system → infra → member → gateway 逐个停对应旧容器、启用户服务，逐个验原端口、实际 UID、HTTP 和 RASP。保留旧容器及其配置，关闭旧容器自动重启；失败即停止切换，不自动启动 root 版本，不回滚数据库。试点结束后保留可供后续发布使用的非 root 服务入口，人工从受控非 root 发布通道传入制品，不直接 SSH 登录应用账号。
 
 ## 1. 背景与已确认决策
 

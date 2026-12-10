@@ -63,6 +63,12 @@ if [[ ${#SERVICES[@]} -eq 0 ]]; then
   exit 1
 fi
 
+# 非 root 试点保留旧容器供取证，不能再通过 Compose 抢占其端口。
+if ! ssh "${REMOTE_HOST}" "test ! -e '${REMOTE_DIR}/.native-pilot'"; then
+  err "目标已启用非 root 试点或无法核验发布入口，请勿使用旧 Compose 发布"
+  exit 1
+fi
+
 MVN_PL=""
 IMAGES=()
 ENV_KEYS=()
