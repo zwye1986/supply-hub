@@ -1774,6 +1774,12 @@ aifuli-channel-taobao-flash-server/
 - 中台侧 Outbox→渠道服务投递链路已实现：`TaobaoFlashChannelNotifyDispatchHandler`（`OutboxDispatchHandler`，targetName=`taobao-flash-channel-notify`）消费 `O2O_PAYMENT_NOTIFY`/`O2O_REFUND_NOTIFY` 事件，调 `TaobaoFlashChannelPort`；`TaobaoFlashChannelRpcAdapter`（`@ConditionalOnProperty=tbsg.channel.rpc.enabled`）HTTP POST 渠道服务 `/tbsg/channel/notify/{payment,refund}`，未启用时回退 `TaobaoFlashChannelStubAdapter`。中台 `O2OChannelLifecycle.confirmBuyerPayment`/`applyBuyerRefundResult` 已写对应 Outbox 事件。
 - 中台 `BuyerO2OEntryFacade` 本期用配置 stub 返回 H5 URL，后续可改为调渠道 `/sso/getTbsgH5Url`。
 
+#### 18.7.5 Fastjson 安全基线
+
+`1.2.83` 仍受 [CVE-2026-16723](https://github.com/advisories/GHSA-crf3-v9rr-v7hj) 影响。共享 BOM 将 `com.alibaba:fastjson` 升到官方修复版 `1.2.84`；供应链主服务与淘宝闪购渠道服务分别在各自运行类路径根放置 `fastjson.properties`，让 Fastjson 初始化时默认读取 `fastjson.parser.safeMode=true`。不依赖 Spring 配置加载顺序、Nacos 或容器 `JAVA_OPTS`。JVM 同名系统属性优先，部署不得以 `-Dfastjson.parser.safeMode=false` 覆盖。BOM 升级影响使用该依赖的其他模块，应用资源只在这两个独立进程启用 SafeMode。
+
+渠道继续使用现有 ele.me SDK 的 RSA 验签和签响应，不调整接口、签名规范串或业务处理顺序。本地门禁验证两个进程的 Fastjson 默认 SafeMode；渠道用两对临时 RSA 密钥执行 `/pay`、`/queryPay`、`/refund` 的有效签名和篡改请求，独立验证签名响应。重新打包后核对两个制品实际包含修复版和安全配置。联调步骤见 [Fastjson 安全配置与渠道签名回归](../../集成测试.md#fastjson-安全配置与渠道签名回归)。
+
 ### 18.8 落地顺序
 
 1. 中台 `api/o2o` 契约 + `border/o2o` Domain 枚举/DO/Mapper（纯结构，无外部依赖）。
