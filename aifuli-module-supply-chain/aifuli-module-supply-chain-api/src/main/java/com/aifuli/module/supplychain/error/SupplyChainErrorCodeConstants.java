@@ -70,6 +70,7 @@ public interface SupplyChainErrorCodeConstants {
     ErrorCode SUPPLIER_SCOPE_CONFLICT = error(1_050_001_054, "同一供应商下品类/类型/分类组合重复");
     ErrorCode SUPPLIER_REGION_INVALID = error(1_050_001_055, "配送区域与行政区划码不一致");
     ErrorCode SUPPLIER_OFFER_OUT_OF_SCOPE = error(1_050_001_056, "SKU 不在该供应商供货配置范围内");
+    ErrorCode OFFER_SAVE_NOT_READY = error(1_050_001_209, "SKU「{}」无法保存：{}");
     /**
      * 编码占用提示直达现有管理端。
      * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#35-外部商品编码占用预检与管理端错误契约2026-10-22。
@@ -443,6 +444,7 @@ public interface SupplyChainErrorCodeConstants {
             entry(SUPPLIER_CONTACT_REQUIRED, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_SCOPE_CONFLICT, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT, RetryDirective.DO_NOT_RETRY),
+            entry(OFFER_SAVE_NOT_READY, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_REGION_INVALID, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_OFFER_OUT_OF_SCOPE, RetryDirective.DO_NOT_RETRY),
             entry(SUPPLIER_OFFER_SUGGESTED_SALE_PRICE_INVALID, RetryDirective.DO_NOT_RETRY),

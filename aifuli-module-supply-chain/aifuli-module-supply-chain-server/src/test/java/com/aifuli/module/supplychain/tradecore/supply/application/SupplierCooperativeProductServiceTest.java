@@ -67,6 +67,7 @@ class SupplierCooperativeProductServiceTest {
     @BeforeEach
     void setUp() {
         when(databaseClock.now()).thenReturn(LocalDateTime.of(2026, 9, 4, 11, 0));
+        org.mockito.Mockito.lenient().when(offerMapper.updateById(any(SupplierOfferDO.class))).thenReturn(1);
         // 默认空类目树：枚举名全等命中不依赖类目数据，既有用例不受影响
         stubCategoryTree(List.of());
         service = new SupplierCooperativeProductService(
@@ -90,7 +91,7 @@ class SupplierCooperativeProductServiceTest {
     }
 
     @Test
-    void commercialSaveAcceptsDraftSkuWithoutConnectorAndMakesOfferEffective() {
+    void commercialSaveAcceptsDraftSkuForFirstActivation() {
         stubCreatePath();
         when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("MOVIE_100").spuId(21L)
@@ -289,19 +290,6 @@ class SupplierCooperativeProductServiceTest {
     }
 
     @Test
-    void updateCommercialOnPublishedOfferDoesNotInsertOfferVersion() {
-        stubCreatePath();
-        stubSupplierAndOffer(OfferStatus.PUBLISHED);
-
-        service.updateCommercial("SPL_A", "OFR_1",
-                new DraftLine("MOVIE_100", "FIXED", 8_800L, null, null, "API_DIRECT", 80L, 1L, "QNM-MOVIE-100"), 1L);
-
-        verify(offerMapper).updateById(any(SupplierOfferDO.class));
-        verify(offerVersionMapper, never()).insert(any(com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferVersionDO.class));
-        verify(eventPublisher).publishEvent(new PricingDependencyChangedEvent(11L));
-    }
-
-    @Test
     void updateCommercialDoesNotClearFulfillmentScores() {
         stubCreatePath();
         when(offerMapper.selectByNoForUpdate("OFR_1")).thenReturn(SupplierOfferDO.builder()
@@ -316,12 +304,10 @@ class SupplierCooperativeProductServiceTest {
         verify(offerMapper).updateById(captor.capture());
         assertThat(captor.getValue().getStabilityScore()).isEqualTo(80);
         assertThat(captor.getValue().getTimelinessScore()).isEqualTo(70);
-        verify(offerVersionMapper, never()).insert(any(com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferVersionDO.class));
     }
 
     /**
-     * f1：改价改供货模式时同步更新身份行外部商品编码（"校验与新增相同"）。编码变化后当前版本冻结值与身份列
-     * 不一致，列表投影据此判为 STALE，须重新上架即发布生成新版本。
+     * 改价改供货模式时同步更新商业外部商品编码，真实版本冻结由集成测试验证。
      * 设计见 {@code docs/superpowers/specs/2026-10-03-supplier-offer-publication-admin-design.md#54-f1-external_sku_code变更集-053}。
      */
     @Test
@@ -552,30 +538,6 @@ class SupplierCooperativeProductServiceTest {
                         .status(CatalogEntityStatus.ACTIVE.getCode()).build()));
     }
 
-    @Test
-    void dynamicSuggestedPriceMissingRejectsDiscountDespitePositiveCompatibilityAmount() {
-        stubCreatePath();
-        stubSupplierAndOffer(OfferStatus.PUBLISHED);
-        when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
-                .id(11L).skuCode("MOVIE_100").spuId(21L).suggestedSalePrice(9600L)
-                .suggestedSalePriceRuleJson(new com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule(
-                        com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.Mode.CUSTOM,
-                        com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.Base.SUPPLY_PRICE,
-                        new java.math.BigDecimal("100"),
-                        com.aifuli.module.supplychain.tradecore.catalog.domain.SuggestedSalePriceRule.Operator.ADD,
-                        java.math.BigDecimal.ZERO, null, null))
-                .status(CatalogEntityStatus.ACTIVE.getCode()).build());
-        DraftLine line = new DraftLine("MOVIE_100", "DISCOUNT", null, 9000, 10000L,
-                "API_DIRECT", 80L, 1L, "external");
-        org.springframework.test.util.ReflectionTestUtils.setField(service, "suggestedSalePriceResolver",
-                new com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver(eligibilityService,
-                        mock(com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.SkuSuggestedPriceStateMapper.class)));
-        assertThatThrownBy(() -> service.updateCommercial("SPL_A", "OFR_1", line, 1L))
-                .isInstanceOf(ServiceException.class)
-                .hasMessage("折扣模式要求SKU销售建议价大于0，请先在商品中心配置");
-        verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));
-    }
-
     /** 市场价与销售建议价分别取自SKU；旧L1为空或不同不影响两者。 */
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"10000,9600,8000", "10000,9600,", "0,9600,8000", "10000,0,8000", "10000,,8000"})
@@ -626,40 +588,20 @@ class SupplierCooperativeProductServiceTest {
     }
 
     @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.NullSource
-    @org.junit.jupiter.params.provider.ValueSource(longs = {0, -1, 1, 10000})
-    void discountCreateAndUpdateUseSkuPriceDespiteMissingOrForgedHint(Long hint) {
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"DISCOUNT", "REALTIME"})
+    void nonFixedPriceCannotSaveEvenWithSuggestedPrice(String mode) {
         stubCreatePath();
+        stubSupplierAndOffer(OfferStatus.PUBLISHED);
         when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
                 .id(11L).skuCode("MOVIE_100").spuId(21L).suggestedSalePrice(9600L)
                 .status(CatalogEntityStatus.ACTIVE.getCode()).build());
-        when(businessNoGenerator.next(BusinessNoPrefixes.OFR)).thenReturn("OFR_DISCOUNT");
-        DraftLine line = new DraftLine("MOVIE_100", "DISCOUNT", null, 9000, hint,
-                "API_DIRECT", 80L, 1L, "external");
-        service.createPublished("SPL_A", List.of(line), 1L);
-        stubSupplierAndOffer(OfferStatus.PUBLISHED);
-        service.updateCommercial("SPL_A", "OFR_1", line, 1L);
-        verify(offerMapper).insert(any(SupplierOfferDO.class));
-        verify(offerMapper).updateById(any(SupplierOfferDO.class));
-        verify(eventPublisher, org.mockito.Mockito.times(2)).publishEvent(new PricingDependencyChangedEvent(11L));
-    }
-
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.NullSource
-    @org.junit.jupiter.params.provider.ValueSource(longs = {0, -1})
-    void discountRejectsInvalidSkuPriceBeforeAnyWriteOrEvent(Long price) {
-        stubCreatePath();
-        stubSupplierAndOffer(OfferStatus.PUBLISHED);
-        when(skuMapper.selectByCode("MOVIE_100")).thenReturn(PlatformSkuDO.builder()
-                .id(11L).skuCode("MOVIE_100").spuId(21L).suggestedSalePrice(price)
-                .status(CatalogEntityStatus.ACTIVE.getCode()).build());
-        DraftLine line = new DraftLine("MOVIE_100", "DISCOUNT", null, 9000, 10000L,
+        DraftLine line = new DraftLine("MOVIE_100", mode, null, 9000, 10000L,
                 "API_DIRECT", 80L, 1L, "external");
         for (Runnable action : List.<Runnable>of(() -> service.createPublished("SPL_A", List.of(line), 1L),
                 () -> service.updateCommercial("SPL_A", "OFR_1", line, 1L))) {
             assertThatThrownBy(action::run).isInstanceOf(ServiceException.class)
-                    .hasMessage("折扣模式要求SKU销售建议价大于0，请先在商品中心配置")
-                    .extracting(ex -> ((ServiceException) ex).getCode()).isEqualTo(1_050_001_178);
+                    .hasMessageContainingAll("MOVIE_100", "固定价")
+                    .extracting(ex -> ((ServiceException) ex).getCode()).isEqualTo(1_050_001_209);
         }
         verify(offerMapper, never()).insert(any(SupplierOfferDO.class));
         verify(offerMapper, never()).updateById(any(SupplierOfferDO.class));

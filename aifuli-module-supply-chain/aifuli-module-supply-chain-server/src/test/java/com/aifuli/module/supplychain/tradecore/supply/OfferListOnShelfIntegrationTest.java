@@ -11,6 +11,7 @@ import com.aifuli.module.supplychain.infrastructure.security.EnvironmentCredenti
 import com.aifuli.module.supplychain.infrastructure.security.SupplierEndpointPolicy;
 import com.aifuli.module.supplychain.infrastructure.timer.DatabasePersistentTimer;
 import com.aifuli.module.supplychain.infrastructure.timer.PersistentTimerHandlerRegistry;
+import com.aifuli.module.supplychain.infrastructure.time.SupplyChainDatabaseClock;
 import com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadata;
 import com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadataRegistry;
 import com.aifuli.module.supplychain.supplieradapter.metadata.Capability;
@@ -32,7 +33,6 @@ import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooper
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService.ListOnShelfCommand;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService.PublishOfferCommand;
-import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService.PublishResult;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService.ScopeLine;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.InventorySourceDO;
@@ -42,6 +42,8 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.InventorySourceM
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferVersionMapper;
+import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferFulfillmentScore;
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -65,14 +67,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.OFFER_CAPABILITY_MISSING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 旧业务上下架入口迁移拒绝回归（真实MySQL+Liquibase），验证拒绝不写SKU/商业/执行事实。
- * 保留技术配置发布、乐观锁、冻结版本/绑定回滚及密钥不落库护栏；快照断言显式调用独立物化入口，
- * 真实任务调度、重试由 SupplierOfferLifecycleIntegrationTest 覆盖。
+ * 保留技术配置发布、乐观锁、冻结版本/绑定回滚及密钥不落库护栏；快照只由真实商业保存事务生成。
  * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#53-旧合作状态与旧接口}。
  */
 class OfferListOnShelfIntegrationTest {
@@ -152,20 +152,30 @@ class OfferListOnShelfIntegrationTest {
                     draft.connectorNo(), draft.connectorVersionId(), 0L, 1L,
                     "B1 集成测试连接器发布", "trace-connector", null, null));
 
-            // 业务保存即生效，仅登记可靠任务；直充与缺 BIND_BENEFIT 的报价均不在商业事务内生成快照。
-            List<String> offerNos = offers.createPublished(supplierCode, List.of(
-                    new DraftLine(DIRECT_SKU, "FIXED", 9_700L, null, null, "API_DIRECT", 500L, 1L,
-                            DIRECT_EXTERNAL_CODE),
-                    new DraftLine(BOUND_SKU, "FIXED", 8_800L, null, null, "API_DIRECT", 300L, 1L,
-                            "QNM-BOUND-100")), 1L);
-            String directOfferNo = offerNos.get(0);
-            String boundOfferNo = offerNos.get(1);
+            var timersAfterConnectorPublish = jdbc.queryForList("SELECT id FROM sc_timer_task ORDER BY id", Long.class);
+            var direct = new DraftLine(DIRECT_SKU, "FIXED", 9_700L, null, null, "API_DIRECT", 500L, 1L,
+                    DIRECT_EXTERNAL_CODE);
+            var bound = new DraftLine(BOUND_SKU, "FIXED", 8_800L, null, null, "API_DIRECT", 300L, 1L,
+                    "QNM-BOUND-100");
+            assertMissingCapability(() -> offers.createPublished(supplierCode, List.of(direct, bound), 1L));
+            assertThat(offers.listLive(supplierCode)).isEmpty();
+            assertThat(inventorySourceMapper.selectActiveBySupplierSkuAndType(supplierId, directSkuId, "REMOTE_ON_DEMAND")).isNull();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_external_sku_binding WHERE connector_id = "
+                    + "(SELECT connector_id FROM sc_supplier_connector_version WHERE id = ?)",
+                    Long.class, draft.connectorVersionId())).isZero();
+            String directOfferNo = offers.createPublished(supplierCode, List.of(direct), 1L).getFirst();
 
-            assertThat(offerMapper.selectByNo(directOfferNo).getCurrentVersionId()).isNull();
-            assertThat(offerMapper.selectByNo(boundOfferNo).getCurrentVersionId()).isNull();
-            // 仅为下文技术发布、绑定与冻结断言准备直充快照，不把能力缺口商品的 worker 当成功。
-            // 调用发生在商业提交之后；真实任务调度、重试另由 SupplierOfferLifecycleIntegrationTest 验证。
-            offerPublication.materializeOffer(supplierId, directOfferNo, 1L);
+            // 只为旧接口拒绝与移除兼容性准备历史未物化身份；新保存不能产生这个缺能力状态。
+            String boundOfferNo = "OFR_LEGACY_BOUND";
+            var scope = context.getBean(SupplierSupplyScopeMapper.class).selectBySupplierId(supplierId).getFirst();
+            var now = context.getBean(SupplyChainDatabaseClock.class).now();
+            offerMapper.insert(SupplierOfferDO.builder().offerNo(boundOfferNo).offerCode(BOUND_SKU + "_" + boundOfferNo)
+                    .supplierId(supplierId).platformSkuId(skuMapper.selectByCode(BOUND_SKU).getId()).supplyScopeId(scope.getId())
+                    .externalSkuCode(bound.externalSkuCode()).priceMode(bound.priceMode()).draftUnitPrice(bound.unitPriceCents())
+                    .offerSupplyMode(bound.supplyMode()).draftMaxQuantity(bound.maxQuantity()).draftMinQuantity(bound.minQuantity())
+                    .stabilityScore(OfferFulfillmentScore.DEFAULT).timelinessScore(OfferFulfillmentScore.DEFAULT)
+                    .status(OfferStatus.PUBLISHED.getCode()).commercialRevision(1L).version(0L)
+                    .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build());
 
             // 旧接口不能再充当业务发布器；调用前后商业、SKU、执行快照、绑定、outbox均不改变。
             assertThat(offerMapper.selectPublishedBySupplierAndSku(supplierId, directSkuId)).hasSize(1);
@@ -178,7 +188,7 @@ class OfferListOnShelfIntegrationTest {
             for (String table : List.of("sc_supplier_offer", "sc_platform_sku", "sc_supplier_offer_version",
                     "sc_supplier_external_sku_binding", "sc_inventory_source", "sc_outbox_event")) {
                 var rows = jdbc.queryForList("SELECT * FROM " + table + " ORDER BY id");
-                for (String number : offerNos) {
+                for (String number : List.of(directOfferNo, boundOfferNo)) {
                     assertThatThrownBy(() -> offerPublication.listOnShelf(new ListOnShelfCommand(
                             supplierCode, number, null, 1L, "trace-legacy", null, null)))
                             .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("合作保存");
@@ -236,73 +246,56 @@ class OfferListOnShelfIntegrationTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("not publishable at the expected version");
 
-            // 改价立即更新商业事实，旧快照保持冻结；旧接口拒绝不能代替独立物化事务。
+            // 改价立即切换到新的执行快照，旧快照保持冻结；旧接口拒绝不得改变新指针。
             offers.updateCommercial(supplierCode, directOfferNo,
                     new DraftLine(DIRECT_SKU, "FIXED", 9_500L, null, null, "API_DIRECT", 500L, 1L,
                             DIRECT_EXTERNAL_CODE), 1L);
-            OfferListItem stale = findItem(offers.page(supplierCode, null, null, null, 1, 20).getList(), directOfferNo);
-            assertThat(stale.fulfillmentStatus()).isEqualTo("STALE");
-            assertThat(stale.currentVersionId()).isEqualTo(version.getId());
-            assertThat(offerMapper.selectByNo(directOfferNo).getDraftUnitPrice()).isEqualTo(9_500L);
+            SupplierOfferDO repriced = offerMapper.selectByNo(directOfferNo);
+            assertThat(repriced.getCurrentVersionId()).isNotNull().isNotEqualTo(version.getId());
+            assertThat(repriced.getDraftUnitPrice()).isEqualTo(9_500L);
             assertThat(offerVersionMapper.selectById(version.getId())).isEqualTo(version);
             assertThatThrownBy(() -> offerPublication.listOnShelf(new ListOnShelfCommand(
                     supplierCode, directOfferNo, null, 1L, "trace-relist", null, null)))
                     .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("已停用");
-            assertThat(offerMapper.selectByNo(directOfferNo).getVersion()).isEqualTo(stale.offerVersion());
-            assertThat(offerMapper.selectByNo(directOfferNo).getCurrentVersionId()).isEqualTo(version.getId());
-            offerPublication.materializeOffer(supplierId, directOfferNo, 1L);
-            SupplierOfferDO afterRelist = offerMapper.selectByNo(directOfferNo);
-            assertThat(afterRelist.getVersion()).isEqualTo(stale.offerVersion() + 1);
-            SupplierOfferVersionDO secondVersion = offerVersionMapper.selectById(afterRelist.getCurrentVersionId());
+            assertThat(offerMapper.selectByNo(directOfferNo)).isEqualTo(repriced);
+            SupplierOfferVersionDO secondVersion = offerVersionMapper.selectById(repriced.getCurrentVersionId());
             assertThat(secondVersion.getVersionNo()).isEqualTo(2);
             assertThat(secondVersion.getCommercialRevision()).isEqualTo(2L);
             assertThat(secondVersion.getSupplierSettlementUnitPrice()).isEqualTo(9_500L);
             assertThat(secondVersion.getExternalSkuCode()).isEqualTo(DIRECT_EXTERNAL_CODE);
             OfferListItem readyAgain = findItem(offers.page(supplierCode, null, null, null, 1, 20).getList(), directOfferNo);
             assertThat(readyAgain.fulfillmentStatus()).isEqualTo("READY");
-            assertThat(readyAgain.offerVersion()).isEqualTo(afterRelist.getVersion());
+            assertThat(readyAgain.offerVersion()).isEqualTo(repriced.getVersion());
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_external_sku_binding "
                     + "WHERE offer_id = ?", Long.class, listed.getId())).isEqualTo(1L);
 
-            // 057：无执行快照的合作移除后同码重建，旧身份保留；技术缺口不阻断商业保存。
+            // 旧无快照身份仍可移除并保留历史；同码不再能绕过新保存的能力校验。
             offers.retire(supplierCode, boundOfferNo, 1L);
-            String rebuiltBound = offers.createPublished(supplierCode, List.of(new DraftLine(
-                    BOUND_SKU, "FIXED", 8_800L, null, null, "API_DIRECT", 300L, 1L,
-                    "QNM-BOUND-100")), 1L).getFirst();
-            assertThat(rebuiltBound).isNotEqualTo(boundOfferNo);
-            assertThat(offerMapper.selectByNo(rebuiltBound).getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
-            assertThat(offerMapper.selectByNo(rebuiltBound).getCurrentVersionId()).isNull();
+            assertMissingCapability(() -> offers.createPublished(supplierCode, List.of(bound), 1L));
+            assertThat(offerMapper.selectByNo(boundOfferNo).getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
+            assertThat(offerMapper.selectByNo(boundOfferNo).getCurrentVersionId()).isNull();
 
-            // 商业事务仅退役/重建并登记任务，不回收技术绑定；商业回滚仍不得改变旧绑定。
+            // 已具备能力的 SKU 同码重建时，商业事实与绑定同步回收，后段失败必须一起回滚。
             offers.retire(supplierCode, directOfferNo, 1L);
             org.springframework.transaction.support.TransactionTemplate rollback =
                     new org.springframework.transaction.support.TransactionTemplate(context.getBean(
                             "supplyChainTransactionManager", org.springframework.transaction.PlatformTransactionManager.class));
             rollback.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
             assertThatThrownBy(() -> rollback.executeWithoutResult(status -> {
-                offers.createPublished(supplierCode, List.of(new DraftLine(
-                        DIRECT_SKU, "FIXED", 9_400L, null, null, "API_DIRECT", 500L, 1L, DIRECT_EXTERNAL_CODE)), 1L);
+                String number = offers.createPublished(supplierCode, List.of(new DraftLine(
+                        DIRECT_SKU, "FIXED", 9_400L, null, null, "API_DIRECT", 500L, 1L, DIRECT_EXTERNAL_CODE)), 1L).getFirst();
+                SupplierOfferDO pending = offerMapper.selectByNo(number);
+                assertThat(pending.getCurrentVersionId()).isNotNull();
+                assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding "
+                        + "WHERE external_sku_code = ?", Long.class, DIRECT_EXTERNAL_CODE)).isEqualTo(pending.getId());
                 throw new IllegalStateException("测试发布后续失败，必须恢复旧绑定");
             })).isInstanceOf(IllegalStateException.class).hasMessage("测试发布后续失败，必须恢复旧绑定");
             assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding "
                     + "WHERE external_sku_code = ?", Long.class, DIRECT_EXTERNAL_CODE)).isEqualTo(listed.getId());
+            assertThat(offers.listLive(supplierCode)).isEmpty();
             String replacement = offers.createPublished(supplierCode, List.of(new DraftLine(
                     DIRECT_SKU, "FIXED", 9_400L, null, null, "API_DIRECT", 500L, 1L, DIRECT_EXTERNAL_CODE)), 1L).getFirst();
             SupplierOfferDO replacementOffer = offerMapper.selectByNo(replacement);
-            assertThat(replacementOffer.getCurrentVersionId()).isNull();
-            assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding "
-                    + "WHERE external_sku_code = ?", Long.class, DIRECT_EXTERNAL_CODE)).isEqualTo(listed.getId());
-            // 重建已提交后另开 RC 物化事务：绑定回收与新快照原子提交，后段失败恢复旧绑定，保留商业事实。
-            // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
-            assertThatThrownBy(() -> rollback.executeWithoutResult(status -> {
-                offerPublication.materializeOffer(supplierId, replacement, 1L);
-                throw new IllegalStateException("测试物化后续失败，必须恢复旧绑定");
-            })).isInstanceOf(IllegalStateException.class).hasMessage("测试物化后续失败，必须恢复旧绑定");
-            assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding "
-                    + "WHERE external_sku_code = ?", Long.class, DIRECT_EXTERNAL_CODE)).isEqualTo(listed.getId());
-            assertThat(offerMapper.selectByNo(replacement)).isEqualTo(replacementOffer);
-            offerPublication.materializeOffer(supplierId, replacement, 1L);
-            replacementOffer = offerMapper.selectByNo(replacement);
             assertThat(replacementOffer.getCurrentVersionId()).isNotNull();
             assertThat(jdbc.queryForObject("SELECT offer_id FROM sc_supplier_external_sku_binding "
                     + "WHERE external_sku_code = ?", Long.class, DIRECT_EXTERNAL_CODE))
@@ -315,6 +308,8 @@ class OfferListOnShelfIntegrationTest {
             assertThat(offerVersionMapper.selectById(secondVersion.getId())).isEqualTo(secondVersion);
             assertThat(offerMapper.selectPublishedBySupplierAndSku(supplierId, directSkuId))
                     .extracting(SupplierOfferDO::getId).containsExactly(replacementOffer.getId());
+            assertThat(jdbc.queryForList("SELECT id FROM sc_timer_task ORDER BY id", Long.class))
+                    .isEqualTo(timersAfterConnectorPublish);
 
             // 凭据密钥永不入库（F1-hybrid 护栏，§2 不变量 11）。
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_credential_slot "
@@ -324,6 +319,12 @@ class OfferListOnShelfIntegrationTest {
 
     private static OfferListItem findItem(List<OfferListItem> items, String offerNo) {
         return items.stream().filter(item -> offerNo.equals(item.offerNo())).findFirst().orElseThrow();
+    }
+
+    private static void assertMissingCapability(Runnable save) {
+        assertThatThrownBy(save::run).isInstanceOf(ServiceException.class)
+                .hasMessageContainingAll(BOUND_SKU, "启用匹配的履约能力", "重新发布连接器")
+                .extracting(failure -> ((ServiceException) failure).getCode()).isEqualTo(1_050_001_209);
     }
 
     private static void seedCatalog(ProductCatalogCommandService catalog) {

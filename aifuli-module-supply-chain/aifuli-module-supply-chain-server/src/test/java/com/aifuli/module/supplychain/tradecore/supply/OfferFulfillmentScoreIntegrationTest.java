@@ -5,7 +5,7 @@ import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDat
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.infrastructure.security.AesGcmEnvelopeCrypto;
-import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
+import com.aifuli.module.supplychain.testsupport.CommercialOfferTestConfiguration;
 import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
@@ -15,7 +15,6 @@ import com.aifuli.module.supplychain.tradecore.supply.application.OfferFulfillme
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.DraftLine;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.OfferListItem;
-import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierProfileCommandService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierProfileCommandService.ContactLine;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierProfileCommandService.CreateSupplierProfileCommand;
@@ -24,6 +23,7 @@ import com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupply
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -87,12 +87,14 @@ class OfferFulfillmentScoreIntegrationTest {
             seedCatalog(catalog, context.getBean(CategoryCommandService.class));
             scopes.replaceAll(supplierCode, List.of(new ScopeLine(
                     "MOVIE", "MOVIE", "MOVIE_TICKET", List.of("API_DIRECT"), 100L, 1L)), 1L);
+            CommercialOfferTestConfiguration.publishDirectRechargeConnector(context, supplierCode);
             List<String> offerNos = offers.createPublished(supplierCode, List.of(
                     new DraftLine("SKU_001_100", "FIXED", 9_800L, null, null, "API_DIRECT", 100L, 1L, "QNM-SKU-001-100"),
                     new DraftLine("SKU_001_200", "FIXED", 19_800L, null, null, "API_DIRECT", 50L, 1L, "QNM-SKU-001-200")), 1L);
             assertThat(offerNos).hasSize(2);
 
             SupplierOfferDO created = offerMapper.selectByNo(offerNos.getFirst());
+            assertThat(created.getCurrentVersionId()).isNotNull();
             assertThat(created.getStabilityScore()).isEqualTo(80);
             assertThat(created.getTimelinessScore()).isEqualTo(80);
 
@@ -218,6 +220,7 @@ class OfferFulfillmentScoreIntegrationTest {
         properties.put("aifuli.supply-chain.security.fingerprint-key-base64", KEY_BASE64);
         return new SpringApplicationBuilder(TestConfiguration.class)
                 .web(WebApplicationType.NONE)
+                .properties(CommercialOfferTestConfiguration.connectorProperties())
                 .properties(properties)
                 .run();
     }
@@ -238,13 +241,10 @@ class OfferFulfillmentScoreIntegrationTest {
 
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
-            AesGcmEnvelopeCrypto.class, ProductCatalogCommandService.class, ProductCenterTestConfiguration.class,
+            AesGcmEnvelopeCrypto.class, ProductCatalogCommandService.class, CommercialOfferTestConfiguration.class,
             SupplierProfileCommandService.class, SupplierSupplyScopeService.class,
             SupplierCooperativeProductService.class, OfferFulfillmentScoreService.class})
     static class TestConfiguration {
-        /** 评分链路不涉及发布；只补合作商品服务新增的发布编排依赖。 */
-        @Bean SupplierOfferPublicationService publicationService() {
-            return org.mockito.Mockito.mock(SupplierOfferPublicationService.class);
-        }
+        @Bean ObjectMapper objectMapper() { return new ObjectMapper().findAndRegisterModules(); }
     }
 }

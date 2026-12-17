@@ -334,7 +334,8 @@ public class SupplierAdminController {
     @PostMapping("/{supplierCode}/offers")
     @PreAuthorize(SUPPLIER_UPDATE_EXPRESSION)
     @Operation(summary = "批量新增合作商品",
-            description = "body.items 优先，兼容 lines。新增默认 SUSPENDED，正式上架需另行发布。供货上限为空则继承供货配置；"
+            description = "body.items 优先，兼容 lines。仅支持固定供应价；成功即发布履约版本，无需另行发布。"
+                    + "缺少履约配置返回 OFFER_SAVE_NOT_READY，整批回滚。平台 SKU 已人工下架时不会自动恢复。供货上限为空则继承供货配置；"
                     + "最低起购量为空固定取1，不继承供货配置预留字段。"
                     + "同供应商未移除商品的外部编码须唯一，下架仍占用；重复返回 SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT，整批回滚。"
                     + "供货范围要求商品类型相同，支持父分类覆盖子分类、最具体优先，不按可售品类匹配；"
@@ -348,7 +349,8 @@ public class SupplierAdminController {
     @PutMapping("/{supplierCode}/offers/{offerNo}")
     @PreAuthorize(SUPPLIER_UPDATE_EXPRESSION)
     @Operation(summary = "编辑合作商品",
-            description = "校验价格与供货配置后更新身份列，不写报价版本。"
+            description = "仅支持固定供应价；成功即发布新履约版本，历史订单继续使用原版本。"
+                    + "缺少履约配置返回 OFFER_SAVE_NOT_READY，原报价不变。平台 SKU 已人工下架时不会自动恢复。"
                     + "外部编码排除自身后须在供应商内唯一，重复返回 SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT。"
                     + "供货范围要求商品类型相同，支持父分类覆盖子分类、最具体优先，不按可售品类匹配；"
                     + "无匹配返回 SUPPLIER_OFFER_OUT_OF_SCOPE，最深层配置歧义返回 SUPPLIER_SCOPE_CONFLICT。")
@@ -402,8 +404,8 @@ public class SupplierAdminController {
 
     @PostMapping("/{supplierCode}/offers/batch-draft")
     @PreAuthorize(SUPPLIER_UPDATE_EXPRESSION)
-    @Operation(summary = "批量新增合作商品草稿",
-            description = "兼容别名，新页面不要调用。委托新增即上架。")
+    @Operation(summary = "批量新增合作商品（兼容入口）",
+            description = "兼容别名，新页面不要调用。与批量新增共用保存及履约就绪校验。")
     public CommonResult<List<String>> createDrafts(@PathVariable String supplierCode,
                                                       @Valid @RequestBody BatchDraftReqVO request) {
         return success(cooperativeProductService.createPublished(supplierCode,
@@ -789,17 +791,13 @@ public class SupplierAdminController {
         @Schema(description = "平台SKU永久业务编码")
         private String platformSkuCode;
         @NotBlank
-        @Schema(description = "供应价模式（字典supply_chain_offer_price_mode）：FIXED固定值，REALTIME实时更新，DISCOUNT按供货折扣")
+        @Schema(description = "本保存接口仅支持 FIXED（固定供应价）")
         private String priceMode;
-        @Schema(description = "草稿供应价，CNY分；REALTIME为空")
+        @Schema(description = "固定供应价，CNY分，必须大于0")
         private Long unitPriceCents;
-        @Schema(description = "折扣基点，10000=100%")
+        @Schema(description = "历史兼容字段；本保存接口不接受折扣报价")
         private Integer discountBp;
-        /**
-         * 历史客户端提示字段；折扣准入读取SKU权威值。
-         * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md#4-服务端折扣准入。
-         */
-        @Schema(description = "历史兼容建议价提示，CNY分，可缺省；服务端折扣准入读取SKU销售建议价")
+        @Schema(description = "历史兼容建议价提示，CNY分，可缺省；固定报价不依赖该字段")
         private Long suggestedPriceCents;
         @NotBlank
         @Schema(description = "该Offer供货模式")

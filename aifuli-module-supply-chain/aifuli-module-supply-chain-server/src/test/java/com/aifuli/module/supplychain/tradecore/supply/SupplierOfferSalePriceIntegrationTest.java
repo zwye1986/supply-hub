@@ -5,7 +5,7 @@ import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDat
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter;
-import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
+import com.aifuli.module.supplychain.testsupport.CommercialOfferTestConfiguration;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BrandAdminService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.CategoryCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
@@ -22,10 +22,13 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCod
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.DraftLine;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
+import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierOfferDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferFulfillmentScore;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -56,7 +59,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * SKU销售建议价、旧L1兼容及折扣准入真实MySQL/Liquibase门禁。
+ * SKU 销售建议价、旧 L1 及历史折扣读取兼容、新保存仅接受固定价的 MySQL/Liquibase 门禁。
  * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md#7-验证矩阵与门禁。
  * 固定独占MySQL8.4；真实Spring事务、Mapper和同步通用定价监听器，不连接业务测试库。
  */
@@ -80,6 +83,7 @@ class SupplierOfferSalePriceIntegrationTest {
         properties.put("aifuli.supply-chain.datasource.password", MYSQL.getPassword());
         properties.put("aifuli.supply-chain.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver");
         context = new SpringApplicationBuilder(TestConfiguration.class).web(WebApplicationType.NONE)
+                .properties(CommercialOfferTestConfiguration.connectorProperties())
                 .properties(properties).run();
         jdbc = new JdbcTemplate(context.getBean("supplyChainDataSource", DataSource.class));
         offers = context.getBean(SupplierCooperativeProductService.class);
@@ -99,7 +103,9 @@ class SupplierOfferSalePriceIntegrationTest {
         if (MYSQL.isRunning()) MYSQL.stop();
     }
 
-    private record Fixture(String supplier, PlatformSkuDO sku) { }
+    private record Fixture(SupplierDO profile, SupplierSupplyScopeDO scope, PlatformSkuDO sku) {
+        String supplier() { return profile.getSupplierCode(); }
+    }
 
     private static Fixture fixture(long salePrice) {
         String supplierCode = "SPL_PRICE_" + SEQUENCE.incrementAndGet();
@@ -108,11 +114,13 @@ class SupplierOfferSalePriceIntegrationTest {
                 .shortName("建议价回归").supplierType("STANDARD_SUPPLIER").status(SupplierStatus.ACTIVE.getCode())
                 .version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(SupplierMapper.class).insert(supplier);
-        context.getBean(SupplierSupplyScopeMapper.class).insert(SupplierSupplyScopeDO.builder()
+        var scope = SupplierSupplyScopeDO.builder()
                 .supplierId(supplier.getId()).sellableCategory("EQUITY").productType("EQUITY_PRODUCT")
                 .productClassification("VIRTUAL_CARD").maxQuantity(100L).minQuantity(1L)
-                .version(0L).createdAt(now).updatedAt(now).build());
-        return new Fixture(supplierCode, createSku(salePrice));
+                .version(0L).createdAt(now).updatedAt(now).build();
+        context.getBean(SupplierSupplyScopeMapper.class).insert(scope);
+        CommercialOfferTestConfiguration.publishDirectRechargeConnector(context, supplierCode);
+        return new Fixture(supplier, scope, createSku(salePrice));
     }
 
     private static PlatformSkuDO createSku(long salePrice) {
@@ -167,93 +175,115 @@ class SupplierOfferSalePriceIntegrationTest {
         assertThat(page(f).path("suggestedSalePriceCents").asLong(-1)).isEqualTo(9600);
         assertThat(page(f).path("suggestPriceCents").asLong()).isEqualTo(8000);
         assertThat(page(f).path("unitPriceCents").asLong()).isEqualTo(9500);
-        assertThat(context.getBean(SupplierOfferMapper.class).selectByNo(no).getCurrentVersionId()).isNull();
+        assertThat(context.getBean(SupplierOfferMapper.class).selectByNo(no).getCurrentVersionId()).isNotNull();
     }
 
     @ParameterizedTest
     @NullSource
     @ValueSource(longs = {0, 1, 10000})
-    void discountCreateAndUpdateIgnoreMissingOrForgedClientHint(Long hint) {
+    void discountCreateAndUpdateAreRejectedRegardlessOfClientHint(Long hint) {
+        Fixture f = fixture(9600);
+        assertNonFixedSaveLeavesFactsUnchanged(f, discount(f.sku(), hint));
+    }
+
+    @Test
+    void realtimeCreateAndUpdateAreRejected() {
+        Fixture f = fixture(9600);
+        assertNonFixedSaveLeavesFactsUnchanged(f, new DraftLine(f.sku().getSkuCode(), "REALTIME", null,
+                null, null, "API_DIRECT", 100L, 1L, "external-" + f.sku().getSkuCode()));
+    }
+
+    @Test
+    void historicalDiscountIsStillReadableWithoutInventingFixedPriceOrCreatingPricingVersions() {
         Fixture f = fixture(9600);
         long before = pricingVersions(f.sku());
         long originalPricing = currentPricing(f.sku());
-        String no = offers.createPublished(f.supplier(), List.of(discount(f.sku(), hint)), 1L).getFirst();
+        var mapper = context.getBean(SupplierOfferMapper.class);
+        var now = LocalDateTime.now();
+        var historic = SupplierOfferDO.builder().offerNo("OFR_LEGACY_DISCOUNT").offerCode("LEGACY_DISCOUNT_" + f.sku().getSkuCode())
+                .supplierId(f.profile().getId()).platformSkuId(f.sku().getId()).supplyScopeId(f.scope().getId())
+                .externalSkuCode("legacy-" + f.sku().getSkuCode()).priceMode("DISCOUNT").discountBp(9000)
+                .offerSupplyMode("API_DIRECT").draftMaxQuantity(100L).draftMinQuantity(1L)
+                .status(OfferStatus.PUBLISHED.getCode()).commercialRevision(1L).version(0L)
+                .stabilityScore(OfferFulfillmentScore.DEFAULT).timelinessScore(OfferFulfillmentScore.DEFAULT)
+                .createdBy(1L).updatedBy(1L).createdAt(now).updatedAt(now).build();
+        // 只植入旧版允许的未物化折扣，验证历史列表契约，不再用当前业务保存造历史数据。
+        // docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#2-单一读模型与前端契约
+        mapper.insert(historic);
+        var row = page(f);
+        assertThat(row.path("priceMode").asText()).isEqualTo("DISCOUNT");
+        assertThat(row.path("unitPriceCents").isNull()).isTrue();
+        assertThat(row.path("discountBp").asInt()).isEqualTo(9000);
+        assertThat(row.path("suggestedSalePriceCents").asLong()).isEqualTo(9600L);
+        assertThat(row.path("stabilityScore").asInt()).isEqualTo(80);
+        assertThat(row.path("timelinessScore").asInt()).isEqualTo(80);
+        assertThat(row.path("currentVersionId").isNull()).isTrue();
         assertThat(pricingVersions(f.sku())).isEqualTo(before);
         assertThat(currentPricing(f.sku())).isEqualTo(originalPricing);
         assertThat(jdbc.queryForObject("SELECT supply_price_cents FROM sc_platform_sku_pricing_version WHERE id=?",
                 Long.class, originalPricing)).isNull();
-        // 列表返回录入身份字段，折扣模式不伪造固定单价；前端按销售建议价和折扣展示报价。
-        // docs/superpowers/specs/2026-10-11-supplier-offer-lifecycle-design.md#2-单一读模型与前端契约
-        var draft = page(f);
-        assertThat(draft.path("unitPriceCents").isNull()).isTrue();
-        assertThat(draft.path("discountBp").asInt()).isEqualTo(9000);
-        assertThat(draft.path("suggestedSalePriceCents").asLong()).isEqualTo(9600L);
-        offers.updateCommercial(f.supplier(), no, discount(f.sku(), hint), 1L);
-        assertThat(pricingVersions(f.sku())).isEqualTo(before);
-        assertThat(currentPricing(f.sku())).isEqualTo(originalPricing);
-        var offer = context.getBean(SupplierOfferMapper.class).selectByNo(no);
-        assertThat(offer.getDiscountBp()).isEqualTo(9000);
-        assertThat(offer.getDraftUnitPrice()).isNull();
-        assertThat(offer.getCurrentVersionId()).isNull();
-        assertThat(offer.getStabilityScore()).isEqualTo(80);
-        assertThat(offer.getTimelinessScore()).isEqualTo(80);
-        assertThat(page(f).path("suggestedSalePriceCents").asLong(-1)).isEqualTo(9600L);
     }
 
     @Test
-    void zeroSkuPriceRejectsCreateAndUpdateWithoutOfferOrPricingWrites() {
+    void zeroSkuSalePriceRejectsNonFixedButDoesNotPreventFixedSave() {
         Fixture f = fixture(0);
+        assertNonFixedSaveLeavesFactsUnchanged(f, discount(f.sku(), 10000L));
+        assertThat(page(f).path("suggestedSalePriceCents").asLong(-1)).isZero();
+    }
+
+    private static void assertNonFixedSaveLeavesFactsUnchanged(Fixture f, DraftLine nonFixed) {
         long before = pricingVersions(f.sku());
         long pointer = currentPricing(f.sku());
-        assertInvalid(() -> offers.createPublished(f.supplier(), List.of(discount(f.sku(), 10000L)), 1L));
+        assertNonFixedRejected(() -> offers.createPublished(f.supplier(), List.of(nonFixed), 1L), f.sku());
         assertThat(offers.page(f.supplier(), null, null, null, 1, 20).getTotal()).isZero();
         assertThat(pricingVersions(f.sku())).isEqualTo(before);
         assertThat(currentPricing(f.sku())).isEqualTo(pointer);
         String no = offers.createPublished(f.supplier(), List.of(fixed(f.sku())), 1L).getFirst();
-        var original = context.getBean(SupplierOfferMapper.class).selectByNo(no);
+        var mapper = context.getBean(SupplierOfferMapper.class);
+        var original = mapper.selectByNo(no);
+        assertThat(original.getCurrentVersionId()).isNotNull();
         before = pricingVersions(f.sku());
         pointer = currentPricing(f.sku());
-        assertInvalid(() -> offers.updateCommercial(f.supplier(), no, discount(f.sku(), 10000L), 1L));
-        assertThat(context.getBean(SupplierOfferMapper.class).selectByNo(no)).isEqualTo(original);
+        assertNonFixedRejected(() -> offers.updateCommercial(f.supplier(), no, nonFixed, 1L), f.sku());
+        assertThat(mapper.selectByNo(no)).isEqualTo(original);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version WHERE offer_id=?",
+                Long.class, original.getId())).isEqualTo(1L);
         assertThat(pricingVersions(f.sku())).isEqualTo(before);
         assertThat(currentPricing(f.sku())).isEqualTo(pointer);
-        assertThat(page(f).path("suggestedSalePriceCents").asLong(-1)).isZero();
     }
 
-    /** 首行下架身份插入后第二行拒绝，整批回滚；正式定价版本与指针始终不受草稿创建影响。 */
+    /** 即使第二行具备有效建议价，也不允许非固定价；首行及其定价事实不得残留。 */
     @Test
     void invalidSecondDiscountRollsBackFirstOfferWithoutPricingWrites() {
         Fixture f = fixture(9600);
-        PlatformSkuDO invalid = createSku(0);
+        PlatformSkuDO invalid = createSku(9600);
         long before = pricingVersions(f.sku());
         long pointer = currentPricing(f.sku());
         Map<String, Object> identity = jdbc.queryForMap("SELECT * FROM sc_platform_sku_pricing WHERE platform_sku_id=?", f.sku().getId());
         List<Map<String, Object>> versions = jdbc.queryForList("SELECT * FROM sc_platform_sku_pricing_version WHERE platform_sku_id=? ORDER BY id", f.sku().getId());
-        assertInvalid(() -> offers.createPublished(f.supplier(),
-                List.of(fixed(f.sku()), discount(invalid, 10000L)), 1L));
+        assertNonFixedRejected(() -> offers.createPublished(f.supplier(),
+                List.of(fixed(f.sku()), discount(invalid, 10000L)), 1L), invalid);
         assertThat(offers.page(f.supplier(), null, null, null, 1, 20).getTotal()).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_inventory_source WHERE supplier_id=?",
+                Long.class, f.profile().getId())).isZero();
         assertThat(pricingVersions(f.sku())).isEqualTo(before);
         assertThat(currentPricing(f.sku())).isEqualTo(pointer);
         assertThat(jdbc.queryForMap("SELECT * FROM sc_platform_sku_pricing WHERE platform_sku_id=?", f.sku().getId())).isEqualTo(identity);
         assertThat(jdbc.queryForList("SELECT * FROM sc_platform_sku_pricing_version WHERE platform_sku_id=? ORDER BY id", f.sku().getId())).isEqualTo(versions);
     }
 
-    private static void assertInvalid(Runnable action) {
+    private static void assertNonFixedRejected(Runnable action, PlatformSkuDO sku) {
         assertThatThrownBy(action::run).isInstanceOf(ServiceException.class)
-                .hasMessage("折扣模式要求SKU销售建议价大于0，请先在商品中心配置")
-                .extracting(ex -> ((ServiceException) ex).getCode()).isEqualTo(1_050_001_178);
+                .hasMessageContainingAll(sku.getSkuCode(), "固定价")
+                .extracting(ex -> ((ServiceException) ex).getCode()).isEqualTo(1_050_001_209);
     }
 
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             ProductCatalogCommandService.class, GenericBatchPricingService.class,
-            SupplierCooperativeProductService.class, ProductCenterTestConfiguration.class})
+            SupplierCooperativeProductService.class, CommercialOfferTestConfiguration.class})
     static class TestConfiguration {
         @Bean ObjectMapper objectMapper() { return new ObjectMapper().findAndRegisterModules(); }
-        /** 销售建议价/折扣准入链路不涉及发布；只补合作商品服务新增的发布编排依赖。 */
-        @Bean com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService publicationService() {
-            return mock(com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService.class);
-        }
         @Bean TaxRateDictionaryAdapter taxRateDictionaryAdapter() {
             TaxRateDictionaryAdapter adapter = mock(TaxRateDictionaryAdapter.class);
             when(adapter.requireEnabled(false, PricingTaxRateCodes.NON_TAXABLE))

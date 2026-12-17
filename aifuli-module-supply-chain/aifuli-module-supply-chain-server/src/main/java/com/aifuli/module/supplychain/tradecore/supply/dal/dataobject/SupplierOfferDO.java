@@ -1,6 +1,8 @@
 package com.aifuli.module.supplychain.tradecore.supply.dal.dataobject;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.Version;
@@ -28,6 +30,8 @@ public class SupplierOfferDO {
     private Long supplyScopeId;
     private String priceMode;
     private Long draftUnitPrice;
+    /** 合作改用固定价时必须清空历史折扣，不让 MyBatis 忽略 null。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Integer discountBp;
     private String offerSupplyMode;
     private Long draftMaxQuantity;

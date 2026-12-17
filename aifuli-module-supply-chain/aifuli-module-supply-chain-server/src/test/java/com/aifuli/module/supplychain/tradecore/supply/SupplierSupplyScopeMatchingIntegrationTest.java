@@ -4,7 +4,7 @@ import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDat
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
 import com.aifuli.module.supplychain.integration.system.TaxRateDictionaryAdapter;
-import com.aifuli.module.supplychain.testsupport.ProductCenterTestConfiguration;
+import com.aifuli.module.supplychain.testsupport.CommercialOfferTestConfiguration;
 import com.aifuli.module.supplychain.tradecore.catalog.application.*;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService.SaveSkuLine;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService.SaveSpuCommand;
@@ -18,7 +18,6 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCal
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.DraftLine;
-import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeDO;
@@ -59,7 +58,7 @@ import static org.mockito.Mockito.when;
 
 /**
  * 三入口供货范围一致性：独占MySQL8.4/完整Liquibase，真实Mapper分页与Spring事务。
- * 仅发布编排与外部字典挡板，不使用业务库、不调用供应商。
+ * 使用真实履约版本发布；只替代外部税率字典，不使用业务库、不调用供应商。
  * 设计见 docs/superpowers/specs/2026-10-20-supplier-supply-scope-matching-design.md#5-自动化门禁与人工验收。
  */
 class SupplierSupplyScopeMatchingIntegrationTest {
@@ -82,7 +81,8 @@ class SupplierSupplyScopeMatchingIntegrationTest {
     @BeforeAll
     static void start() {
         MYSQL.start();
-        context = new SpringApplicationBuilder(TestConfiguration.class).web(WebApplicationType.NONE).properties(Map.of(
+        context = new SpringApplicationBuilder(TestConfiguration.class).web(WebApplicationType.NONE)
+                .properties(CommercialOfferTestConfiguration.connectorProperties()).properties(Map.of(
                 "aifuli.supply-chain.enabled", true,
                 "aifuli.supply-chain.datasource.url", MYSQL.getJdbcUrl(),
                 "aifuli.supply-chain.datasource.username", MYSQL.getUsername(),
@@ -108,7 +108,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
     }
 
     @Test
-    void differentSellableCategoryAllowsSelectionsAndImmediateCommercialSaveWithoutExecutionVersions() {
+    void differentSellableCategoryAllowsSelectionsAndImmediateCommercialSaveWithExecutionVersions() {
         Fixture f = fixture();
         var scope = scope(f, "PHYSICAL", "EQUITY_PRODUCT", leaf, 100L);
         var sku = sku(f, "EQUITY_PRODUCT", leaf);
@@ -116,20 +116,23 @@ class SupplierSupplyScopeMatchingIntegrationTest {
         assertThat(pool(f, 1, 20).getTotal()).isEqualTo(1L);
         long pricingBefore = pricingVersions(sku);
         String offerNo = offers.createPublished(f.supplier().getSupplierCode(), List.of(line(sku)), 1L).getFirst();
+        var created = context.getBean(SupplierOfferMapper.class).selectByNo(offerNo);
+        assertThat(created.getCurrentVersionId()).isNotNull();
         offers.updateCommercial(f.supplier().getSupplierCode(), offerNo, line(sku), 1L);
         var saved = context.getBean(SupplierOfferMapper.class).selectByNo(offerNo);
         assertThat(saved.getSupplyScopeId()).isEqualTo(scope.getId());
         assertThat(saved.getDraftMaxQuantity()).isEqualTo(100L);
         assertThat(saved.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
         assertThat(saved.getCommercialRevision()).isEqualTo(2L);
-        assertThat(saved.getCurrentVersionId()).isNull();
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version WHERE offer_id=?", Long.class, saved.getId())).isZero();
+        assertThat(saved.getCurrentVersionId()).isNotNull().isNotEqualTo(created.getCurrentVersionId());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer_version WHERE offer_id=?", Long.class, saved.getId()))
+                .isEqualTo(2L);
         assertThat(pricingVersions(sku)).isGreaterThan(pricingBefore);
         assertThat(aggregate(f, 1, 20).getTotal()).isZero();
         assertThat(pool(f, 1, 20).getTotal()).isZero();
     }
 
-    /** 同一SPU跨可售品类、只配父分类，整批商业保存生效，不要求执行技术快照。 */
+    /** 同一 SPU 跨可售品类、只配父分类，整批商业保存与执行快照一起生效。 */
     @Test
     void batchCreatesAllThreeSkusInOneSpuUsingCrossCategoryParentScope() {
         Fixture f = fixture();
@@ -146,7 +149,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
             assertThat(offer.getSupplyScopeId()).isEqualTo(scope.getId());
             assertThat(offer.getDraftMaxQuantity()).isEqualTo(500L);
             assertThat(offer.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
-            assertThat(offer.getCurrentVersionId()).isNull();
+            assertThat(offer.getCurrentVersionId()).isNotNull();
         }
         // 退役后只恢复该SKU的选品资格，不改变其余两个已有合作商品的排除规则。
         offers.retire(f.supplier().getSupplierCode(), offerNos.getFirst(), 1L);
@@ -528,6 +531,7 @@ class SupplierSupplyScopeMatchingIntegrationTest {
                 .shortName("范围").supplierType("STANDARD_SUPPLIER").status(SupplierStatus.ACTIVE.getCode())
                 .version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(SupplierMapper.class).insert(supplier);
+        CommercialOfferTestConfiguration.publishDirectRechargeConnector(context, supplier.getSupplierCode());
         return new Fixture(supplier, "范围组" + id + "#");
     }
 
@@ -593,10 +597,9 @@ class SupplierSupplyScopeMatchingIntegrationTest {
     @Import({SupplyChainDataSourceConfiguration.class, UlidGenerator.class, BusinessNoGenerator.class,
             ProductCatalogCommandService.class, ProductCatalogQueryService.class, PlatformSkuQueryService.class,
             GenericBatchPricingService.class, SupplierCooperativeProductService.class,
-            SupplierSupplyScopeService.class, ProductCenterTestConfiguration.class})
+            SupplierSupplyScopeService.class, CommercialOfferTestConfiguration.class})
     static class TestConfiguration {
         @Bean ObjectMapper objectMapper() { return new ObjectMapper().findAndRegisterModules(); }
-        @Bean SupplierOfferPublicationService publicationService() { return mock(SupplierOfferPublicationService.class); }
         @Bean TaxRateDictionaryAdapter taxRateDictionaryAdapter() {
             var adapter = mock(TaxRateDictionaryAdapter.class);
             when(adapter.requireEnabled(false, PricingTaxRateCodes.NON_TAXABLE))

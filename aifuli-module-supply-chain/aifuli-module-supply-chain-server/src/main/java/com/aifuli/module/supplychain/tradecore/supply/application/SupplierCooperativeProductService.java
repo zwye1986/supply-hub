@@ -63,15 +63,15 @@ import java.util.TreeSet;
 import java.util.regex.Pattern;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.OFFER_SAVE_NOT_READY;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_NOT_FOUND;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_OFFER_OUT_OF_SCOPE;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT;
-import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_OFFER_SUGGESTED_SALE_PRICE_INVALID;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_SCOPE_CONFLICT;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_STATUS_CONFLICT;
 
 /**
- * 合作保存即生效，技术快照仅在真实依赖齐备时自动形成，不承担平台上下架意图。
+ * 合作保存原子提交商业条款与真实履约快照，只对草稿 SKU 执行首次自动上架。
  * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#5-商业报价保存即生效。
  */
 @Slf4j
@@ -137,12 +137,14 @@ public class SupplierCooperativeProductService {
         ProductCategoryCoverageService.CoverageResolver coverage = categoryCoverageService.loadResolver();
         var skuIds = lines.stream().map(line -> resolveLine(scopes, line, coverage).sku().getId()).distinct().sorted().toList();
         shelfService.lockSkus(skuIds);
+        var locked = publicationService.lockConnectorForCommercialSave(supplier, lines.getFirst().platformSkuCode());
         LocalDateTime now = databaseClock.now();
         List<String> offerNos = new ArrayList<>();
         for (DraftLine line : lines) {
             SupplierOfferDO offer = insertPublished(supplier, scopes, line, operatorId, now, coverage);
+            publicationService.materializeCommercialSave(offer, supplier,
+                    skuMapper.selectById(offer.getPlatformSkuId()), locked, operatorId);
             offerNos.add(offer.getOfferNo());
-            publicationService.requestOfferMaterialization(offer, operatorId);
         }
         shelfService.reconcileSkus(skuIds, true, operatorId);
         notifyPricing(skuIds);
@@ -172,7 +174,7 @@ public class SupplierCooperativeProductService {
 
     /**
      * 改价与供货模式沿用新增校验，在当前身份列推进商业修订并立即同步重算价格。
-     * 技术依赖完整时委托发布器追加执行快照，缺配置不阻断商业事实；旧版本永不改写。
+     * 委托发布器在本事务内追加执行快照；配置不足或持久化失败时保留原报价与快照。
      * 禁止改变已有Offer的platformSkuId，旧NULL修订仅在运营显式保存时转入新商业语义。
      * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#51-当前商业事实的唯一来源}。
      */
@@ -192,6 +194,7 @@ public class SupplierCooperativeProductService {
         List<SupplierSupplyScopeDO> scopes = scopeMapper.selectBySupplierId(supplier.getId());
         ResolvedOffer resolved = resolveLine(scopes, line, categoryCoverageService.loadResolver());
         shelfService.lockSkus(List.of(resolved.sku().getId()));
+        var locked = publicationService.lockConnectorForCommercialSave(supplier, line.platformSkuCode());
         SupplierOfferDO offer = requireLiveOffer(supplierCode, offerNo);
         if (!offer.getPlatformSkuId().equals(resolved.sku().getId())) {
             throw new IllegalArgumentException("Cannot change platform SKU of an existing offer");
@@ -208,9 +211,9 @@ public class SupplierCooperativeProductService {
         offer.setPlatformSkuId(resolved.sku().getId());
         offer.setExternalSkuCode(line.externalSkuCode());
         offer.setSupplyScopeId(resolved.scope().getId());
-        offer.setPriceMode(resolved.priceMode().name());
-        offer.setDraftUnitPrice(resolved.priceMode() == OfferPriceMode.FIXED ? line.unitPriceCents() : null);
-        offer.setDiscountBp(resolved.priceMode() == OfferPriceMode.DISCOUNT ? line.discountBp() : null);
+        offer.setPriceMode(OfferPriceMode.FIXED.name());
+        offer.setDraftUnitPrice(line.unitPriceCents());
+        offer.setDiscountBp(null);
         offer.setOfferSupplyMode(resolved.supplyMode().name());
         offer.setDraftMaxQuantity(resolved.maxQuantity());
         offer.setDraftMinQuantity(resolved.minQuantity());
@@ -219,11 +222,14 @@ public class SupplierCooperativeProductService {
         offer.setUpdatedBy(operatorId);
         offer.setUpdatedAt(databaseClock.now());
         try {
-            offerMapper.updateById(offer);
+            if (offerMapper.updateById(offer) != 1) {
+                throw new IllegalStateException("Offer commercial save lost optimistic lock");
+            }
         } catch (DuplicateKeyException duplicate) {
             throw translateExternalSkuConflict(duplicate, line.externalSkuCode());
         }
-        publicationService.requestOfferMaterialization(offer, operatorId);
+        publicationService.materializeCommercialSave(offer, supplier,
+                skuMapper.selectById(offer.getPlatformSkuId()), locked, operatorId);
         shelfService.reconcileSkus(List.of(resolved.sku().getId()), true, operatorId);
         notifyPricing(List.of(resolved.sku().getId()));
     }
@@ -406,9 +412,8 @@ public class SupplierCooperativeProductService {
                 .platformSkuId(resolved.sku().getId())
                 .externalSkuCode(line.externalSkuCode())
                 .supplyScopeId(resolved.scope().getId())
-                .priceMode(resolved.priceMode().name())
-                .draftUnitPrice(resolved.priceMode() == OfferPriceMode.FIXED ? line.unitPriceCents() : null)
-                .discountBp(resolved.priceMode() == OfferPriceMode.DISCOUNT ? line.discountBp() : null)
+                .priceMode(OfferPriceMode.FIXED.name())
+                .draftUnitPrice(line.unitPriceCents())
                 .offerSupplyMode(resolved.supplyMode().name())
                 .draftMaxQuantity(resolved.maxQuantity())
                 .draftMinQuantity(resolved.minQuantity())
@@ -491,21 +496,18 @@ public class SupplierCooperativeProductService {
             throw exception(SUPPLIER_OFFER_OUT_OF_SCOPE);
         }
         SupplierSupplyScopeDO scope = matchScope(scopes, spu, coverage);
-        OfferPriceMode priceMode = OfferPriceMode.fromCode(line.priceMode());
+        if (OfferPriceMode.fromCode(line.priceMode()) != OfferPriceMode.FIXED
+                || line.unitPriceCents() == null || line.unitPriceCents() <= 0) {
+            throw exception(OFFER_SAVE_NOT_READY, line.platformSkuCode(), "请选择固定价并填写大于零的供应价");
+        }
         SupplyMode supplyMode = SupplyMode.fromCode(line.supplyMode());
-        // 折扣只接受当前有效建议价，待计算/失败不能借用兼容列或历史成功金额。
-        // 设计见 docs/superpowers/specs/2026-10-19-suggested-sale-price-supply-base-design.md#4-数据模型与唯一取值入口。
-        Long suggestedPrice = priceMode == OfferPriceMode.DISCOUNT && SuggestedSalePriceResolver.isDynamic(sku)
-                ? suggestedSalePriceResolver.resolve(sku, databaseClock.now()).amountCents()
-                : SuggestedSalePriceResolver.evaluate(sku, null, null, null).amountCents();
-        validatePrice(priceMode, line, suggestedPrice);
         Long maxQuantity = line.maxQuantity() != null ? line.maxQuantity() : scope.getMaxQuantity();
         Long minQuantity = line.minQuantity() != null ? line.minQuantity() : DEFAULT_OFFER_MIN_QUANTITY;
         if (minQuantity == null || maxQuantity == null
                 || minQuantity < 1 || maxQuantity < minQuantity) {
-            throw new IllegalArgumentException("Offer quantity is invalid");
+            throw exception(OFFER_SAVE_NOT_READY, line.platformSkuCode(), "请填写有效的最低起购量和供货上限");
         }
-        return new ResolvedOffer(sku, scope, priceMode, supplyMode, maxQuantity, minQuantity);
+        return new ResolvedOffer(sku, scope, supplyMode, maxQuantity, minQuantity);
     }
 
     private static String currentTraceId() {
@@ -685,41 +687,13 @@ public class SupplierCooperativeProductService {
         return match.scope();
     }
 
-    /**
-     * 折扣准入读取事务内已加载SKU的权威销售建议价；历史客户端提示价可缺省或不一致，不参与准入。
-     * 创建和改价复用本校验，不改FIXED/REALTIME或履约版本冻结价。
-     * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md#4-服务端折扣准入。
-     */
-    private static void validatePrice(OfferPriceMode mode, DraftLine line, Long suggestedSalePrice) {
-        switch (mode) {
-            case FIXED -> {
-                if (line.unitPriceCents() == null || line.unitPriceCents() <= 0) {
-                    throw new IllegalArgumentException("FIXED price must be > 0");
-                }
-            }
-            case DISCOUNT -> {
-                if (suggestedSalePrice == null || suggestedSalePrice <= 0) {
-                    throw exception(SUPPLIER_OFFER_SUGGESTED_SALE_PRICE_INVALID);
-                }
-                if (line.discountBp() == null || line.discountBp() < 1 || line.discountBp() > 10_000) {
-                    throw new IllegalArgumentException("Discount basis points must be 1-10000");
-                }
-            }
-            case REALTIME -> {
-                if (line.unitPriceCents() != null) {
-                    throw new IllegalArgumentException("REALTIME must not set a fixed price");
-                }
-            }
-        }
-    }
-
-    private record ResolvedOffer(PlatformSkuDO sku, SupplierSupplyScopeDO scope, OfferPriceMode priceMode,
+    private record ResolvedOffer(PlatformSkuDO sku, SupplierSupplyScopeDO scope,
                                  SupplyMode supplyMode, Long maxQuantity, Long minQuantity) {
     }
 
     /**
-     * 商业条款输入；suggestedPriceCents仅为历史兼容提示字段，不作为服务端价格来源。
-     * 设计见 docs/superpowers/specs/2026-10-11-supplier-offer-sale-price-alignment-design.md#4-服务端折扣准入。
+     * 商业条款输入；折扣与建议价字段保留旧请求形状，保存准入仅接受明确填写的固定价。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#51-当前商业事实的唯一来源。
      */
     public record DraftLine(String platformSkuCode, String priceMode, Long unitPriceCents,
                              Integer discountBp, Long suggestedPriceCents, String supplyMode,
@@ -756,12 +730,12 @@ public class SupplierCooperativeProductService {
             @Schema(description = "SKU下架原因：MANUAL人工下架、NO_NORMAL_SUPPLIER无正常合作供应商、LEGACY_PARENT_BLOCKED历史父级阻断") String platformSkuUnshelveReason,
             @Schema(description = OfferFulfillmentScore.STABILITY_COMMENT) Integer stabilityScore,
             @Schema(description = OfferFulfillmentScore.TIMELINESS_COMMENT) Integer timelinessScore,
-            @Schema(description = "供应商侧商品编码，技术齐备时自动冻结进执行版本") String externalSkuCode,
+            @Schema(description = "供应商侧商品编码，合作保存时一并冻结进执行版本") String externalSkuCode,
             @Schema(description = "当前已发布履约版本ID；为空表示尚未配置履约") Long currentVersionId,
             @Schema(description = "Offer聚合乐观锁版本号，不是商业发布步骤") Long offerVersion,
             @Schema(description = "执行快照诊断：NOT_CONFIGURED尚无快照，STALE快照与当前商业字段不一致，READY字段一致；不代表实际路由就绪") String fulfillmentStatus,
             @Schema(description = "旧技术诊断兼容字段，不授权调用已停用的业务上下架接口") Boolean canPublish,
-            @Schema(description = "旧技术诊断的中文原因，不阻断商业保存") String publishBlockedReason,
+            @Schema(description = "只读技术诊断的中文原因，保存以服务端事务内校验为准") String publishBlockedReason,
             @JsonIgnore @Schema(hidden = true) Resolution suggestedPriceResolution) {
 
         @JsonProperty(value = "suggestedSalePriceStatus", access = JsonProperty.Access.READ_ONLY)

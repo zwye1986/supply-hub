@@ -9,6 +9,7 @@ import com.aifuli.module.supplychain.infrastructure.timer.PersistentTimer;
 import com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadata;
 import com.aifuli.module.supplychain.supplieradapter.metadata.AdapterMetadataRegistry;
 import com.aifuli.module.supplychain.supplieradapter.metadata.Capability;
+import com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata;
 import com.aifuli.module.supplychain.supplieradapter.metadata.ClosedJsonSchemaValidator;
 import com.aifuli.module.supplychain.supplieradapter.metadata.CompletionMode;
 import com.aifuli.module.supplychain.supplieradapter.metadata.CreateIdempotencyMode;
@@ -45,6 +46,7 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferVersionMapper;
 import com.aifuli.module.supplychain.tradecore.supply.domain.ConnectorVersionStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.CredentialStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.InventorySourceStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferFulfillmentScore;
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
@@ -65,8 +67,14 @@ import java.time.LocalDateTime;
 
 import static com.aifuli.framework.common.exception.util.ServiceExceptionUtil.exception;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.OFFER_CAPABILITY_MISSING;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.OFFER_SAVE_NOT_READY;
 import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_NO_PUBLISHED_CONNECTOR;
+import static com.aifuli.module.supplychain.error.SupplyChainErrorCodeConstants.SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT;
 
+/**
+ * 在调用方的事务中冻结可执行履约版本；存量技术协调另起事务，不改变商业条款或 SKU 上下架。
+ * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
+ */
 @Service
 @Slf4j
 @RequiredArgsConstructor
@@ -78,6 +86,7 @@ public class SupplierOfferPublicationService {
     @jakarta.annotation.Resource private ProductSupplyShelfService shelfService;
     @jakarta.annotation.Resource private PlatformSkuMapper skuMapper;
     @jakarta.annotation.Resource private PlatformSkuPricingMapper pricingMapper;
+    @jakarta.annotation.Resource private ConnectorCredentialBindingValidator credentialBindingValidator;
 
     private static final String TRANSACTION_MANAGER = "supplyChainTransactionManager";
     private static final String OUTBOX_TARGET = "supply-availability-recalculation";
@@ -103,7 +112,7 @@ public class SupplierOfferPublicationService {
     private final ObjectMapper objectMapper;
     private final ProductSellabilityService productSellabilityService;
     private final ApplicationEventPublisher eventPublisher;
-    /** 技术快照发布与执行共用adapterType白名单，不参与商业保存门禁。 */
+    /** 商业保存、技术快照发布与执行共用 adapterType 白名单。 */
     private final AdapterTypeAllowList adapterTypeAllowList;
     private final CredentialSetMapper credentialSetMapper;
 
@@ -221,7 +230,7 @@ public class SupplierOfferPublicationService {
             throw new IllegalArgumentException("技术发布不能覆盖当前商业条款，请使用合作保存入口");
         }
         InventorySourceDO source = inventorySourceMapper.selectByNoForUpdate(command.inventorySourceNo());
-        PublishResult result = publishLocked(command, offer, supplier, sku, locked, source);
+        PublishResult result = publishLocked(command, offer, supplier, sku, locked, source, false);
         notifyPricing(List.of(offer.getPlatformSkuId()));
         return result;
     }
@@ -232,7 +241,8 @@ public class SupplierOfferPublicationService {
      * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#8-事务并发与所有权。
      */
     private PublishResult publishLocked(PublishOfferCommand command, SupplierOfferDO offer, SupplierDO supplier,
-                                        PlatformSkuDO sku, LockedConnector locked, InventorySourceDO source) {
+                                        PlatformSkuDO sku, LockedConnector locked, InventorySourceDO source,
+                                        boolean commercialSave) {
         validateCommercialTerms(command);
         SupplierConnectorDO connector = locked.connector();
         SupplierConnectorVersionDO connectorVersion = locked.version();
@@ -250,11 +260,13 @@ public class SupplierOfferPublicationService {
         AdapterMetadata metadata = metadataRegistry.require(connector.getAdapterType());
         // 手工发布和自动物化在同一写入边界封闭卡管画像，不能只依赖默认值。
         // 设计见 docs/superpowers/specs/2026-11-13-cardshop-aggregate-supplier-integration-design.md#61-元数据和冻结执行参数。
-        if (metadata instanceof com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata) {
+        if (metadata instanceof CardshopOrderV1Metadata) {
             // 发布与执行票据共用同一编码契约；带.等非法编码不得进入供给版本，避免首次执行在领取前失败。
             if (command.externalSkuCode() == null || !command.externalSkuCode().matches(
-                    com.aifuli.module.supplychain.supplieradapter.metadata.CardshopOrderV1Metadata.EXTERNAL_SKU_CODE_PATTERN)) {
-                throw new IllegalArgumentException("卡管商品编码必须符合执行票据字符集与长度[A-Za-z0-9_-]{1,32}");
+                    CardshopOrderV1Metadata.EXTERNAL_SKU_CODE_PATTERN)) {
+                String reason = "卡管商品编码必须符合执行票据字符集与长度[A-Za-z0-9_-]{1,32}";
+                if (commercialSave) throw exception(OFFER_SAVE_NOT_READY, sku.getSkuCode(), reason);
+                throw new IllegalArgumentException(reason);
             }
             ExecutionProfileDefaults profile = metadata.defaultExecutionProfile();
             if (command.minQuantity() != 1 || command.maxQuantity() != 1 || command.quantityStep() != 1
@@ -293,7 +305,7 @@ public class SupplierOfferPublicationService {
                 .validTo(command.validTo()).publishReason(command.publishReason())
                 .publishedBy(command.operatorId()).publishedAt(now).createdAt(now).build();
         offerVersionMapper.insert(version);
-        upsertExternalSkuBinding(offer, version, connector, now);
+        upsertExternalSkuBinding(offer, version, connector, now, commercialSave);
 
         long nextAggregateVersion = offer.getVersion() + 1;
         int updated = offerMapper.update(null, new LambdaUpdateWrapper<SupplierOfferDO>()
@@ -317,7 +329,7 @@ public class SupplierOfferPublicationService {
 
     /**
      * 旧单货源上架/发布变更接口仅保留迁移拒绝，不写SKU状态、商业条款或执行版本。
-     * 商业保存即时生效，完整执行快照在提交后由可靠任务准备；不得借此恢复旧技术门禁。
+     * 商业保存已在原事务准备完整执行快照，不得借此绕过准入。
      * 设计见 {@code docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#53-旧合作状态与旧接口}。
      */
     @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
@@ -327,7 +339,7 @@ public class SupplierOfferPublicationService {
     }
 
     /**
-     * 与商业／技术变更原子登记任务，不在请求事务内读取任何技术配置。
+     * 与存量技术变更原子登记任务；商业保存不依赖该任务。
      * changeKey须包含真实变更身份及修订，任务只携带定位信息，消费时重读当前事实。
      * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
      */
@@ -337,13 +349,6 @@ public class SupplierOfferPublicationService {
         for (SupplierOfferDO offer : offerMapper.selectPublishedBySupplier(supplierId)) {
             scheduleMaterialization(offer, changeKey + ":" + offer.getOfferNo(), operatorId);
         }
-    }
-
-    /** 商业保存逐合作修订登记，不能仅以未变化的供应商版本去重。设计见上述设计§5.2。 */
-    @Transactional(transactionManager = TRANSACTION_MANAGER, rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
-    public void requestOfferMaterialization(SupplierOfferDO offer, Long operatorId) {
-        SupplierLifecycleTransactions.requireReadCommitted();
-        scheduleMaterialization(offer, "offer:" + offer.getOfferNo() + ":" + offer.getCommercialRevision(), operatorId);
     }
 
     private void scheduleMaterialization(SupplierOfferDO offer, String changeKey, Long operatorId) {
@@ -370,26 +375,53 @@ public class SupplierOfferPublicationService {
         return lockConnector(supplier, null);
     }
 
+    /** 合作保存已锁供应商及全部目标 SKU；同批只锁一次共同的技术配置。 */
+    LockedConnector lockConnectorForCommercialSave(SupplierDO supplier, String skuCode) {
+        if (!Objects.equals(supplier.getStatus(), SupplierStatus.ACTIVE.getCode())) {
+            throw exception(OFFER_SAVE_NOT_READY, skuCode, "请先启用供应商");
+        }
+        return lockConnector(supplier, null, skuCode);
+    }
+
+    /** 在商业保存事务内准备真实快照；不另开事务、调度补版本任务或先行重算价格。 */
+    void materializeCommercialSave(SupplierOfferDO offer, SupplierDO supplier, PlatformSkuDO sku,
+                                   LockedConnector locked, Long operatorId) {
+        materializePrepared(offer, supplier, sku, locked, operatorId, true);
+    }
+
     /**
      * 在预先取得的真实技术锁内物化当前商业修订。不会递归触发定价/平台状态联动，也不改历史版本。
      * 即使SKU已下架也可以准备技术快照，但恢复配置不会自动上架它。
      */
     private void materializePrepared(SupplierOfferDO offer, SupplierDO supplier, PlatformSkuDO sku,
-                             LockedConnector locked, Long operatorId) {
+                                     LockedConnector locked, Long operatorId, boolean commercialSave) {
         SupplierOfferVersionDO current = offer.getCurrentVersionId() == null ? null : offerVersionMapper.selectById(offer.getCurrentVersionId());
         var terms = SupplierOfferEligibilityService.commercialTerms(offer, current, now());
-        if (offer.getCommercialRevision() == null || terms == null || locked == null
-                || !Objects.equals(supplier.getStatus(), SupplierStatus.ACTIVE.getCode())) return;
         if (sku == null) throw new IllegalStateException("Offer SKU is missing");
+        if (offer.getCommercialRevision() == null || terms == null || locked == null
+                || !Objects.equals(supplier.getStatus(), SupplierStatus.ACTIVE.getCode())) {
+            if (commercialSave) throw new IllegalStateException("Validated commercial offer is not materializable");
+            return;
+        }
         Capability capability = derivePrimaryCapability(sku.getFulfillmentType());
-        ExecutionProfileDefaults profile = metadataRegistry.require(locked.connector().getAdapterType()).defaultExecutionProfile();
+        String adapterType = locked.connector().getAdapterType();
+        AdapterMetadata metadata = metadataRegistry.require(adapterType);
+        ExecutionProfileDefaults profile = metadata.defaultExecutionProfile();
         if (!SupplierOfferEligibilityService.executionCapabilitiesEnabled(sku.getFulfillmentType(), capability.name(),
                 profile.completionMode().code(), profile.unknownResultPolicy().code(), locked.capabilities())) {
+            if (commercialSave) {
+                throw exception(OFFER_SAVE_NOT_READY, sku.getSkuCode(),
+                        "请在履约技术配置中启用匹配的履约能力（含所需查单或回调能力）并重新发布连接器");
+            }
             throw exception(OFFER_CAPABILITY_MISSING, supplier.getSupplierCode(), capability.name());
+        }
+        long executionMaxQuantity = SupplierOfferEligibilityService.executionMaxQuantity(terms.maxQuantity(), adapterType);
+        if (commercialSave && executionMaxQuantity < terms.minQuantity()) {
+            throw exception(OFFER_SAVE_NOT_READY, sku.getSkuCode(), "最低起购量超过履约上限，请调整数量");
         }
         String sourceNo = ensureActiveRemoteInventory(offer, operatorId);
         InventorySourceDO source = inventorySourceMapper.selectByNoForUpdate(sourceNo);
-        if (current != null && SupplierOfferEligibilityService.matchesCurrentCommercial(offer, current, locked.connector().getAdapterType())
+        if (current != null && SupplierOfferEligibilityService.matchesCurrentCommercial(offer, current, adapterType)
                 && Objects.equals(current.getConnectorVersionId(), locked.version().getId())
                 && Objects.equals(current.getInventorySourceId(), source.getId())
                 && Objects.equals(current.getPrimaryCapabilityCode(), capability.name())
@@ -398,7 +430,7 @@ public class SupplierOfferPublicationService {
                 && Objects.equals(current.getUnknownResultPolicy(), profile.unknownResultPolicy().code())
                 && Objects.equals(current.getPartialDeliveryMode(), profile.partialDeliveryMode().code())
                 && Objects.equals(current.getResultMultiplicity(), profile.resultMultiplicity().code())
-                && Objects.equals(current.getFulfillmentConfigSchemaVersion(), metadataRegistry.require(locked.connector().getAdapterType()).offerSchemaVersion())
+                && Objects.equals(current.getFulfillmentConfigSchemaVersion(), metadata.offerSchemaVersion())
                 && Objects.equals(parse(current.getFulfillmentConfigJson()), parse(profile.fulfillmentConfigJson()))
                 && current.getValidFrom() != null && !current.getValidFrom().isAfter(now())
                 && (current.getValidTo() == null || current.getValidTo().isAfter(now()))) return;
@@ -406,11 +438,12 @@ public class SupplierOfferPublicationService {
         if (traceId == null || traceId.isBlank()) traceId = "admin-" + java.util.UUID.randomUUID();
         publishLocked(new PublishOfferCommand(offer.getOfferNo(), offer.getVersion(), terms.externalSkuCode(), terms.unitPriceCents(),
                 locked.version().getId(), sourceNo, terms.minQuantity(),
-                SupplierOfferEligibilityService.executionMaxQuantity(terms.maxQuantity(), locked.connector().getAdapterType()),
+                executionMaxQuantity,
                 terms.quantityStep(), capability.name(),
                 profile.completionMode().code(), profile.createIdempotencyMode().code(), profile.unknownResultPolicy().code(),
                 profile.partialDeliveryMode().code(), profile.resultMultiplicity().code(), profile.fulfillmentConfigJson(),
-                now(), null, AUTO_MATERIALIZATION_REASON, operatorId, traceId, null, null), offer, supplier, sku, locked, source);
+                now(), null, AUTO_MATERIALIZATION_REASON, operatorId, traceId, null, null),
+                offer, supplier, sku, locked, source, commercialSave);
     }
 
     /**
@@ -433,7 +466,7 @@ public class SupplierOfferPublicationService {
         LockedConnector locked = prepareMaterialization(supplier);
         if (locked == null) throw new IllegalStateException("Offer execution connector is not ready");
         SupplierOfferDO offer = offerMapper.selectByNoForUpdate(offerNo);
-        materializePrepared(offer, supplier, skuMapper.selectById(offer.getPlatformSkuId()), locked, operatorId);
+        materializePrepared(offer, supplier, skuMapper.selectById(offer.getPlatformSkuId()), locked, operatorId, false);
         notifyPricing(List.of(offer.getPlatformSkuId()));
     }
 
@@ -505,7 +538,7 @@ public class SupplierOfferPublicationService {
     }
 
     private void upsertExternalSkuBinding(SupplierOfferDO offer, SupplierOfferVersionDO version,
-                                          SupplierConnectorDO connector, LocalDateTime now) {
+                                          SupplierConnectorDO connector, LocalDateTime now, boolean commercialSave) {
         SupplierExternalSkuBindingDO conflict = externalSkuBindingMapper.selectByConnectorAndExternalSku(
                 connector.getId(), version.getExternalSkuCode());
         if (conflict != null && !conflict.getOfferId().equals(offer.getId())) {
@@ -513,11 +546,18 @@ public class SupplierOfferPublicationService {
             // NULL历史身份的未发布草稿不构成释放依据；绑定回收与新执行版本同事务，旧订单版本不变。
             // 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
             SupplierOfferDO previousOffer = offerMapper.selectById(conflict.getOfferId());
-            boolean released = previousOffer != null && Objects.equals(previousOffer.getSupplierId(), offer.getSupplierId())
-                    && (Objects.equals(previousOffer.getStatus(), OfferStatus.RETIRED.getCode())
+            if (previousOffer == null || !Objects.equals(previousOffer.getSupplierId(), offer.getSupplierId())) {
+                throw new IllegalStateException("External SKU binding owner is missing or mismatched");
+            }
+            assertBindingVersionOwner(conflict);
+            boolean released = Objects.equals(previousOffer.getStatus(), OfferStatus.RETIRED.getCode())
                     || (previousOffer.getCommercialRevision() != null
-                    && !Objects.equals(previousOffer.getExternalSkuCode(), version.getExternalSkuCode())));
+                    && !Objects.equals(previousOffer.getExternalSkuCode(), version.getExternalSkuCode()));
             if (!released) {
+                if (commercialSave) {
+                    throw exception(SUPPLIER_OFFER_EXTERNAL_SKU_CONFLICT, version.getExternalSkuCode(),
+                            "合作商品「" + previousOffer.getOfferNo() + "」");
+                }
                 throw new IllegalStateException("External SKU is already bound to another offer");
             }
             if (externalSkuBindingMapper.deleteById(conflict.getId()) != 1) {
@@ -532,6 +572,7 @@ public class SupplierOfferPublicationService {
                     .version(0L).updatedAt(now).build());
             return;
         }
+        assertBindingVersionOwner(binding);
         binding.setConnectorId(connector.getId());
         binding.setExternalSkuCode(version.getExternalSkuCode());
         binding.setOfferVersionId(version.getId());
@@ -541,36 +582,72 @@ public class SupplierOfferPublicationService {
         }
     }
 
+    private void assertBindingVersionOwner(SupplierExternalSkuBindingDO binding) {
+        var boundVersion = offerVersionMapper.selectById(binding.getOfferVersionId());
+        if (boundVersion == null || !Objects.equals(boundVersion.getOfferId(), binding.getOfferId())) {
+            throw new IllegalStateException("External SKU binding version is missing or ownership mismatched");
+        }
+    }
+
     /** 先定位凭据集，再按固定顺序锁后重读与核对全部发布依赖。设计见上述设计§3.4。 */
     private LockedConnector lockConnector(SupplierDO supplier, Long requestedVersionId) {
+        return lockConnector(supplier, requestedVersionId, null);
+    }
+
+    private LockedConnector lockConnector(SupplierDO supplier, Long requestedVersionId, String commercialSkuCode) {
         SupplierConnectorVersionDO requested = requestedVersionId == null ? null
                 : connectorVersionMapper.selectById(requestedVersionId);
         SupplierConnectorDO located = requestedVersionId == null ? connectorMapper.selectPublishedBySupplier(supplier.getId())
                 : requested == null ? null : connectorMapper.selectById(requested.getConnectorId());
         if (located == null || located.getCurrentVersionId() == null) {
+            if (commercialSkuCode != null) {
+                throw exception(OFFER_SAVE_NOT_READY, commercialSkuCode, "请先在履约技术配置中发布有效连接器");
+            }
             throw exception(SUPPLIER_NO_PUBLISHED_CONNECTOR, supplier.getSupplierCode());
         }
         Long versionId = requestedVersionId == null ? located.getCurrentVersionId() : requestedVersionId;
         SupplierConnectorVersionDO versionProbe = requestedVersionId == null
                 ? connectorVersionMapper.selectById(versionId) : requested;
         if (versionProbe == null) {
+            if (commercialSkuCode != null) throw new IllegalStateException("Published connector version is missing");
             throw exception(SUPPLIER_NO_PUBLISHED_CONNECTOR, supplier.getSupplierCode());
         }
         Long credentialSetId = versionProbe.getCredentialSetId();
-        if (credentialSetId != null && credentialSetMapper.selectByIdForUpdate(credentialSetId) == null) {
-            throw new IllegalStateException("Connector credential set is missing");
+        if (credentialSetId != null) {
+            var credentialSet = credentialSetMapper.selectByIdForUpdate(credentialSetId);
+            if (credentialSet == null || (commercialSkuCode != null
+                    && !Objects.equals(credentialSet.getSupplierId(), supplier.getId()))) {
+                throw new IllegalStateException("Connector credential set is missing or ownership mismatched");
+            }
+            if (commercialSkuCode != null && !Objects.equals(credentialSet.getStatus(), CredentialStatus.ACTIVE.getCode())) {
+                throw exception(OFFER_SAVE_NOT_READY, commercialSkuCode, "请启用凭据集并重新发布连接器");
+            }
         }
         SupplierConnectorDO connector = connectorMapper.selectByIdForUpdate(located.getId());
         SupplierConnectorVersionDO version = connectorVersionMapper.selectByIdForUpdate(versionId);
-        if (connector == null || version == null || connector.getStatus() == null
-                || connector.getStatus() != SupplierOfferEligibilityService.CONNECTOR_ACTIVE
-                || version.getStatus() == null || version.getStatus() != ConnectorVersionStatus.PUBLISHED.getCode()
+        if (connector == null || version == null
                 || !Objects.equals(connector.getSupplierId(), supplier.getId())
                 || !Objects.equals(version.getConnectorId(), connector.getId())
                 || !Objects.equals(version.getId(), connector.getCurrentVersionId())
-                || !Objects.equals(version.getCredentialSetId(), credentialSetId)
-                || !adapterTypeAllowList.isAllowed(connector.getAdapterType())) {
+                || !Objects.equals(version.getCredentialSetId(), credentialSetId)) {
+            if (commercialSkuCode != null) throw new IllegalStateException("Published connector reference is corrupted");
             throw exception(SUPPLIER_NO_PUBLISHED_CONNECTOR, supplier.getSupplierCode());
+        }
+        if (!Objects.equals(connector.getStatus(), SupplierOfferEligibilityService.CONNECTOR_ACTIVE)
+                || !Objects.equals(version.getStatus(), ConnectorVersionStatus.PUBLISHED.getCode())) {
+            if (commercialSkuCode != null) {
+                throw exception(OFFER_SAVE_NOT_READY, commercialSkuCode, "请先在履约技术配置中发布有效连接器");
+            }
+            throw exception(SUPPLIER_NO_PUBLISHED_CONNECTOR, supplier.getSupplierCode());
+        }
+        if (!adapterTypeAllowList.isAllowed(connector.getAdapterType())) {
+            if (commercialSkuCode != null) {
+                throw exception(OFFER_SAVE_NOT_READY, commercialSkuCode, "连接器适配器未在白名单启用，请联系管理员");
+            }
+            throw exception(SUPPLIER_NO_PUBLISHED_CONNECTOR, supplier.getSupplierCode());
+        }
+        if (commercialSkuCode != null) {
+            credentialBindingValidator.verify(metadataRegistry.require(connector.getAdapterType()), supplier.getId(), version, true);
         }
         List<SupplierConnectorCapabilityDO> capabilities = capabilityMapper.selectByConnectorVersionIdForUpdate(versionId);
         return new LockedConnector(connector, version, capabilities);

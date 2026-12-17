@@ -3,21 +3,18 @@ package com.aifuli.module.supplychain.testsupport;
 import com.aifuli.module.supplychain.infrastructure.configuration.SupplyChainDataSourceConfiguration;
 import com.aifuli.module.supplychain.infrastructure.identity.BusinessNoGenerator;
 import com.aifuli.module.supplychain.infrastructure.identity.UlidGenerator;
-import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCategoryCoverageService;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSpuDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSpuMapper;
-import com.aifuli.module.supplychain.tradecore.catalog.pricing.SuggestedSalePriceResolver;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
 import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.DraftLine;
-import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferEligibilityService;
-import com.aifuli.module.supplychain.tradecore.supply.application.SupplierOfferPublicationService;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierSupplyScopeDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMapper;
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierSupplyScopeMapper;
+import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -33,8 +30,6 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.MySQLContainer;
-
-import static org.mockito.Mockito.mock;
 
 /**
  * 编码占用门禁：独占一次性MySQL，真实Liquibase、Mapper、RC事务与供应商锁，无外呼或共享库连接。
@@ -53,6 +48,7 @@ public abstract class SupplierExternalSkuTestSupport {
     static void start() {
         MYSQL.start();
         context = new SpringApplicationBuilder(TestConfiguration.class).web(WebApplicationType.NONE)
+                .properties(CommercialOfferTestConfiguration.connectorProperties())
                 .properties(Map.of("aifuli.supply-chain.enabled", true,
                         "aifuli.supply-chain.datasource.url", MYSQL.getJdbcUrl(),
                         "aifuli.supply-chain.datasource.username", MYSQL.getUsername(),
@@ -73,10 +69,16 @@ public abstract class SupplierExternalSkuTestSupport {
     protected record Fixture(String supplierCode, Long supplierId, PlatformSkuDO first, PlatformSkuDO second) { }
 
     protected static Fixture fixture() {
+        var fixture = fixtureWithoutConnector();
+        CommercialOfferTestConfiguration.publishDirectRechargeConnector(context, fixture.supplierCode());
+        return fixture;
+    }
+
+    protected static Fixture fixtureWithoutConnector() {
         var now = LocalDateTime.now();
         String code = "EXT_SUP_" + SEQUENCE.incrementAndGet();
         var supplier = SupplierDO.builder().supplierCode(code).supplierName("编码占用回归")
-                .shortName("编码回归").supplierType("STANDARD_SUPPLIER").status((short) 10)
+                .shortName("编码回归").supplierType("STANDARD_SUPPLIER").status(SupplierStatus.ACTIVE.getCode())
                 .version(0L).createdAt(now).updatedAt(now).build();
         context.getBean(SupplierMapper.class).insert(supplier);
         context.getBean(SupplierSupplyScopeMapper.class).insert(SupplierSupplyScopeDO.builder()
@@ -113,10 +115,8 @@ public abstract class SupplierExternalSkuTestSupport {
 
     @Configuration(proxyBeanMethods = false)
     @Import({SupplyChainDataSourceConfiguration.class, BusinessNoGenerator.class, UlidGenerator.class,
-            ProductCategoryCoverageService.class, SuggestedSalePriceResolver.class, SupplierCooperativeProductService.class})
+            CommercialOfferTestConfiguration.class, SupplierCooperativeProductService.class})
     static class TestConfiguration {
         @Bean ObjectMapper objectMapper() { return new ObjectMapper().findAndRegisterModules(); }
-        @Bean SupplierOfferPublicationService publication() { return mock(SupplierOfferPublicationService.class); }
-        @Bean SupplierOfferEligibilityService eligibility() { return mock(SupplierOfferEligibilityService.class); }
     }
 }

@@ -9,6 +9,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -20,12 +21,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTestSupport {
     @ParameterizedTest
-    @ValueSource(shorts = {0, 10})
-    void draftAndPublishedIdentitiesAlsoOwnExternalCode(short status) {
+    @EnumSource(value = OfferStatus.class, names = {"DRAFT", "PUBLISHED", "SUSPENDED"})
+    void retainedIdentitiesStillOwnExternalCode(OfferStatus status) {
         var f = fixture();
         var occupied = service.createPublished(f.supplierCode(), List.of(line(f.first(), "OWNED")), 1L).getFirst();
-        // 隔离库直接准备历史身份状态，不将本用例误当作正式发布流程验收。
-        jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE offer_no=?", status, occupied);
+        // 只模拟不能再从当前业务入口产生的存量状态，回归旧身份保留编码的行为。
+        if (status != OfferStatus.PUBLISHED) {
+            jdbc.update("UPDATE sc_supplier_offer SET status=? WHERE offer_no=?", status.getCode(), occupied);
+        }
         assertConflict(() -> service.createPublished(f.supplierCode(), List.of(line(f.second(), "OWNED")), 1L),
                 "OWNED", f.first().getSkuCode());
         assertThat(offerCount(f)).isEqualTo(1);
@@ -33,7 +36,7 @@ class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTest
 
     @ParameterizedTest
     @ValueSource(strings = {"SHARED", "shared", "sharéd"})
-    void suspendedOfferOwnsCodeUsingDatabaseCollation(String candidate) {
+    void offerOwnsCodeUsingDatabaseCollation(String candidate) {
         var f = fixture();
         service.createPublished(f.supplierCode(), List.of(line(f.first(), "SHARED")), 1L);
         assertConflict(() -> service.createPublished(f.supplierCode(), List.of(line(f.second(), candidate)), 1L),
@@ -42,7 +45,7 @@ class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTest
     }
 
     @Test
-    void editExcludesSelfAndRejectsAnotherOwnerWithoutChangingDraft() {
+    void editExcludesSelfAndRejectsAnotherOwnerWithoutChangingSavedOffer() {
         var f = fixture();
         var numbers = service.createPublished(f.supplierCode(),
                 List.of(line(f.first(), "FIRST"), line(f.second(), "SECOND")), 1L);
@@ -61,7 +64,12 @@ class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTest
         var replacement = service.createPublished(f.supplierCode(), List.of(line(f.second(), "REUSABLE")), 1L).getFirst();
         assertThat(offerMapper.selectByNo(original).getStatus()).isEqualTo(OfferStatus.RETIRED.getCode());
         assertThat(offerMapper.selectByNo(original).getExternalSkuCode()).isEqualTo("REUSABLE");
-        assertThat(offerMapper.selectByNo(replacement).getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+        var saved = offerMapper.selectByNo(replacement);
+        assertThat(saved.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
+        assertThat(saved.getCurrentVersionId()).isNotNull();
+        assertThat(jdbc.queryForObject("SELECT offer_version_id FROM sc_supplier_external_sku_binding "
+                + "WHERE offer_id=? AND external_sku_code=?", Long.class, saved.getId(), "REUSABLE"))
+                .isEqualTo(saved.getCurrentVersionId());
         assertThat(offerCount(f)).isEqualTo(2);
     }
 
@@ -81,6 +89,11 @@ class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTest
         assertConflict(() -> service.createDrafts(f.supplierCode(),
                 List.of(line(f.first(), "BATCH"), line(f.second(), "batch")), 1L), "batch", f.first().getSkuCode());
         assertThat(offerCount(f)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_inventory_source WHERE supplier_id=?",
+                Long.class, f.supplierId())).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_external_sku_binding b "
+                        + "JOIN sc_supplier_connector c ON c.id=b.connector_id WHERE c.supplier_id=?",
+                Long.class, f.supplierId())).isZero();
     }
 
     @Test
@@ -88,7 +101,7 @@ class SupplierExternalSkuConflictIntegrationTest extends SupplierExternalSkuTest
         var f = fixture();
         var occupied = service.createPublished(f.supplierCode(), List.of(line(f.first(), "TAKEN")), 1L).getFirst();
         var before = offerMapper.selectByNo(occupied);
-        var third = fixture();
+        var third = fixtureWithoutConnector();
         assertConflict(() -> service.createPublished(f.supplierCode(),
                 List.of(line(f.second(), "FREE"), line(third.first(), "TAKEN")), 1L), "TAKEN", f.first().getSkuCode());
         assertThat(offerCount(f)).isEqualTo(1);

@@ -25,7 +25,9 @@ import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.dal.mysql.BuyerProjectMapper;
 import com.aifuli.module.supplychain.tradecore.buyer.domain.BuyerProjectStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerListingPublicationService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.BuyerCatalogProperties;
 import com.aifuli.module.supplychain.tradecore.catalog.application.ProductCatalogCommandService;
+import com.aifuli.module.supplychain.tradecore.catalog.application.ProjectListingCommandService;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerListingAvailabilityDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.BuyerListingDO;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.PlatformSkuDO;
@@ -33,6 +35,9 @@ import com.aifuli.module.supplychain.tradecore.catalog.dal.dataobject.ProjectSku
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerListingAvailabilityMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.BuyerListingMapper;
 import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.PlatformSkuMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.dal.mysql.StandardPricingQuoteMapper;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.BuyerListingManagementMode;
+import com.aifuli.module.supplychain.tradecore.catalog.domain.BuyerListingStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.CatalogEntityStatus;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.FulfillmentType;
 import com.aifuli.module.supplychain.tradecore.catalog.domain.ListingAvailability;
@@ -49,6 +54,8 @@ import com.aifuli.module.supplychain.tradecore.catalog.pricing.GenericPricingCal
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.PricingTaxRateCodes;
 import com.aifuli.module.supplychain.tradecore.catalog.pricing.StandardPricingQuoteService;
 import com.aifuli.module.supplychain.routing.application.RoutingPolicyPublicationService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService;
+import com.aifuli.module.supplychain.tradecore.supply.application.SupplierSupplyScopeService;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.CredentialSlotDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.InventorySourceDO;
 import com.aifuli.module.supplychain.tradecore.supply.dal.dataobject.SupplierConnectorDO;
@@ -65,7 +72,9 @@ import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferMap
 import com.aifuli.module.supplychain.tradecore.supply.dal.mysql.SupplierOfferVersionMapper;
 import com.aifuli.module.supplychain.tradecore.supply.domain.ConnectorVersionStatus;
 import com.aifuli.module.supplychain.tradecore.supply.domain.InventorySourceStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.OfferPriceMode;
 import com.aifuli.module.supplychain.tradecore.supply.domain.OfferStatus;
+import com.aifuli.module.supplychain.tradecore.supply.domain.SupplyMode;
 import com.aifuli.module.supplychain.tradecore.supply.domain.SupplierStatus;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -1135,6 +1144,126 @@ class StandardProjectHttpClosureIntegrationTest {
         }
     }
 
+    /**
+     * 合作新增和改价都在返回前提交履约快照；管理端首单使用 AUTO 目录的首冻前刷新，不依赖后台任务。
+     * 设计见 docs/superpowers/specs/2026-10-24-sku-shelf-and-commercial-offer-design.md#52-履约版本与历史冻结。
+     */
+    @Test
+    void cooperativeOfferSaveAndRepriceImmediatelySupplyAdminEntryWithoutBackgroundJobs() {
+        var draft = createBridgeCatalog(false);
+        var listing = server.getBean(BuyerListingMapper.class).selectByListingNo(draft.listingNo());
+        String projectListingCode = jdbc.queryForObject("""
+                SELECT listing_code FROM sc_project_listing WHERE project_id=? AND buyer_product_id=?
+                """, String.class, PROJECT_A_ID, listing.getBuyerProductId());
+        var catalogProperties = server.getBean(BuyerCatalogProperties.class);
+        Long originalSystemOperator = catalogProperties.getSystemOperatorId();
+        // 仅给本用例的下单入口配置 AUTO 目录发布审计操作人，不启用后台扫描。
+        catalogProperties.setSystemOperatorId(1L);
+        try {
+            assertThat(listing.getManagementMode()).isEqualTo(BuyerListingManagementMode.AUTO_SELECTION.name());
+            assertThat(listing.getStatus()).isEqualTo(BuyerListingStatus.DRAFT.getCode());
+            assertThat(listing.getCurrentVersionId()).isNull();
+            assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_supplier_offer WHERE platform_sku_id=?",
+                    Long.class, listing.getPlatformSkuId())).isZero();
+
+            // 共用已发布的 QNM 技术配置；不准备该 SKU 的 Offer、版本或库存来源。
+            String supplierCode = "QINAMENG";
+            String supplyMode = SupplyMode.API_DIRECT.name();
+            server.getBean(SupplierSupplyScopeService.class).replaceAll(supplierCode,
+                    List.of(new SupplierSupplyScopeService.ScopeLine("EQUITY", "EQUITY_PRODUCT", "VIRTUAL_CARD",
+                            List.of(supplyMode), 1L, 1L)), 1L);
+            var supplier = server.getBean(SupplierMapper.class).selectByCode(supplierCode);
+            Long connectorVersionId = server.getBean(SupplierConnectorMapper.class)
+                    .selectPublishedBySupplier(supplier.getId()).getCurrentVersionId();
+            String skuCode = draft.skuCode();
+            String externalSkuCode = "QNM-COOP-" + skuCode;
+            String priceMode = OfferPriceMode.FIXED.name();
+            long openingCostCents = 9_000L;
+            long revisedCostCents = 9_200L;
+            long projectSettlementCents = 10_000L;
+            var cooperation = server.getBean(SupplierCooperativeProductService.class);
+            String offerNo = cooperation.createPublished(supplierCode,
+                    List.of(new SupplierCooperativeProductService.DraftLine(skuCode, priceMode, openingCostCents,
+                            null, null, supplyMode, 1L, 1L, externalSkuCode)), 1L).getFirst();
+            var firstVersion = assertCommittedOfferVersion(offerNo, 1L, openingCostCents, connectorVersionId);
+            assertThat(server.getBean(InventorySourceMapper.class).selectActiveBySupplierSkuAndType(
+                    supplier.getId(), listing.getPlatformSkuId(), "REMOTE_ON_DEMAND").getId())
+                    .isEqualTo(firstVersion.getInventorySourceId());
+            assertThat(server.getBean(BuyerListingMapper.class).selectById(listing.getId()).getStatus())
+                    .as("合作保存提交供给，首冻前仍由受理入口刷新 AUTO 目录")
+                    .isEqualTo(BuyerListingStatus.DRAFT.getCode());
+
+            String path = ENTRY_PATH + "/" + PROJECT_A_CODE;
+            String firstBuyerOrderNo = "COOP-SAVE-" + UNIQUE_SEQ.incrementAndGet();
+            String firstBody = v2VoucherBody(firstBuyerOrderNo, skuCode);
+            var first = adminHttp(HttpMethod.POST, path, firstBody, ENTRY_USER);
+            assertThat(first.getCode()).as("首单录入：%s", first.getMsg()).isZero();
+            assertThat(first.getData()).containsEntry("receiptStatus", "ACCEPTED");
+            String firstOrderNo = (String) first.getData().get("orderNo");
+            assertFrozenSupplierOrder(firstOrderNo, firstVersion, projectSettlementCents);
+            var quoteMapper = server.getBean(StandardPricingQuoteMapper.class);
+            var firstQuote = quoteMapper.selectByProjectOrder(PROJECT_A_ID, firstBuyerOrderNo);
+            assertThat(firstQuote.getStatus()).isEqualTo("CONSUMED");
+            assertThat(firstQuote.getDistributionUnitPriceCents()).isEqualTo(projectSettlementCents);
+
+            cooperation.updateCommercial(supplierCode, offerNo,
+                    new SupplierCooperativeProductService.DraftLine(skuCode, priceMode, revisedCostCents,
+                            null, null, supplyMode, 1L, 1L, externalSkuCode), 1L);
+            var secondVersion = assertCommittedOfferVersion(offerNo, 2L, revisedCostCents, connectorVersionId);
+            assertThat(secondVersion.getId()).isNotEqualTo(firstVersion.getId());
+            assertThat(secondVersion.getInventorySourceId()).isEqualTo(firstVersion.getInventorySourceId());
+
+            String secondBuyerOrderNo = "COOP-REPRICE-" + UNIQUE_SEQ.incrementAndGet();
+            var second = adminHttp(HttpMethod.POST, path, v2VoucherBody(secondBuyerOrderNo, skuCode), ENTRY_USER);
+            assertThat(second.getCode()).as("改价后的新单录入：%s", second.getMsg()).isZero();
+            assertThat(second.getData()).containsEntry("receiptStatus", "ACCEPTED");
+            String secondOrderNo = (String) second.getData().get("orderNo");
+            assertThat(secondOrderNo).isNotEqualTo(firstOrderNo);
+            assertFrozenSupplierOrder(secondOrderNo, secondVersion, projectSettlementCents);
+            assertThat(quoteMapper.selectByProjectOrder(PROJECT_A_ID, secondBuyerOrderNo).getDistributionUnitPriceCents())
+                    .isEqualTo(projectSettlementCents);
+
+            var replay = adminHttp(HttpMethod.POST, path, firstBody, ENTRY_USER);
+            assertThat(replay.getCode()).isZero();
+            assertThat(replay.getData()).containsEntry("idempotentReplay", true).containsEntry("orderNo", firstOrderNo);
+            assertFrozenSupplierOrder(firstOrderNo, firstVersion, projectSettlementCents);
+            assertThat(quoteMapper.selectByProjectOrder(PROJECT_A_ID, firstBuyerOrderNo)).isEqualTo(firstQuote);
+            assertThat(server.getBean(SupplierOfferVersionMapper.class).selectById(firstVersion.getId()))
+                    .isEqualTo(firstVersion);
+        } finally {
+            catalogProperties.setSystemOperatorId(originalSystemOperator);
+            // 仅移除本用例的项目选品，避免污染现有项目候选分页；不清除订单及报价证据。
+            server.getBean(ProjectListingCommandService.class).retire(PROJECT_A_CODE, projectListingCode, 1L);
+        }
+    }
+
+    private static SupplierOfferVersionDO assertCommittedOfferVersion(String offerNo, long revision,
+                                                                      long costCents, Long connectorVersionId) {
+        var offer = server.getBean(SupplierOfferMapper.class).selectByNo(offerNo);
+        assertThat(offer.getCommercialRevision()).isEqualTo(revision);
+        assertThat(offer.getCurrentVersionId()).as("合作保存返回前已提交的履约版本指针（商业修订 %s）", revision).isNotNull();
+        var version = server.getBean(SupplierOfferVersionMapper.class).selectById(offer.getCurrentVersionId());
+        assertThat(version).as("指针指向已提交的真实履约版本").isNotNull();
+        assertThat(version.getOfferId()).isEqualTo(offer.getId());
+        assertThat(version.getCommercialRevision()).isEqualTo(revision);
+        assertThat(version.getConnectorVersionId()).isEqualTo(connectorVersionId);
+        assertThat(version.getSupplierSettlementUnitPrice()).isEqualTo(costCents);
+        return version;
+    }
+
+    private static void assertFrozenSupplierOrder(String orderNo, SupplierOfferVersionDO version, long projectSettlementCents) {
+        assertThat(jdbc.queryForMap("""
+                SELECT b.offer_version_id, b.connector_version_id, b.inventory_source_id,
+                       b.supplier_settlement_unit_price, o.buyer_settlement_amount
+                FROM sc_b_order b JOIN sc_supply_chain_order o ON o.id=b.order_id
+                WHERE o.order_no=?
+                """, orderNo)).containsEntry("offer_version_id", version.getId())
+                .containsEntry("connector_version_id", version.getConnectorVersionId())
+                .containsEntry("inventory_source_id", version.getInventorySourceId())
+                .containsEntry("supplier_settlement_unit_price", version.getSupplierSettlementUnitPrice())
+                .containsEntry("buyer_settlement_amount", projectSettlementCents);
+    }
+
     @Test
     void adminPricingAutomaticallyPublishesCatalogAndSignedHttpAcceptsWithoutSqlProjectionRepair() {
         var draft = createBridgeDraft(false);
@@ -1374,10 +1503,16 @@ class StandardProjectHttpClosureIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM sc_standard_pricing_quote WHERE project_id=? AND buyer_order_no=?", Long.class, PROJECT_A_ID, orderNo)).isZero();
     }
 
-    private record BridgeDraft(String bpdCode, String listingNo, String alias) { }
+    private record BridgeDraft(String skuCode, String bpdCode, String listingNo, String alias) { }
     private static final java.util.concurrent.atomic.AtomicInteger BRIDGE_SKU_SEQUENCE = new java.util.concurrent.atomic.AtomicInteger(800);
-    /** 无SQL预置目录/价格/可售；真实管理Controller创建BPD/PLT，A仍只生成DRAFT，见桥接设计§10/§13。 */
     private BridgeDraft createBridgeDraft(boolean manual) {
+        var draft = createBridgeCatalog(manual);
+        createSupplierOffer(server.getBean(PlatformSkuMapper.class).selectByCode(draft.skuCode()), LocalDateTime.now());
+        return draft;
+    }
+
+    /** 无SQL预置目录/价格/可售；真实管理Controller创建BPD/PLT，A仍只生成DRAFT，见桥接设计§10/§13。 */
+    private BridgeDraft createBridgeCatalog(boolean manual) {
         String skuCode = String.format("SKU_001_%03d", BRIDGE_SKU_SEQUENCE.incrementAndGet());
         var catalog = server.getBean(ProductCatalogCommandService.class);
         catalog.createSku(new ProductCatalogCommandService.CreateSkuCommand(skuCode, "SPU_001", "真实DRAFT卡券", FulfillmentType.VOUCHER_CODE.code(), 10000L, "CNY", 1L));
@@ -1400,13 +1535,12 @@ class StandardProjectHttpClosureIntegrationTest {
         var projectRequest = new com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.AddProjectProductsReqVO(); projectRequest.setItems(List.of(projectItem));
         withSyntheticAdmin(() -> server.getBean(com.aifuli.module.supplychain.interfaceapi.admin.ProjectAdminController.class).addProducts(PROJECT_A_CODE, projectRequest));
         if (!manual) listingNo = server.getBean(BuyerListingMapper.class).selectByBuyerAndSku(BUYER_ID, sku.getId()).getListingNo();
-        createSupplierOffer(sku, LocalDateTime.now());
         // 这些动态 SKU 继续使用同一普通 FIXED 夹具；只增普通规则商品范围，不触碰默认保护身份。
         jdbc.update("""
                 INSERT INTO sc_std_routing_rule_scope(rule_id,scope_kind,scope_code,created_at)
                 SELECT id,'PLATFORM_SKU',?,NOW(3) FROM sc_std_routing_rule WHERE rule_code='WS_TELCO'
                 """, skuCode);
-        return new BridgeDraft(bpd, listingNo, alias);
+        return new BridgeDraft(skuCode, bpd, listingNo, alias);
     }
     /** 仅本线程的隔离管理员fixture；沿框架既有跨租户权限策略，不请求真实system权限RPC。 */
     private static <T> T withSyntheticAdmin(java.util.function.Supplier<T> action) {

@@ -3,14 +3,19 @@ package com.aifuli.module.supplychain.interfaceapi.admin;
 import com.aifuli.framework.tracer.core.filter.TraceFilter;
 import com.aifuli.framework.web.core.handler.GlobalExceptionHandler;
 import com.aifuli.module.supplychain.testsupport.SupplierExternalSkuTestSupport;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.test.web.servlet.ResultMatcher;
 import org.springframework.http.HttpMethod;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.allOf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -29,11 +34,36 @@ class SupplierExternalSkuErrorContractTest extends SupplierExternalSkuTestSuppor
         if ("PUT".equals(method)) {
             path += "/" + service.createPublished(f.supplierCode(), List.of(line(f.second(), "2")), 1L).getFirst();
         }
-        var mapper = context.getBean(com.fasterxml.jackson.databind.ObjectMapper.class);
+        var mapper = context.getBean(ObjectMapper.class);
         var body = mapper.createObjectNode().put("platformSkuCode", f.second().getSkuCode())
                 .put("externalSkuCode", "1").put("priceMode", "FIXED").put("supplyMode", "API_DIRECT")
                 .put("unitPriceCents", 30000).put("maxQuantity", 100).put("minQuantity", 1);
         var payload = "POST".equals(method) ? mapper.createObjectNode().set("items", mapper.createArrayNode().add(body)) : body;
+        assertBusinessRejection(HttpMethod.valueOf(method), path, payload, "external-code-contract", 1_050_001_183,
+                jsonPath("$.msg").value("供应商商品编码「1」已被合作商品「" + f.first().getSkuCode()
+                        + "」占用，下架商品仍占用编码，请核对后修改。"));
+        assertThat(offerCount(f)).isEqualTo("POST".equals(method) ? 1 : 2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void createAndBatchDraftRejectUnpublishedConnectorWithActionableMessageAndTrace(boolean batchDraft) throws Exception {
+        var f = fixtureWithoutConnector();
+        var mapper = context.getBean(ObjectMapper.class);
+        var body = mapper.createObjectNode().put("platformSkuCode", f.first().getSkuCode())
+                .put("externalSkuCode", "1").put("priceMode", "FIXED").put("supplyMode", "API_DIRECT")
+                .put("unitPriceCents", 9800).put("maxQuantity", 100).put("minQuantity", 1);
+        var payload = mapper.createObjectNode().set(batchDraft ? "lines" : "items", mapper.createArrayNode().add(body));
+        String path = "/supply-chain/suppliers/" + f.supplierCode() + "/offers" + (batchDraft ? "/batch-draft" : "");
+        assertBusinessRejection(HttpMethod.POST, path, payload, "offer-save-not-ready-contract", 1_050_001_209,
+                jsonPath("$.msg").value(allOf(containsString(f.first().getSkuCode()),
+                        containsString("履约技术配置"), containsString("发布"))));
+        assertThat(offerCount(f)).isZero();
+    }
+
+    private static void assertBusinessRejection(HttpMethod method, String path, JsonNode payload, String traceId,
+                                                int code, ResultMatcher message) throws Exception {
+        var mapper = context.getBean(ObjectMapper.class);
         var controller = new SupplierAdminController(null, null, null, service, null, null, null);
         var mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler("supply-chain-server", null))
@@ -43,19 +73,16 @@ class SupplierExternalSkuErrorContractTest extends SupplierExternalSkuTestSuppor
         events.start();
         logger.addAppender(events);
         try {
-            var response = mvc.perform(request(HttpMethod.valueOf(method), path).header("trace-id", "external-code-contract")
+            var response = mvc.perform(request(method, path).header("trace-id", traceId)
                             .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsBytes(payload)))
-                    .andExpect(status().isOk()).andExpect(header().stringValues("trace-id", "external-code-contract"))
-                    .andExpect(jsonPath("$.code").value(1_050_001_183))
-                    .andExpect(jsonPath("$.msg").value("供应商商品编码「1」已被合作商品「" + f.first().getSkuCode()
-                            + "」占用，下架商品仍占用编码，请核对后修改。"))
+                    .andExpect(status().isOk()).andExpect(header().stringValues("trace-id", traceId))
+                    .andExpect(jsonPath("$.code").value(code)).andExpect(message)
                     .andReturn().getResponse();
             assertThat(mapper.readTree(response.getContentAsByteArray()).get("data").isNull()).isTrue();
-            assertThat(offerCount(f)).isEqualTo("POST".equals(method) ? 1 : 2);
             assertThat(events.list).singleElement().satisfies(event -> {
                 assertThat(event.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
                 assertThat(event.getThrowableProxy()).isNull();
-                assertThat(event.getMDCPropertyMap()).containsEntry("traceId", "external-code-contract");
+                assertThat(event.getMDCPropertyMap()).containsEntry("traceId", traceId);
             });
         } finally {
             logger.detachAppender(events);

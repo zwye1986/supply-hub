@@ -195,14 +195,10 @@ class ConnectorPublicationIntegrationTest {
             String offerNo = context.getBean(com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.class)
                     .createPublished("SPL_001", List.of(new com.aifuli.module.supplychain.tradecore.supply.application.SupplierCooperativeProductService.DraftLine(
                             "SKU_001_100", "FIXED", 9700L, null, null, "API_DIRECT", 1L, 1L, "QNM-TELCO-100")), 1L).getFirst();
-            SupplierOfferDO saved = offerMapper.selectByNo(offerNo);
-            assertThat(saved.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
-            assertThat(saved.getCurrentVersionId()).isNull();
-            // 商业保存只登记可靠任务；此处仅为技术发布与历史冻结断言显式进入提交后的独立物化事务。
-            // 真实任务调度、重试由 SupplierOfferLifecycleIntegrationTest 覆盖，见商业设计§5.2。
-            offerService.materializeOffer(saved.getSupplierId(), offerNo, 1L);
+            // 用商业保存同步冻结的初始版本验收后续技术发布，不消费连接器发布产生的后台任务。
             LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
             SupplierOfferDO afterFirst = offerMapper.selectByNo(offerNo);
+            assertThat(afterFirst.getStatus()).isEqualTo(OfferStatus.PUBLISHED.getCode());
             assertThat(afterFirst.getCurrentVersionId()).isNotNull();
             SupplierOfferVersionDO firstVersion = offerVersionMapper.selectById(afterFirst.getCurrentVersionId());
             String sourceNo = context.getBean(com.aifuli.module.supplychain.tradecore.supply.dal.mysql.InventorySourceMapper.class)
